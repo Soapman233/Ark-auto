@@ -1,0 +1,19 @@
+{
+  "name": "main",
+  "workers": 8,
+  "services": 2,
+  "device": "auto",
+  "startSeed": 1000001,
+  "maxSeeds": 100000,
+  "initialSeeds": 1024,
+  "batchSize": 512,
+  "minSeeds": 10000,
+  "patience": 5,
+  "minTrain": 32,
+  "minValid": 12,
+  "replayPerArm": 4096,
+  "holdoutStart": 2500001,
+  "holdoutSize": 1024,
+  "freeGB": 8,
+  "history": true
+}

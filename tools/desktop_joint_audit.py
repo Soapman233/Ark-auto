@@ -1,0 +1,1618 @@
+"""Read-only audit of desktop joint sessions. No device or screen services.
+
+Usage: python tools/desktop_joint_audit.py SESSION_DIR [SESSION_DIR ...]
+An archived game directory or decisions.jsonl is diagnostic only. Sessions
+are never concatenated into a complete game, even when map and band match.
+"""
+import argparse
+from collections import Counter
+from datetime import datetime, timezone
+import gzip
+import json
+import math
+import os
+from pathlib import Path
+import re
+import sys
+from types import SimpleNamespace
+import zlib
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))  # portable Python uses ._pth
+from desktop_clock import PrepClock
+from desktop_core_guard import _roster_proof
+import desktop_economy as economy
+import desktop_hand_guard as hand_guard
+import desktop_first_field
+from desktop_resolution import has_draft
+from desktop_joint import scan_window
+
+
+MODES = {"mode_multi_" + key for key in ("funny", "normal", "hard", "abyss")}
+READY_SIGNALS = ("Battle.MultiReadyWaiting", "Battle.InProgress", "Battle.LeaderActive", "Battle.JointDefense")
+ENTRY = {"match start", "match attached"}
+FAILURES = {"stop", "prep cutoff", "ready unverified", "match resumed", "manual takeover",
+            "prep interrupted", "reconnect", "match reattached", "interrupted action", "deployment unverified"}
+BREAK_SCREENS = {"disconnect", "leaveConfirm", "abandonConfirm"}
+BREAK_INPUTS = {"Recovery.Acknowledge", "Recovery.Resume", "Recovery.ResumeAgain",
+                "Interrupt.ConfirmLeave", "Interrupt.ConfirmLeaveToAbandon", "Interrupt.ConfirmAbandon"}
+# The current catalog has one mandatory boss and at most one hidden round.
+LAST_ROUND = {mode: 14 if mode == "mode_multi_funny" else 15 for mode in MODES}
+# act3autochess V3_1_1. Kept small so an audit need not load the full catalog.
+PREP_LIMITS = (65, 65, 65, 95, 95, 100, 105, 105, 125, 125, 125, 125, 150, 195)
+DEVICE = {"pc": {"LongPressKey", "LongPress"}, "adb": {"Click"}}
+GESTURES = {"Board.ReleaseTarget": "move", "Withdraw.Click": "move", "Equip.DropTracked": "equip",
+            "HandSale.Click": "sell", "Board.ClickSell": "sell", "Shop.RefreshKnown": "refresh",
+            "Shop.ClickRefresh": "refresh", "Shop.BuyPopup": "buy", "Shop.ClickFreeze": "freeze",
+            **{f"Shop.UpgradeKnownConfirm.{n}": "level" for n in range(3)}}
+
+
+def obj(value):
+    return value if isinstance(value, dict) else {}
+
+
+def number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def positive(value):
+    return type(value) is int and value > 0
+
+
+def prep_limit(mode, rnd):
+    if mode not in MODES or not positive(rnd) or rnd > LAST_ROUND[mode]:
+        return None
+    if rnd == 15:
+        return 195 if mode == "mode_multi_normal" else 215
+    return PREP_LIMITS[rnd-1]
+
+
+def epoch(value):
+    return number(value) and 1_500_000_000 < value < 4_102_444_800
+
+
+def stamp(value):
+    return datetime.fromtimestamp(value, timezone.utc).isoformat(timespec="milliseconds") if epoch(value) else None
+
+
+def load(path, errors, tag):
+    try:
+        data = json.loads(path.read_text("utf-8-sig"))
+        if isinstance(data, dict):
+            return data
+    except (OSError, UnicodeError, ValueError):
+        pass
+    errors.add(tag)
+    return {}
+
+
+def read_rows(path, errors, worker=False):
+    rows = []
+    tag = "workerLog" if worker else "decisions"
+    try:
+        with path.open(encoding="utf-8-sig") as stream:
+            for line in stream:
+                if worker and not line.lstrip().startswith("{"):
+                    if "Traceback (most recent call last)" in line or line.startswith("STOP:"):
+                        errors.add("workerError")
+                    continue
+                if line.strip():
+                    try:
+                        row = json.loads(line)
+                        if not isinstance(row, dict):
+                            raise ValueError
+                        rows.append(row)
+                    except ValueError:
+                        errors.add(tag + "Malformed")
+    except (OSError, UnicodeError):
+        errors.add(tag + "Unreadable")
+    if not rows:
+        errors.add(tag + "Missing")
+    return rows
+
+
+def _game_rows(root, errors):
+    """A pre-attach shop warning can create game00 before the native game starts.
+
+    Never stitch two action-bearing logs together. Only an earlier, warning-only
+    directory can precede the one selected for verification.
+    """
+    files = sorted(f for f in root.glob("game*/decisions.jsonl") if f.parent.name[4:].isdigit())
+    if not files:
+        return "game00", read_rows(root / "game00" / "decisions.jsonl", errors), 0
+    files.sort(key=lambda f: int(f.parent.name[4:]))
+    ignored = 0
+    previous = None
+    for file in files[:-1]:
+        early = read_rows(file, errors)
+        for row in early:
+            time = row.get("t")
+            if (row.get("decision") != "shop observation warning" or row.get("mode") != "auto"
+                    or any(k in row for k in ("command", "commandId", "action", "error"))
+                    or not epoch(time) or (previous is not None and time < previous)):
+                errors.add("multipleGames")
+                break
+            ignored += 1
+            previous = time
+    rows = read_rows(files[-1], errors)
+    if previous is not None and rows and epoch(rows[0].get("t")) and previous > rows[0]["t"]:
+        errors.add("multipleGames")
+    return files[-1].parent.name, rows, ignored
+
+
+TACTIC_NODES = ("Desktop.TacticRead", "Desktop.TacticSubmit", "Desktop.TacticPick", "Desktop.TacticConfirm")
+
+
+_READY_STEPS = ("Battle.ReadyOnce", "Battle.ClickReady", "Battle.ConfirmReady", "Battle.ReadySubmitted")
+
+
+def _native_ready(actions, done, starts, device, first, last, click, proof):
+    """Pair Maa actions with completed nodes of a single task in this Ready interval."""
+    steps = sorted((event for event in actions if first-.05 <= event[0] <= last+.05),
+                   key=lambda event: (event[0], event[1]["action_id"]))
+    required = list(_READY_STEPS)
+    if not proof["confirmedPrompt"]:
+        required.remove("Battle.ConfirmReady")
+    if [node["name"] for _, node in steps] != required or steps[1][0] != click:
+        return None
+    task, prior_id, prior_end = None, 0, first-.05
+    for when, node in steps:
+        index, name = node["action_id"], node["name"]
+        if (index <= prior_id or when < prior_end or node.get("success") is not True
+                or name in ("Battle.ReadyOnce", "Battle.ReadySubmitted") and node["action"] != "DoNothing"
+                or name in ("Battle.ClickReady","Battle.ConfirmReady") and not _valid_ready_input(name, node, device)
+                or len(done.get(index, ())) != 1 or len(starts.get(index, ())) != 1):
+            return None
+        began, info = starts[index][0]
+        finished, completed, owner = done[index][0]
+        # run_action records completion. The clock was already running
+        # before the input, including any delay inside the controller.
+        if (info.get("name") != name or not positive(info.get("task_id")) or info["task_id"] != owner
+                or not positive(info.get("reco_id")) or info["reco_id"] != completed.get("reco_id")
+                or obj(info.get("parent")).get("kind") != "node"
+                or not positive(completed.get("node_id")) or info["parent"].get("id") != completed["node_id"]
+                or not prior_end <= began <= when
+                or name == "Battle.ClickReady" and last > began + proof["clickBudgetMs"]/1000 + .05):
+            return None
+        if (completed.get("completed") is not True or completed.get("name") != name
+                or not when <= finished <= last+.05 or not positive(owner)
+                or task is not None and owner != task):
+            return None
+        prior_id, prior_end, task = index, finished, owner
+    return task
+
+
+def native_events(folder, pid, zone, device, errors, window=None, tactics=None, ready=None):
+    """Count actual run_action records. Join lifecycle events only as supporting evidence."""
+    clicks, other = [], []
+    files = [*folder.glob("maafw*.log"), *folder.glob("maafw*.log.gz")]
+    if not files or not positive(pid) or zone is None:
+        errors.add("deviceLogMissing")
+        return clicks, other
+    marker = f"[Px{pid}]".encode()
+    for path in files:
+        try:
+            opener = gzip.open if path.suffix == ".gz" else open
+            with opener(path, "rb") as stream:
+                for line in stream:
+                    if (ready is not None and b"[msg=Node.Action.Starting]" in line
+                            and b'"name":"Battle.' in line and marker in line):
+                        try:
+                            node = json.loads(line.split(b"[details=",1)[1].rstrip()[:-1])
+                            if node["name"] in _READY_STEPS:
+                                when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone).timestamp()
+                                if not positive(node["action_id"]):
+                                    raise ValueError("Bad action identifier")
+                                ready[2].setdefault(node["action_id"], []).append((when, node))
+                        except (IndexError, KeyError, TypeError, ValueError, UnicodeError):
+                            if any(key.encode() in line for key in _READY_STEPS):
+                                errors.add("readySequence")
+                        continue
+                    if (ready is not None and b"PipelineTask node done [result=" in line
+                            and b'"name":"Battle.' in line and marker in line):
+                        try:
+                            raw, rest = line.split(b"[result=", 1)[1].rsplit(b"] [task_id_=", 1)
+                            node = json.loads(raw)
+                            if node["name"] in _READY_STEPS:
+                                when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone).timestamp()
+                                owner = int(rest.split(b"]", 1)[0])
+                                if not positive(node["action_id"]):
+                                    raise ValueError("Bad action identifier")
+                                ready[1].setdefault(node["action_id"], []).append((when, node, owner))
+                        except (KeyError, TypeError, ValueError, UnicodeError):
+                            if any(key.encode() in line for key in _READY_STEPS):
+                                errors.add("readySequence")
+                        continue
+                    if (b"::run_action]" not in line or b"[result=" not in line
+                            or b'"action":' not in line or marker not in line):
+                        continue
+                    try:
+                        details = json.loads(line.split(b"[result=", 1)[1].rstrip()[:-1])
+                        name = details["name"]
+                        if ready is not None and name in _READY_STEPS:
+                            when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone).timestamp()
+                            if not positive(details.get("action_id")):
+                                errors.add("readySequence")
+                            else:
+                                ready[0].append((when, details))
+                        if tactics is not None and name in TACTIC_NODES:
+                            when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone).timestamp()
+                            tactics.append((when, details))
+                            continue
+                        if name != "Battle.ClickReady" and name not in GESTURES and name not in BREAK_INPUTS:
+                            continue
+                        when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone).timestamp()
+                        if name in BREAK_INPUTS:
+                            if (details["success"] is True and window and window[0] - .001 <= when <= window[1] + .001):
+                                errors.add("interruption")
+                        elif name == "Battle.ClickReady":
+                            if details["action"] not in DEVICE.get(device, ()) or details["success"] is not True:
+                                errors.add("deviceReadyFailed")
+                            else:
+                                clicks.append(when)
+                        elif details["success"] is True and details["action"] in (
+                                "TouchUp", "Click", "LongPress", "LongPressKey", "Swipe"):
+                            other.append((when, GESTURES[name]))
+                    except (KeyError, TypeError, ValueError, UnicodeError):
+                        if ready is not None and any(key.encode() in line for key in _READY_STEPS):
+                            errors.add("readySequence")
+                        if tactics is not None and b"Desktop.Tactic" in line:
+                            errors.add("tacticChain")
+                        if b"Battle.ClickReady" in line:
+                            errors.add("deviceReadyMalformed")
+        except (OSError, EOFError, zlib.error):
+            errors.add("deviceLogUnreadable")
+    return sorted(clicks), sorted(other)
+
+
+def _tactic_point(detail, slot, confirm):
+    """The in-memory node always specifies Click, even on the PC overlay."""
+    box, point = detail["box"], detail["detail"]["point"]
+    if (detail.get("action") != "Click" or not isinstance(box,list) or len(box)!=4
+            or not isinstance(point,list) or len(point)!=2 or not all(type(i) is int for i in box+point)):
+        return False
+    x,y,w,h = box
+    col, row = slot%3, slot//3
+    a,b,width,height = (173,307,289,62) if confirm else (277,127,180,56)
+    a,b = a+342*col, b+297*row
+    return (a <= x <= point[0] < x+w <= a+width and b <= y <= point[1] < y+h <= b+height)
+
+
+def _tactic_chain(rows, native, mode, band, stages):
+    """Every selection needs native evidence and a matching return to preparation."""
+    from desktop_tactic_clock import valid_clock
+    rounds = {"mode_multi_funny":(3,9), "mode_multi_normal":(6,9),
+              "mode_multi_hard":(3,9,11), "mode_multi_abyss":(3,9,11)}
+    try:
+        marked = [(i,r) for i,r in enumerate(rows) if r.get("decision") in ("tactic draft","tactic handoff")
+                  or "tacticTiming" in obj(r.get("result"))]
+        if len(marked)%2 or len(native)!=2*len(marked):
+            return False
+        native = sorted(native, key=lambda e:(e[0],e[1]["action_id"]))
+        last, ids = 0, set()
+        for j in range(0,len(marked),2):
+            i,draft = marked[j]
+            k,handoff = marked[j+1]
+            rnd, cmd = draft["round"], draft["commandId"]
+            state, rec, alpha = draft["state"], draft["result"], draft["alphaArk"]
+            match, slot = state["match"], rec["slot"]
+            cards, proof = match["sp"]["cards"], rec["tacticTiming"]
+            if (draft["decision"]!="tactic draft" or draft["screen"]!="card" or not positive(rnd)
+                    or rnd not in rounds[mode] or rnd <= last or not isinstance(cmd,str) or not cmd
+                    or state["config"]["modeId"] != mode or state["self"]["bandId"] != band
+                    or stages!={match["stageId"]} or match["round"]!=rnd or match["spRound"] is not True
+                    or type(slot) is not int or not 0 <= slot < 6 or not isinstance(cards,list) or len(cards)!=6
+                    or any(c["kind"]!="tactic" or c["idx"]!=idx or not c["id"] or type(c["soldOut"]) is not bool
+                           for idx,c in enumerate(cards)) or cards[slot]["soldOut"] or sum(c["soldOut"] for c in cards)>3
+                    or alpha["ok"] is not True or alpha["action"]!={"kind":"card","idx":slot}
+                    or alpha["count"]!=sum(not c["soldOut"] for c in cards)
+                    or draft["command"]!={"name":"card","slot":slot} or draft["action"]!=f"card{slot}"
+                    or not valid_clock(proof,mode,rnd) or rec["card"]!=cards[slot] or rec["cardId"]!=cards[slot]["id"]
+                    or rec["submitted"] is not True or rec["round"]!=rnd
+                    or rec["before"]!={"screen":"tacticSelection","round":rnd}
+                    or rec["steps"]!=[*TACTIC_NODES[1:],"Draft.Submitted"]):
+                return False
+            follow = handoff["result"]
+            if (handoff["decision"]!="tactic handoff" or handoff["screen"]!="preparation"
+                    or handoff["round"]!=rnd or follow["modeId"]!=mode or follow["sourceCommandId"]!=cmd
+                    or follow["slot"]!=slot or follow["cardId"]!=rec["cardId"]
+                    or not positive(follow["readSeconds"]) or not positive(follow["entrySeconds"])
+                    or not follow["readSeconds"] <= follow["entrySeconds"] <= prep_limit(mode,rnd)
+                    or not epoch(draft["t"]) or not epoch(handoff["t"]) or handoff["t"] <= draft["t"]
+                    or any(_interrupted(r) or "commandId" in r or r.get("decision") in ("prep start","starting battle")
+                           for r in rows[i+1:k])):
+                return False
+            records = native[2*j:2*j+4]
+            for n,(at,event) in enumerate(records):
+                if (event["name"] != TACTIC_NODES[n] or event["success"] is not True or not epoch(at)
+                        or not positive(event["action_id"]) or event["action_id"] in ids
+                        or (n<2 and event["action"]!="DoNothing") or (n>=2 and not _tactic_point(event,slot,n==3))):
+                    return False
+                ids.add(event["action_id"])
+            read, submit, pick, confirm = [at for at,_ in records]
+            previous = [r["t"] for r in rows[:i] if r.get("decision")=="starting battle" and r.get("round")==rnd-1]
+            checks = proof["checks"]
+            if (len(previous)!=1 or not previous[0]<read<=submit<=pick<confirm<draft["t"]
+                    or any(r.get("round")==rnd and r.get("decision") in ("prep","starting battle") for r in rows[:i])
+                    or not any(r.get("round")==rnd and r.get("decision")=="starting battle" for r in rows[k+1:])
+                    or (confirm-read)*1000 >= checks[0]["leftMs"]
+                    or any(abs((at-read)*1000-(checks[n]["checkedMs"]-checks[0]["checkedMs"]))>1000
+                           for n,at in ((1,pick),(2,confirm)))):
+                return False
+            last = rnd
+        return True
+    except (AttributeError,KeyError,TypeError,IndexError,ValueError):
+        return False
+
+
+def _is_ready(row):
+    return (row.get("decision") == "prep" and
+            obj(row.get("command")).get("name") in ("ready", "end"))
+
+
+def _recovery_request(row):
+    result = obj(row.get("result"))
+    return row.get("decision") == "prep recovery" and ("ready" in result or result.get("continuation") == "ready")
+
+
+def _deployment_fallback(row):
+    """Bind a pre-drag timeout to the two post-failure HUD reads, never a move."""
+    from desktop_move_guard import valid_no_input
+
+    result = obj(row.get("result"))
+    proof = obj(result.get("moveProof"))
+    missing = obj(proof.get("noInput"))
+    board = obj(result.get("verifiedBoard"))
+    checks = result.get("checks")
+    if (row.get("decision") != "prep recovery" or row.get("screen") != "preparation"
+            or any(k in row for k in ("command", "commandId", "moveProof"))
+            or any(k in result for k in ("scan", "submitted", "receipt", "budgetTransition"))
+            or result.get("continuation") != "ready" or result.get("inputReplayed") is not False
+            or not obj(result.get("ready")) or not number(row.get("timeLeftSec")) or row["timeLeftSec"] < 5
+            or not valid_no_input(proof, result.get("command"))
+            or type(result.get("game")) is not int or result["game"] != missing["game"]
+            or result.get("commandId") != missing["commandId"] or result.get("cause") != missing["reason"]
+            or not positive(row.get("round")) or row["round"] != proof["round"] or row["round"] in (14, 15)
+            or board.get("modeId") != proof["modeId"] or board.get("stageId") != proof["stage"]
+            or board.get("deployed") != proof["count"] or board.get("cap") != proof["cap"]
+            or not isinstance(checks, list) or len(checks) != 2):
+        return False
+    prior = missing["seconds"]
+    # These clocks belong to a single preparation. Neither the failed drag
+    # nor the Ready reads can start a new, longer countdown.
+    limit = prep_limit(proof["modeId"], row["round"])
+    ready = obj(obj(result["ready"]).get("readyProof"))
+    if limit is None or prior > limit or not _ready_identity(ready, proof["modeId"]):
+        return False
+    for check in checks:
+        if not isinstance(check, dict):
+            return False
+        sec, frame, at = check.get("seconds"), check.get("frame"), check.get("atMs")
+        if (type(sec) is not int or not 5 < sec <= prior or missing["seconds"]-sec > 6
+                or type(at) is not int or not 0 <= at <= 5000 or not isinstance(frame, str)
+                or not re.fullmatch("[0-9a-f]{64}", frame)
+                or any(type(check.get(k)) is not type(v) or check.get(k) != v for k, v in board.items())):
+            return False
+        prior = sec
+    return (checks[0]["frame"] != checks[1]["frame"]
+            and row["timeLeftSec"] <= checks[1]["seconds"] + .1
+            and ready["hudSeconds"][0] <= prior
+            and ready["clickBudgetMs"] <= row["timeLeftSec"]*1000 + 1
+            and 150 <= checks[1]["atMs"] - checks[0]["atMs"] <= 4000)
+
+
+def _recovery_evidence(row):
+    """Respect the two different recovery paths before and after a full scan."""
+    result = obj(row.get("result"))
+    reason, transition = result.get("reason"), result.get("budgetTransition")
+    if result.get("inputReplayed") is not False:
+        return False
+    ready = _recovery_request(row)
+    if reason == "deployment_not_sent":
+        return _deployment_fallback(row)
+    if "moveProof" in result or "checks" in result:
+        return False
+    if reason not in ("layout_picker_missing", "hand_sale_mismatch"):
+        if transition is not None or "scan" in result or "interruptedLayout" in row:
+            return False
+        if reason == "rank_unverified":
+            return ready and result.get("continuation") == "ready" and bool(obj(result.get("ready")))
+        if reason == "shop_confirmation":
+            return result.get("continuation") == ("ready" if ready else "rescan")
+        return (reason in ("shop_preflight", "picker_missing") and not ready
+                and "continuation" not in result and "verifiedBoard" not in result)
+    if (result.get("continuation") != ("ready" if ready else "redecide")
+            or transition not in (None, "before_scan", "after_scan") or (transition and not ready)):
+        return False
+    if not ready or transition == "after_scan":
+        scan = obj(result.get("scan"))
+        reads = scan.get("reads")
+        if (scan.get("boardSource") != "screen" or scan.get("applied") is False
+                or not isinstance(reads, (dict, list)) or len(reads) != 3
+                or not all(k in reads for k in ("board", "hand", "temp"))):
+            return False
+        if ready and (not number(row.get("timeLeftSec"))
+                      or row["timeLeftSec"] > (26 if row["round"] in (14, 15) else 12)):
+            return False
+    elif "scan" in result:
+        return False
+    command = obj(result.get("command"))
+    if reason == "hand_sale_mismatch":
+        return command.get("name") == "sell" and positive(command.get("uid")) and "interruptedLayout" not in row
+    step, completed = obj(result.get("interruptedStep")), result.get("completed")
+    stage = step.get("stageId")
+    if (command.get("name") != "end" or not stage or not positive(step.get("round"))
+            or step["round"] != row["round"] or step.get("handSlot") is not None
+            or (ready and stage != obj(result.get("verifiedBoard")).get("stageId"))
+            or not isinstance(completed, list)):
+        return False
+    for action in completed:
+        receipt = obj(obj(action).get("receipt"))
+        if (receipt.get("submitted") is not True or receipt.get("stageId") != stage
+                or receipt.get("round", row["round"]) != row["round"]):
+            return False
+    if "interruptedLayout" in row:
+        mark = obj(row["interruptedLayout"])
+        if (mark.get("status") != ("interrupted" if ready else "rescanned")
+                or mark.get("shortCompleted") is not False or not mark.get("commandId")):
+            return False
+    return True
+
+
+def _kit_path():
+    root = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", Path(__file__).resolve().parents[1]))
+    kit = str((root/".runtime/ark-full/ArkHarness").resolve())
+    if kit not in sys.path:
+        sys.path.insert(0, kit)
+    return root
+
+
+def _candidate_marked(row):
+    return "candidateGuard" in obj(row.get("alphaArk"))
+
+
+def _candidate_evidence(row):
+    """AlphaBackend records the same model view it sent to the sidecar.
+
+    Check the replacement against that observation and the controller's
+    pre-override command. Logs do not contain the full vector of logits.
+    """
+    try:
+        _kit_path()
+        from desktop_candidates import DICE, validate_result
+        from harness.adapters.alpha import decode
+        state, result = row["state"], row["alphaArk"]
+        if (row.get("decision") != "prep" or not row.get("commandId") or result["ok"] is not True
+                or state["config"]["modeId"] not in MODES or not positive(state["match"]["round"])
+                or state["match"]["round"] != row["round"]):
+            return False
+        validate_result(state, result)
+        own, guard, selected = state["self"], result["candidateGuard"], result["action"]
+        # In the bundled candidate generator each consumable dice item can
+        # target every operator on the board and in hand, including DIY units.
+        dice = sum(obj(p).get("kind") == "item" and p.get("id") == DICE for p in own["temp"][:5])
+        carriers = sum(obj(p).get("kind") == "chess" for p in own["hand"] + own["board"])
+        if (guard["blocked"] != dice * carriers or selected["kind"] not in (
+                "buy", "sell", "refresh", "level", "freeze", "equip", "field", "bench", "end")):
+            return False
+        code, expected = decode(selected, own)
+        command = row["command"]
+        source = row.get("decisionSource")
+        if not source:
+            return (command == expected and "proposedCommand" not in row
+                    and row.get("actionId", code) == code)
+        if row.get("proposedCommand") != expected or row.get("proposedActionId", code) != code:
+            return False
+        if source in ("clock", hand_guard.SOURCE):
+            return command == {"name": "ready"}
+        if source == "facing-guard":
+            return expected.get("name") == "move" and command == {"name": "ready"}
+        if source == "shop-guard":
+            return expected.get("name") == "buy" and command == {"name": "ready"}
+        if source == economy.SOURCE:
+            return command == {"name": "end"}
+        if source == "core-guard":
+            return command in ({"name": "ready"}, {"name": "end"})
+        if source == "style" and expected["name"] == command["name"] == "buy":
+            slots = own["shop"]["slots"]
+            old, new = expected["slot"], command["slot"]
+            return (type(old) is int and type(new) is int and old != new and min(old, new) >= 0
+                    and slots[old]["price"] == slots[new]["price"])
+        return False
+    except (ImportError, OSError, RuntimeError, KeyError, TypeError, ValueError, IndexError,
+            AttributeError, StopIteration, OverflowError):
+        return False
+
+
+def _unresolved_draft(rows, rnd, mode):
+    """Carry an explicit draft through a scan-only Ready in this round."""
+    pending = False
+    for row in rows:
+        view = obj(row.get("state"))
+        own, match, config = (obj(view.get(k)) for k in ("self", "match", "config"))
+        if positive(match.get("round")) and match["round"] == rnd and (not mode or config.get("modeId") == mode):
+            if "commandDrafts" in own or "commandDraft" in own:
+                pending = has_draft(view, rnd, mode)
+            if obj(view.get("pending_equipment_reward")).get("kind") == "command":
+                pending = True
+        if row.get("decision") in ("prep", "starting battle") or _recovery_request(row):
+            if pending:
+                return True
+    return False
+
+
+def _leaked_dice(row):
+    action = obj(obj(row.get("alphaArk")).get("action"))
+    command = obj(row.get("command"))
+    if action.get("kind") != "equip" and command.get("name") != "equip":
+        return False
+    rack = obj(obj(row.get("state")).get("self")).get("temp")
+    if not isinstance(rack, list):
+        return False
+    return any(obj(p).get("id") == "chess_item_5_06_e_a" and p.get("kind") == "item"
+               and positive(p.get("uid")) and p["uid"] in (action.get("item"), command.get("itemUid"))
+               for p in rack[:5])
+
+
+def _hand_evidence(row, records):
+    """A full-hand reserve extends direct Ready only for the proposed item."""
+    detail, state = obj(row.get("handGuard")), obj(row.get("state"))
+    proposal, alpha = obj(row.get("proposedCommand")), obj(row.get("alphaArk"))
+    own = obj(state.get("self"))
+    info = hand_guard.identify(proposal, own)
+    if (row.get("command") != {"name": "ready"}
+            or detail.get("status") != "confirmed" or not info or alpha.get("ok") is not True
+            or any(detail.get(k) != value or type(detail.get(k)) != type(value) for k, value in info.items())
+            or alpha.get("action") != dict(kind="equip", item=info["itemUid"], target=info["targetUid"])
+            or not isinstance(own.get("shop"), dict) or any(own["shop"].get(k) for k in (
+                "rewardPhase", "rewardPending", "rewardOffer", "levelPreview"))
+            or not number(detail.get("leftSec")) or not number(row.get("timeLeftSec"))
+            or any(k in obj(row.get("result")) for k in ("sidecar", "layout", "ready", "rosterUids"))):
+        return False
+    clock, boss = PrepClock(), row["round"] in (14, 15)
+    for prior in records:
+        if prior is row:
+            break
+        if prior.get("decision") == "prep start":
+            clock.observe(prior)
+    # Both eligible equipment costs meet or exceed the 30s sample ceiling.
+    base = clock.reserve(proposal, detail["leftSec"], rnd=row["round"], boss=boss, view=state)
+    scan = round(clock.recovery_reserve(boss=boss) - clock.layout_reserve(0, boss=boss), 1)
+    total = round(base + scan, 1)
+    if (detail.get("baseSec") != base or detail.get("scanSec") != scan or not number(detail.get("reserveSec"))
+            or detail.get("reserveSec") != row.get("reserveSec")
+            or abs(detail["leftSec"] - row["timeLeftSec"]) > .006):
+        return False
+    # The worker rounds a comparison made at full precision to milliseconds.
+    if row.get("decisionSource") == "clock":
+        return (detail.get("reason") == "fullHandScan" and detail["reserveSec"] == total
+                and base <= detail["leftSec"] <= total)
+    if (row.get("decisionSource") != hand_guard.SOURCE or detail.get("reason") != "mimicUnavailable"
+            or detail["reserveSec"] != base or detail["leftSec"] < total):
+        return False
+    # Plenty of time remains. Only an independently blocked recruit can
+    # justify keeping the normal reserve and bypassing the proposed item.
+    try:
+        _kit_path()
+        from harness.catalog import NEWSIM_CATALOG, load as load_catalog
+        gd = load_catalog(NEWSIM_CATALOG).for_mode(state["config"]["modeId"])
+        return hand_guard.mimic_unavailable(gd, own, info)
+    except (ImportError, OSError, KeyError, ValueError, TypeError, AttributeError, StopIteration):
+        return False
+
+
+def _guarded(row):
+    return "coreGuard" in row or row.get("decisionSource") == "core-guard"
+
+
+def _formation_evidence(row, records, style_id, mode):
+    """Rebuild a protected sale from the requested style and the catalog."""
+    try:
+        root = _kit_path()
+        from desktop_core_guard import JOINT_STYLES, _joint_loss, _name
+        from harness.adapters.alpha import decode
+        from harness.core.actions import action_name
+        from harness.catalog import NEWSIM_CATALOG, load as load_catalog
+
+        summary, state = row["coreGuard"], row["state"]
+        own, rnd, uid = state["self"], row["round"], summary["uid"]
+        final = summary["reason"] == "finalFormationLoss"
+        if (style_id not in JOINT_STYLES or mode not in MODES or state["config"]["modeId"] != mode
+                or "styleCheck" in row and obj(row["styleCheck"]).get("style") != style_id
+                or not positive(rnd) or not positive(state["match"]["round"]) or state["match"]["round"] != rnd
+                or not state["match"].get("stageId") or rnd > LAST_ROUND[mode]
+                or not row.get("commandId") or row["alphaArk"]["action"] != dict(kind="sell", uid=uid)
+                or not positive(own["deployCount"]) or not positive(own["deployCap"])
+                or not own["deployCount"] == own["deployCap"] == len(own["board"]) <= 12
+                or not isinstance(own["hand"],list) or len(own["hand"]) != 10
+                or not isinstance(own["temp"],list) or len(own["temp"]) != 5
+                or not isinstance(own["shop"],dict)
+                or any(own["shop"].get(k) for k in ("rewardPending","rewardPhase","rewardOffer"))
+                or row.get("clockUnverified")):
+            return False
+        styles = json.loads((root/"client/data/styles.json").read_text("utf-8-sig"))
+        style, = [s for s in styles if s["id"] == style_id and s.get("status") == "rules"]
+        cards = [p for p in own["board"] + own["hand"] + own["temp"] if p is not None]
+        if (any(not positive(p["uid"]) for p in cards)
+                or len({p["uid"] for p in cards}) != len(cards)
+                or len({(p["row"],p["col"]) for p in own["board"]}) != len(own["board"])):
+            return False
+        target, = [p for p in cards if p["uid"] == uid]
+        gd = load_catalog(NEWSIM_CATALOG).for_mode(mode)
+        name = _name(gd.raw["chess"], target)
+        code, proposal = decode(row["alphaArk"]["action"], own)
+        if (not name or name != summary["name"] or (not final and name not in style["core"])
+                or "id" in summary and summary["id"] != target["id"]
+                or row["proposedCommand"] != proposal or type(row["proposedActionId"]) is not int
+                or row["proposedActionId"] != code or row["proposedAction"] != action_name(code)):
+            return False
+        if final:
+            if mode != "mode_multi_abyss" or rnd != 15:
+                return False
+            from desktop_final_guard import audit_loss
+            return audit_loss(row, records, style, gd) is True
+        if (target not in own["board"] or not isinstance(own["bonds"],list)
+                or any(b and b.get("active") and (b["active"] is not True
+                       or not positive(b["tier"]) or not positive(b["count"])) for b in own["bonds"])):
+            return False
+        live = SimpleNamespace(a=SimpleNamespace(multi=True), gd=gd, style=style,
+                               state=SimpleNamespace(mode_id=mode,round=rnd), command=proposal)
+        return _joint_loss(live, own, uid, name, {}) == "jointFormationLoss"
+    except (ImportError, OSError, KeyError, ValueError, TypeError, AttributeError, IndexError, StopIteration):
+        return False
+
+
+def _core_evidence(row, records=(), style_id=None, mode=None):
+    """Check the original sale/withdrawal and unchanged roster, not just its status."""
+    summary, state = obj(row.get("coreGuard")), obj(row.get("state"))
+    own, result = obj(state.get("self")), obj(row.get("result"))
+    board = own.get("board")
+    uid = summary.get("uid")
+    proposed = obj(row.get("proposedCommand"))
+    alpha = obj(row.get("alphaArk"))
+    action = obj(alpha.get("action"))
+    reason = summary.get("reason")
+    formation = reason in ("jointFormationLoss", "finalFormationLoss")
+    if (row.get("decisionSource") != "core-guard" or not _is_ready(row)
+            or summary.get("status") != "confirmed" or not positive(uid)
+            or not isinstance(summary.get("name"), str) or not summary["name"]
+            or not formation and reason not in ("mainTierLoss", "completeCoreLoss")
+            or not positive(proposed.get("uid")) or proposed["uid"] != uid
+            or alpha.get("ok") is not True or not positive(action.get("uid")) or action["uid"] != uid
+            or not positive(alpha.get("count")) or alpha["count"] < 2
+            or not isinstance(board, list) or len(board) < (2 if formation else 4 if reason == "completeCoreLoss" else 3)
+            or len(board) != own.get("deployCap") or own.get("canReady") is not True
+            or any(obj(p).get("kind") != "chess" or not positive(obj(p).get("uid")) for p in board)
+            or any(result.get(k) for k in ("makeRoom", "tail", "overflow", "removed"))):
+        return False
+    uids = sorted(p["uid"] for p in board)
+    if len(set(uids)) != len(uids) or uid not in uids and reason != "finalFormationLoss":
+        return False
+    if formation and not _formation_evidence(row, records, style_id, mode):
+        return False
+    if action.get("kind") == "bench":
+        target = obj(action.get("to"))
+        if (proposed.get("name") != "move" or target.get("area") != "hand" or target != proposed.get("to")
+                or type(target.get("idx")) is not int or not 0 <= target["idx"] < 10):
+            return False
+    elif action.get("kind") != "sell" or proposed.get("name") != "sell":
+        return False
+    if row["command"]["name"] == "ready":
+        return not any(k in result for k in ("sidecar", "rosterUids", "layout", "ready"))
+    guard = dict(board=uids, round=row["round"], stage=obj(state.get("match")).get("stageId"))
+    return _roster_proof(result, guard)
+
+
+def _early(row):
+    window = obj(row.get("economyClock"))
+    original = (obj(row.get("proposedCommand")).get("name"), obj(obj(row.get("alphaArk")).get("action")).get("kind"))
+    return (row.get("decisionSource") == economy.SOURCE or window.get("decision") == "end"
+            or any(k in window for k in ("status", "layout", "shortCompleted"))
+            or (_is_ready(row) and row["command"]["name"] == "end" and not _guarded(row)
+                and any(isinstance(op, str) and op in economy.OPTIONAL for op in original)))
+
+
+def _early_layout(row, records, gestures, ready_start, before):
+    """Rebuild the layout budget and check actual moves before the single ready."""
+    try:
+        window, result, state = row["economyClock"], row["result"], row["state"]
+        own, rnd = state["self"], row["round"]
+        cap, board = own["deployCap"], own["board"]
+        proposal = row["proposedCommand"]
+        original, action = proposal["name"], row["alphaArk"]["action"]
+        if (row.get("decisionSource") != economy.SOURCE or row["command"] != {"name": "end"}
+                or window["decision"] != "end" or window["status"] != "confirmed"
+                or original not in economy.OPTIONAL or window["original"] != original
+                or row["alphaArk"]["ok"] is not True or not positive(row["alphaArk"]["count"])
+                or row["alphaArk"]["count"] < 2 or action["kind"] != original
+                or not positive(cap) or not own["deployCount"] == len(board) == cap <= 12
+                or own["canReady"] is not True or len(own["hand"]) != 10 or None not in own["hand"]
+                or own["temp"] != [None]*5 or any(p["kind"] != "chess" or not positive(p["uid"]) for p in board)
+                or len({p["uid"] for p in board}) != cap):
+            return None
+        if original == "buy":
+            idx, slots = action["idx"], own["shop"]["slots"]
+            if (type(idx) is not int or type(proposal["slot"]) is not int or idx != proposal["slot"]
+                    or not isinstance(slots, list) or not 0 <= idx < len(slots)):
+                return None
+            card = slots[idx]
+            if (not card["id"] or card["kind"] not in ("chess", "item") or card["sold"] is not False
+                    or not positive(card["price"]) or not positive(own["funds"]) or card["price"] > own["funds"]):
+                return None
+        if original == "freeze" and proposal.get("frozen") is not True:
+            return None
+        if original == "sell" and (not positive(action["uid"]) or action["uid"] != proposal["uid"]
+                                   or not any(p and p["uid"] == action["uid"] for p in board + own["hand"])):
+            return None
+        # Replay only the timing samples available before this command. The
+        # worker learns both END setup and per-move costs during the match.
+        clock, boss, prior = PrepClock(), rnd in (14, 15), None
+        for previous in records:
+            if previous is row:
+                break
+            clock.observe(previous)
+            if previous.get("decision") in ENTRY | {"prep", "prep start", "prep recovery"}:
+                prior = previous["t"]
+        reserve = window["actionReserveSec"]
+        expected = clock.end_window(reserve, cap, boss=boss)
+        if (not expected or any(not number(window[k]) or window[k] != v for k, v in expected.items())
+                or reserve < clock.reserve(proposal, window["leftSec"], rnd=rnd, boss=boss)
+                or row["reserveSec"] != window["endSec"] or not number(window["commitSec"])
+                or not number(window["leftSec"]) or not number(row["timeLeftSec"])
+                or not window["endSec"] <= window["commitSec"] <= window["leftSec"] <= window["nextSec"]
+                or abs(row["timeLeftSec"] - window["commitSec"]) > .006):
+            return None
+        mark = dict(board=sorted(p["uid"] for p in board), round=rnd, stage=state["match"]["stageId"])
+        kind = economy.layout_result(result, mark, own)
+        timing = result["layoutTiming"]
+        full, chosen, left = timing["fullSteps"], timing["selectedSteps"], timing["leftSec"]
+        if (not kind or kind != window["layout"] or window["shortCompleted"] is not (kind == "short")
+                or (boss and kind == "short") or not number(left) or not before-.05 <= left <= row["timeLeftSec"]+.05
+                or timing["fullReserveSec"] != clock.layout_reserve(full, boss=boss)
+                or timing["reserveSec"] != clock.layout_reserve(chosen, boss=boss)
+                or (chosen and left < timing["reserveSec"])
+                or (kind == "skipped" and left > timing["fullReserveSec"])):
+            return None
+        # The END entry timestamp is not logged. Its remaining time and
+        # Ready's start bound the interval even if the HUD shortened it.
+        if not epoch(prior):
+            return None
+        start = max(prior, ready_start - (left-before) - .1)
+        moves = [at for at, op in gestures if op == "move" and start < at <= ready_start+.05]
+        return kind if len(moves) == chosen and len(set(moves)) == chosen else None
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+        return None
+
+
+def _facing_evidence(rows):
+    """Check a guarded proposal or end layout against the preceding board read.
+
+    The normal ready audit still requires independent native timing and input.
+    """
+    prior = []
+    try:
+        for row in rows:
+            result = obj(row.get("result"))
+            review = result.get("facingReview")
+            if review is not None:
+                if (row["decision"] not in ("prep start", "holdings refresh")
+                        or result["boardSource"] != "screen" or "board" not in result["reads"]
+                        or not isinstance(review["pending"], list)):
+                    return False
+                prior = review["pending"]
+            layout = obj(result.get("layout"))
+            move = row.get("decisionSource") == "facing-guard"
+            if (not move and "facingGuard" not in row and "facingGuard" not in result
+                    and layout.get("skipped") != "facing"):
+                continue
+            if (row["decision"] != "prep" or ("facingGuard" in row) != move
+                    or ("facingGuard" in result) == move):
+                return False
+            guard = (row if move else result)["facingGuard"]
+            pending = guard["pending"]
+            board = row["state"]["self"]["board"]
+            if not isinstance(pending, list) or not pending or not isinstance(board, list):
+                return False
+            cells = set()
+            uids = set()
+            for event in pending:
+                tile = tuple(event["tile"])
+                uid = event["uid"]
+                if (event not in prior or len(tile) != 2 or tile in cells or uid in uids
+                        or not positive(event["round"]) or event["round"] > row["round"]
+                        or not positive(uid) or event["priorFacing"] not in ("UP","RIGHT","DOWN","LEFT")
+                        or not any((p["row"], p["col"]) == tile and p["uid"] == uid
+                                   and p["id"] == event["id"] for p in board if p)):
+                    return False
+                cells.add(tile)
+                uids.add(uid)
+            if move:
+                proposal = row["proposedCommand"]
+                dest = obj(proposal.get("to"))
+                if (guard["blocked"] != "move" or row["command"] != {"name":"ready"}
+                        or proposal["name"] not in ("move", "g.move") or layout
+                        or (proposal["uid"] not in uids and (dest.get("row"),dest.get("col")) not in cells)):
+                    return False
+                continue
+            if row["command"] != {"name":"end"}:
+                return False
+            if guard["blocked"] == "layout":
+                timing = result["layoutTiming"]
+                if (layout["skipped"] != "facing" or layout["actions"] != [] or "board" in layout
+                        or not positive(layout["moves"]) or "rosterUids" in result
+                        or timing["selectedSteps"] != 0 or timing["facingSkippedSteps"] != layout["moves"]):
+                    return False
+            elif guard["blocked"] is None and layout.get("skipped") != "facing":
+                for step in layout["actions"]:
+                    receipt = step["receipt"]
+                    if (step["uid"] in uids or (receipt.get("row"),receipt.get("col")) in cells
+                            or (receipt.get("fromRow"),receipt.get("fromCol")) in cells):
+                        return False
+                if any(tuple(p["to"]) in cells and p.get("dir") is not None for p in layout.get("board", [])):
+                    return False
+            else:
+                return False
+        return True
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError):
+        return False
+
+
+def _paid_guard_evidence(rows):
+    """An unconfirmed paid selection cannot turn into a second BuySlot."""
+    paid, scanned = None, False
+    for row in rows:
+        result = obj(row.get("result"))
+        if row.get("decision") == "prep recovery" and result.get("reason") == "shop_confirmation":
+            if obj(result.get("command")).get("name") in ("buy", "g.buy"):
+                paid, scanned = obj(result.get("selected")), False
+        if row.get("decision") == "holdings refresh" and result.get("shopReconciled") is True:
+            scanned = True
+        guarded = row.get("decisionSource") == "shop-guard"
+        if guarded and (not paid or not scanned or row.get("decision") != "prep"
+                        or row.get("command") != {"name":"ready"}):
+            return False
+        if not paid or row.get("decision") != "prep":
+            continue
+        proposal = obj(row.get("proposedCommand") if guarded else row.get("command"))
+        shop = obj(obj(obj(row.get("state")).get("self")).get("shop"))
+        cards, index = shop.get("slots"), proposal.get("slot")
+        same = (proposal.get("name") in ("buy","g.buy") and type(index) is int and index == paid.get("slot")
+                and shop.get("level") == paid.get("shopLevel") and isinstance(cards,list)
+                and 0 <= index < len(cards) and obj(cards[index]).get("id") == paid.get("id")
+                and obj(cards[index]).get("price") == paid.get("price"))
+        if same != guarded:
+            return False
+    return True
+
+
+def _scan_evidence(rows, device, mode, required):
+    """Rebuild the two rolling windows from earlier scans, never from Ready."""
+    costs = {True: [], False: []}
+    pending = None
+    for row in rows:
+        kind = row.get("decision")
+        if kind == "prep recovery":
+            result = obj(row.get("result"))
+            if result.get("reason") == "shop_confirmation" and result.get("continuation") == "rescan":
+                pending = (row.get("round"), result)
+        if "scanWindow" in row and row.get("decisionSource") != "scan-clock":
+            return False
+        if row.get("decisionSource") == "scan-clock" and (required or "scanWindow" in row):
+            rnd, starting, cap = row.get("round"), row.get("start"), row.get("deployCap")
+            if (kind != "prep" or not positive(rnd) or type(starting) is not bool
+                    or not positive(cap) or cap > 12 or cap != row.get("deployed")
+                    or device not in DEVICE or mode not in MODES):
+                return False
+            window = scan_window(starting, rnd, device == "pc", mode, costs[starting])
+            proof = obj(row.get("scanWindow"))
+            if pending and pending[0] == rnd and "fullWindow" in pending[1]:
+                board = obj(pending[1].get("verifiedBoard"))
+                seconds = obj(pending[1]["fullWindow"]).get("scanSec")
+                if (starting or not number(seconds) or seconds < 30
+                        or board.get("deployed") != cap or board.get("cap") != cap
+                        or board.get("stageId") != row.get("stageId") or board.get("funds") != row.get("funds")
+                        or not number(row.get("timeLeftSec")) or row["timeLeftSec"] <= 5):
+                    return False
+                window["shopSec"] = seconds
+                window["scanSec"] = max(window["scanSec"], seconds)
+            if (proof != window or type(proof.get("samples")) is not int
+                    or not number(proof.get("p90Sec"))
+                    or row.get("reserveSec") != round((26 if rnd in (14, 15) else 12) + window["scanSec"], 2)):
+                return False
+        if kind in ("prep start", "holdings refresh"):
+            pending = None
+            starting = kind == "prep start"
+            elapsed = obj(row.get("result")).get("prepMs" if starting else "scanMs")
+            if number(elapsed) and elapsed > 0:
+                costs[starting].append(elapsed / 1000)
+                costs[starting] = costs[starting][-12:]
+    return True
+
+
+def _clock_evidence(rows, ready_start, before, errors, require_budget, limit):
+    """The deadline can shrink with a HUD update, never move later within a round.
+
+    timeLeftSec is measured before input, t after input. Each action therefore
+    gives an upper bound on the deadline, not a timestamp of the prediction.
+    """
+    last = latest = None
+    for row in rows:
+        if row.get("decision") == "prep start" and limit and epoch(row.get("t")):
+            end = row["t"] + limit
+            latest = min(latest, end) if latest is not None else end
+        recovery = _recovery_request(row)
+        if row.get("decision") != "prep" and not recovery:
+            continue
+        left, reserve = row.get("timeLeftSec"), row.get("reserveSec")
+        if not number(left) or left <= 0 or row.get("clockUnverified"):
+            errors.add("decisionClock")
+            continue
+        if (limit and left > limit) or (last is not None and left > last + .01):
+            errors.add("clockMismatch")
+        last = left
+        if not recovery and (require_budget or "reserveSec" in row):
+            own = obj(obj(row.get("state")).get("self"))
+            if not number(reserve) or reserve <= 0:
+                errors.add("invalidReserve")
+            elif row.get("decisionSource") == "clock":
+                window, proposal = obj(row.get("economyClock")), obj(row.get("proposedCommand"))
+                if row.get("command") != {"name": "ready"} or left > reserve + .01:
+                    errors.add("clockMismatch")
+                if window.get("reason") == "shortened" and (
+                        window.get("decision") != "ready" or window.get("original") != proposal.get("name")
+                        or window.get("endSec") != reserve or not number(window.get("commitSec"))
+                        or not number(window.get("leftSec")) or not number(window.get("nextSec"))
+                        or not window["commitSec"] <= reserve <= window["leftSec"] <= window["nextSec"]
+                        or abs(window["commitSec"] - left) > .006):
+                    errors.add("clockMismatch")
+                if proposal.get("name") == "equip" and "handGuard" not in row:
+                    if hand_guard.identify(proposal, own):
+                        base = PrepClock().reserve(proposal, left, rnd=row["round"],
+                                                   boss=row["round"] in (14, 15), view=row["state"])
+                        if reserve > base:
+                            errors.add("handGuard")
+            elif (obj(row.get("command")).get("name") != "ready" and own.get("canReady") is True
+                  and positive(own.get("deployCount")) and left + .01 < reserve):
+                # Rounding timeLeftSec to hundredths can produce equality.
+                errors.add("reserveExhausted")
+        if not _is_ready(row) and not recovery and epoch(row.get("t")):
+            if ready_start is not None and row["t"] > ready_start + .05:
+                errors.add("receiptOrder")
+            limit = row["t"] + left
+            latest = min(latest, limit) if latest is not None else limit
+    if ready_start is not None and latest is not None and ready_start + before > latest + .1:
+        errors.add("clockMismatch")
+
+
+def _worker_trace(rows):
+    return [{k: row[k] for k in ("decision", "round", "action", "result", "screen") if k in row}
+            for row in rows if row.get("decision") in ENTRY | FAILURES | {
+                "prep", "starting battle", "match end", "boss timing", "prep recovery",
+                "tactic draft", "tactic handoff"}]
+
+
+def _interrupted(row):
+    return (row.get("decision") in FAILURES or row.get("error")
+            or any(isinstance(s, str) and s in BREAK_SCREENS
+                   for s in (row.get("screen"), obj(row.get("result")).get("screen"))))
+
+
+def _settlement(terminal, status, rows, mode_id, errors):
+    """Separate a verified defeat from an unclassified interrupted results screen.
+
+    BossTiming.finish can infer 'failed' solely from passedRounds. Only the
+    live battle settlement's own life reading independently proves a loss.
+    """
+    rnd, result = terminal.get("round"), obj(terminal.get("result"))
+    outcome, passed = result.get("outcome"), result.get("passedRounds")
+    if (terminal.get("screen") != "matchEnded" or not positive(rnd)
+            or not positive(status.get("round")) or status["round"] != rnd
+            or outcome not in ("completed", "interrupted") or status.get("outcome") != outcome
+            or type(passed) is not int or type(status.get("passedRounds")) is not int
+            or status["passedRounds"] != passed or not 0 <= passed <= rnd <= LAST_ROUND.get(mode_id, 0)):
+        errors.add("settlementMismatch")
+        return "unverified"
+    if result.get("reason") in ("abandoned", "afk", "forfeit", "timeout", "disconnect", "quit", "error"):
+        errors.add("interruption")
+    if "interruption" in errors:
+        return "interrupted"
+    ready_at = next((r.get("t") for r in rows if r.get("round") == rnd and
+                     r.get("decision") == "starting battle"), None)
+    zero_life = False
+    for row in rows:
+        if row.get("decision") != "boss timing" or row.get("round") != rnd:
+            continue
+        proof = obj(row.get("result"))
+        if proof.get("phase") != "end":
+            continue
+        ended, reported, final = proof.get("endedAt"), row.get("t"), terminal.get("t")
+        if (rnd not in (14, 15) or not positive(row.get("round"))
+                or proof.get("modeId") != mode_id or not positive(proof.get("round"))
+                or proof["round"] != rnd or row.get("screen") != "battle"
+                or not all(map(epoch, (ready_at, ended, reported, final))) or not ready_at <= ended <= reported <= final
+                or (proof.get("outcome") == "cleared" and passed < rnd)
+                or (proof.get("outcome") == "failed" and passed == rnd)):
+            errors.add("settlementMismatch")
+            return "unverified"
+        if (proof.get("endSource") == "settlement" and type(proof.get("endLife")) is int
+                and proof["endLife"] == 0 and proof.get("outcome") == "failed"
+                and type(proof.get("lastLife")) is int and proof["lastLife"] == 0
+                and proof.get("lastLifeAt") == ended):
+            zero_life = True
+    if outcome == "completed" and 14 <= passed <= rnd:
+        # Hidden defeat still preserves the preceding main victory.
+        return "completed"
+    if outcome == "interrupted" and passed == rnd - 1:
+        if zero_life:
+            return "defeat"
+        errors.add("unverifiedInterruption")
+    else:
+        errors.add("settlementMismatch")
+    return "unverified"
+
+
+def _gameplay(rows, gestures, *, strict_moves=False):
+    """Match each native gesture at most once, inside its command interval."""
+    matched = Counter()
+    prior = None
+    for row in rows:
+        now = row.get("t")
+        if not epoch(now):
+            continue
+        if row.get("decision") in ENTRY | {"prep start", "starting battle"}:
+            prior = now
+        if row.get("decision") != "prep":
+            continue
+        cmd, res = obj(row.get("command")), obj(row.get("result"))
+        name, rnd = cmd.get("name"), row.get("round")
+        ok = False
+        if name in ("sell", "refresh", "level", "freeze"):
+            ok = (obj(res.get("after")).get("round") == rnd and
+                  (name == "sell" or res.get("clicked") is True))
+        elif name == "buy" or name == "move" and not strict_moves:
+            ok = (res.get("submitted") is True and res.get("round") == rnd
+                  and (name == "move" or res.get("slot") == cmd.get("slot")))
+        elif name == "equip":
+            ok = (res.get("item") == cmd.get("itemUid") and res.get("target") == cmd.get("targetUid")
+                  and (res.get("consumed") is True or res.get("attachmentVerified") is True))
+        if (ok and prior is not None and positive(rnd) and not res.get("alreadyTracked")
+                and any(op == name and prior < at <= now and now-at <= 15 for at, op in gestures)):
+            matched[rnd] += 1
+        prior = now
+    return matched
+
+
+def _ready_identity(proof, mode):
+    """The two preparation reads and remaining interval belong to one Ready click."""
+    seconds, budget = proof.get("hudSeconds"), proof.get("clickBudgetMs")
+    return (isinstance(mode, str) and mode in MODES and proof.get("modeId") == mode
+            and isinstance(seconds, list) and len(seconds) == 2
+            and all(type(value) is int for value in seconds)
+            and 3 < seconds[1] <= seconds[0] <= 215
+            and type(budget) is int and 3000 < budget <= seconds[1]*1000)
+
+
+def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures=(), require_candidates=False,
+           require_identity=False, style_id=None, native_ready=None):
+    errors = set()
+    rows = [r for r in records if r.get("round") == rnd]
+    if not _facing_evidence(rows):
+        errors.add("facingGuard")
+    if not _paid_guard_evidence(rows):
+        errors.add("shopRecovery")
+    prep = [r for r in rows if r.get("decision") == "prep"]
+    changes = [r for r in prep if _candidate_marked(r)]
+    if (any(not _candidate_evidence(r) for r in changes)
+            or (require_candidates and any(_leaked_dice(r) for r in prep))):
+        errors.add("candidateGuard")
+    if _unresolved_draft(rows, rnd, mode):
+        errors.add("commandDraft")
+    starts = [r for r in rows if r.get("decision") == "starting battle"]
+    attempts = [r for r in rows if _is_ready(r) or _recovery_request(r)]
+    actual = other[rnd]
+    row, start = next(iter(attempts), {}), next(iter(starts), {})
+    cmd, result = obj(row.get("command")).get("name"), obj(row.get("result"))
+    recovered = _recovery_request(row)
+    receipt = obj(result.get("ready")) if cmd == "end" or recovered else result
+    proof = obj(receipt.get("readyProof"))
+    verified = (positive(proof.get("round")) and proof["round"] == rnd and proof.get("signal") in READY_SIGNALS
+                and positive(proof.get("clicks")) and proof["clicks"] == 1 and type(proof.get("confirmedPrompt")) is bool)
+    if "roundSource" in proof:
+        verified = (verified and proof["roundSource"] == "leaderTransition" and rnd in (14, 15)
+                    and proof["signal"] == "Battle.LeaderActive" and positive(proof.get("leaderSeconds"))
+                    and proof["leaderSeconds"] <= 180 and positive(proof.get("transitionMs"))
+                    and proof["transitionMs"] <= 2500)
+    if attempts and require_identity and not _ready_identity(proof, mode):
+        verified = False
+        errors.add("readyIdentity")
+    if attempts and (require_proof or require_identity or recovered or _guarded(row) or "readyProof" in receipt) and not verified:
+        errors.add("missingReadyProof")
+    success = ("missingReadyProof" not in errors and receipt.get("submitted") is True and receipt.get("startedRound") == rnd
+               and positive(receipt.get("startedRound")) and not receipt.get("alreadyTracked"))
+    if len(starts) != 1:
+        errors.add("battleStartCount")
+    if len(attempts) != 1 or (prep and attempts and rows.index(row) < rows.index(prep[-1])):
+        errors.add("readyCount")
+    if not success:
+        errors.add("readyReceipt")
+    interrupted = (any(_interrupted(r) for r in rows) or
+                   (records and records[-1].get("decision") == "stop" and not records[-1].get("round")
+                    and next((r["round"] for r in reversed(records) if positive(r.get("round"))), None) == rnd))
+    if interrupted:
+        errors.add("roundInterrupted")
+    guarded = [r for r in rows if _guarded(r)]
+    if guarded and (len(guarded) != 1 or guarded[0] is not row or not success
+                    or not _core_evidence(row, records, style_id, mode)):
+        errors.add("coreProtection")
+    hand = [r for r in rows if "handGuard" in r or r.get("decisionSource") == hand_guard.SOURCE]
+    if hand and (len(hand) != 1 or hand[0] is not row or not success or not _hand_evidence(row, records)):
+        errors.add("handGuard")
+    if any(r.get("decision") == "prep recovery" and not _recovery_evidence(r) for r in rows):
+        errors.add("recoveryBoard")
+    if any(obj(r.get("result")).get("submitted") is False or obj(r.get("result")).get("alreadyTracked")
+           or not obj(r.get("result")) for r in prep):
+        errors.add("notSubmitted")
+    state = obj(row.get("state"))
+    own = obj(state.get("self"))
+    scan = row.get("decisionSource") == "scan-clock"
+    last_deployed = next((obj(obj(r.get("state")).get("self"))["deployCount"] for r in reversed(prep)
+                          if "deployCount" in obj(obj(r.get("state")).get("self"))), None)
+    if not attempts:
+        deployed = None
+    elif recovered:
+        board = obj(result.get("verifiedBoard"))
+        deployed = board.get("deployed")
+        if (result.get("inputReplayed") is not False or result.get("continuation") != "ready"
+                or result.get("reason") not in ("rank_unverified", "hand_sale_mismatch", "layout_picker_missing",
+                                               "shop_confirmation", "deployment_not_sent")
+                or board.get("canReady") is not True or not positive(board.get("round")) or board["round"] != rnd
+                or not board.get("stageId") or not positive(board.get("lp")) or type(board.get("funds")) is not int
+                or board["funds"] < 0 or not positive(board.get("cap")) or board["cap"] > 12
+                or not positive(deployed) or deployed > board["cap"]
+                or (result.get("reason") not in ("rank_unverified", "deployment_not_sent")
+                    and deployed != board["cap"])
+                or (result.get("reason") == "rank_unverified" and deployed != result.get("deployed"))
+                or not number(row.get("timeLeftSec")) or row["timeLeftSec"] < 5):
+            errors.add("recoveryBoard")
+    elif scan:
+        deployed = row.get("deployed")
+        floor = 26 if rnd in (14, 15) else 12
+        shop_sec = obj(row.get("scanWindow")).get("shopSec")
+        upper = max(35, shop_sec) if number(shop_sec) else 35
+        if (cmd != "ready" or not row.get("stageId") or type(row.get("start")) is not bool
+                or type(row.get("funds")) is not int or row["funds"] < 0 or not number(row.get("reserveSec"))
+                or not floor + (18 if row["start"] else 12) <= row["reserveSec"] <= floor + upper
+                or not number(row.get("timeLeftSec")) or not 3 <= row["timeLeftSec"] <= row["reserveSec"]):
+            errors.add("scanClock")
+    else:
+        deployed = own.get("deployCount")
+        board = own.get("board")
+        if (not isinstance(board, list) or sum(obj(p).get("kind") == "chess" for p in board) != deployed
+                or not positive(own.get("deployCap")) or (positive(deployed) and deployed > own["deployCap"])):
+            errors.add("deploymentMismatch")
+    if attempts and (not positive(deployed) or deployed > 12):
+        errors.add("noDeployment")
+    if attempts and not recovered and (not cmd or row.get("action") != cmd or
+                     (cmd == "ready" and not scan and own.get("canReady") is not True)):
+        errors.add("readyCommand")
+    timing = obj(start.get("readyTiming"))
+    before, elapsed = timing.get("beforeSec"), timing.get("elapsedMs")
+    at, reported = start.get("t"), row.get("t")
+    valid = epoch(at) and epoch(reported) and number(before) and positive(elapsed)
+    ready_start = at-elapsed/1000 if valid else None
+    _clock_evidence(rows, ready_start, before, errors, require_proof, prep_limit(mode, rnd))
+    # A re-scan/re-decision is an input to Ready, never an event after it.
+    # The only recovery logged after 'starting battle' is its own Ready receipt.
+    for i, event in enumerate(rows):
+        kind = event.get("decision")
+        if kind not in ("prep recovery", "prep start") or event is row or not starts:
+            continue
+        if (i >= rows.index(start) or not epoch(event.get("t"))
+                or (ready_start is not None and event["t"] > ready_start + .05)):
+            errors.add("recoveryOrder" if kind == "prep recovery" else "receiptOrder")
+    margin = None
+    matched = []
+    if valid:
+        margin = round(before - elapsed/1000, 3)
+        if margin <= 0:
+            errors.add("lateReady")
+        if before > 600 or (number(row.get("timeLeftSec")) and before > row["timeLeftSec"] + .1):
+            errors.add("clockMismatch")
+        if at > reported or rows.index(start) >= rows.index(row):
+            errors.add("receiptOrder")
+        # Maa stores local wall time with millisecond precision. Keep the
+        # tolerance small enough that a different tap cannot fill a gap.
+        matched = [x for x in clicks if at-elapsed/1000-.05 <= x <= at+.05]
+        # The second HUD check can only shorten the original clock. Its
+        # recorded budget starts before the physical click. Even granting
+        # that entire interval after the click must cover the boundary.
+        if verified and require_identity:
+            budget = proof["clickBudgetMs"]/1000
+            if budget > before + .05:
+                errors.add("clockMismatch")
+            if len(matched) == 1 and at > matched[0] + budget + .05:
+                errors.add("lateReady")
+    elif starts:
+        errors.add("readyTiming")
+    if starts and len(matched) != 1:
+        errors.add("deviceReadyCount")
+    task = None
+    if native_ready is not None:
+        if verified and len(matched) == 1:
+            task = _native_ready(*native_ready, ready_start, at, matched[0], proof)
+        if task is None:
+            errors.add("readySequence")
+            success = False
+    early = [r for r in rows if _early(r)]
+    layout = None
+    if early:
+        if len(early) == 1 and early[0] is row and success and valid:
+            layout = _early_layout(row, records, gestures, at-elapsed/1000, before)
+        if not layout:
+            errors.add("earlyLayout")
+    return dict(round=rnd, actions=len(prep), deployed=deployed, lastObservedDeployment=last_deployed,
+                readyRequests=len(attempts), readyUnverified=sum(r.get("decision") == "ready unverified" for r in rows),
+                startingBattle=len(starts), readyReceipt=success, readySignal=proof.get("signal") if verified else None,
+                **(dict(readyTask=task, confirmedPrompt=proof.get("confirmedPrompt")) if native_ready is not None else {}),
+                **({k: proof[k] for k in ("modeId", "hudSeconds", "clickBudgetMs")}
+                   if require_identity and success else {}),
+                readySource=result.get("reason") if recovered else row.get("decisionSource") or cmd,
+                coreProtected=bool(guarded and not errors),
+                candidateChanges=len(changes),
+                handGuardReady=bool(hand and not errors),
+                earlyLayout=layout if not errors else None,
+                timed=valid, beforeSec=before if number(before) else None, elapsedMs=elapsed if number(elapsed) else None,
+                marginSec=margin, deviceReady=len(matched), deviceActions=actual,
+                readyAt=stamp(at), deviceReadyAt=stamp(matched[0]) if len(matched) == 1 else None,
+                flags=sorted(errors))
+
+
+def audit_session(directory):
+    """Measure one session. Never infer a victory or absence of input from a missing file."""
+    path = Path(directory)
+    raw = path.name == "decisions.jsonl" or (path / "decisions.jsonl").is_file()
+    if path.name == "decisions.jsonl":
+        path = path.parent
+    root = path.parent if raw else path / "live" / "alpha-ark"
+    errors = set()
+    req, status = {}, {}
+    if raw:
+        errors.add("legacyOrReplay")
+        game, rows, prelude = path.name, read_rows(path / "decisions.jsonl", errors), 0
+    else:
+        req = load(path / "request.json", errors, "request")
+        status = load(path / "status.json", errors, "status")
+        if not (path / "started").is_file():
+            errors.add("notStarted")
+        game, rows, prelude = _game_rows(root, errors)
+    worker = read_rows(path / "worker.log", errors, True) if not raw else []
+    if not raw and _worker_trace(rows) != _worker_trace(worker):
+        errors.add("workerMismatch")
+    session, device = req.get("session"), req.get("device")
+    if (not session or session != path.name or status.get("session") != session
+            or device not in DEVICE or status.get("device") != device):
+        errors.add("sessionMismatch")
+    if any(not req.get(k) or status.get(k) != req[k] for k in ("buildId", "clientVersion")):
+        errors.add("buildMismatch")
+    replay = raw or any(item.get("replay") or item.get("offline") or item.get("dryRun")
+                        or item.get("mode") in ("replay", "offline") for item in [req, status, *rows])
+    if replay or any(r.get("mode") != "auto" for r in rows):
+        errors.add("notLive")
+    entries = [r for r in rows if r.get("decision") in ENTRY]
+    ends = [r for r in rows if r.get("decision") == "match end"]
+    opening = entries[0] if entries else {}
+    fresh = opening.get("decision") == "match start"
+    intro = obj(opening.get("action" if fresh else "result"))
+    mode_id, band = intro.get("mode"), intro.get("band")
+    joint = req.get("mode") == status.get("mode") == "joint" and mode_id in MODES
+    if not joint:
+        errors.add("notJoint")
+    # The pre-warm request deliberately leaves both fields blank. The
+    # opening observation supplies them after matching, before the first turn.
+    if (not band or req.get("modeId") not in (None, "", mode_id) or req.get("commander") not in (None, "", band)
+            or status.get("modeId") not in (None, mode_id) or status.get("commander") not in (None, band)):
+        errors.add("matchIdentity")
+    if len(entries) != 1:
+        errors.add("entryCount")
+    if not fresh or req.get("start") != "jointBriefing":
+        errors.add("partialAttach")
+    terminal = ends[-1] if ends else {}
+    end_result = obj(terminal.get("result"))
+    if len(ends) != 1 or status.get("state") != "done":
+        errors.add("noSettlement")
+    if any(r.get("decision") == "operator observed roster" for r in rows):
+        errors.add("operatorAssisted")
+    if any(_interrupted(r) for r in rows + worker):
+        errors.add("interruption")
+    times = [r.get("t") for r in rows]
+    if not times or not all(map(epoch, times)) or times != sorted(times):
+        errors.add("eventTime")
+    start_t, end_t = opening.get("t"), terminal.get("t")
+    duration = round(end_t-start_t, 3) if epoch(start_t) and epoch(end_t) else None
+    last_t = times[-1] if times else None
+    observed = round(last_t-start_t, 3) if epoch(start_t) and epoch(last_t) and last_t >= start_t else None
+    if ends and (duration is None or duration <= 0):
+        errors.add("duration")
+    zone = None
+    try:
+        updated = datetime.fromisoformat(status.get("updatedAt", ""))
+        zone = updated.tzinfo
+        if zone is None or (epoch(end_t) and updated.timestamp() + 1 < end_t):
+            errors.add("statusTime")
+    except (ValueError, TypeError):
+        errors.add("statusTime")
+    eligible = joint and not replay and not errors.intersection(
+        {"notLive", "notStarted", "sessionMismatch", "matchIdentity", "workerMismatch", "multipleGames"})
+    window = (start_t, end_t) if epoch(start_t) and epoch(end_t) else None
+    tactic_nodes = []
+    version = str(req.get("clientVersion", "")).lstrip("v").split(".")
+    release = tuple(map(int, version[:3])) if len(version) >= 3 and all(p.isdigit() for p in version[:3]) else ()
+    native_ready = ([], {}, {}, device) if eligible and release >= (0, 5, 7) else None
+    clicks, other = native_events(root / "maa", status.get("pid"), zone, device, errors, window,
+                                  tactic_nodes, native_ready) if eligible else ([], [])
+    settlement = (_settlement(terminal, status, rows, mode_id, errors)
+                  if "noSettlement" not in errors else "missing")
+    ordered, ids, start_rounds = [], [], []
+    stages, bosses, disabled = set(), set(), set()
+    for row in rows:
+        kind, rnd = row.get("decision"), row.get("round")
+        alpha = obj(row.get("alphaArk"))
+        if "openingGuard" in row or ("openingGuard" in alpha and (
+                not desktop_first_field.valid_record(row) or obj(alpha["openingGuard"]).get("device", device) != device)):
+            errors.add("openingGuard")
+        if "candidateGuard" in row or (_candidate_marked(row) and kind != "prep"):
+            errors.add("candidateGuard")
+        if _guarded(row) and kind != "prep":
+            errors.add("coreProtection")
+        if "interruptedHandGuard" in row or (kind != "prep" and (
+                "handGuard" in row or row.get("decisionSource") == hand_guard.SOURCE)):
+            errors.add("handGuard")
+        if _early(row) and kind != "prep":
+            errors.add("earlyLayout")
+        if kind == "prep recovery" and obj(row.get("result")).get("reason") == "deployment_not_sent":
+            recovery = row["result"]
+            if (not game[4:].isdigit() or recovery.get("game") != int(game[4:])
+                    or not _deployment_fallback(row)):
+                errors.add("deploymentRecovery")
+            elif isinstance(recovery["commandId"], str):
+                ids.append(recovery["commandId"])
+        if "commandId" in row:
+            if not isinstance(row["commandId"], str) or not row["commandId"]:
+                errors.add("missingCommandId")
+            else:
+                ids.append(row["commandId"])
+            if (not epoch(row.get("t")) or not epoch(start_t) or row["t"] < start_t
+                    or (epoch(end_t) and row["t"] > end_t)):
+                errors.add("outsideMatch")
+        if kind in ("prep", "prep start", "starting battle", "prep cutoff", "prep recovery"):
+            if not positive(rnd) or rnd > 15:
+                errors.add("invalidRound")
+                continue
+            if not epoch(row.get("t")) or not epoch(start_t) or row["t"] < start_t or (epoch(end_t) and row["t"] > end_t):
+                errors.add("outsideMatch")
+            ordered.append(rnd)
+        if kind == "starting battle":
+            start_rounds.append(rnd)
+        if _recovery_request(row):
+            board = obj(obj(row.get("result")).get("verifiedBoard"))
+            if board.get("modeId") != mode_id or board.get("bandId") != band:
+                errors.add("mixedMatch")
+            stage = board.get("stageId")
+        elif kind != "prep":
+            continue
+        elif row.get("decisionSource") == "scan-clock":
+            stage = row.get("stageId")
+        else:
+            st = obj(row.get("state"))
+            match = obj(st.get("match"))
+            stage = match.get("stageId")
+            if (obj(st.get("config")).get("modeId") != mode_id or not positive(match.get("round")) or match["round"] != rnd
+                    or obj(st.get("self")).get("bandId") != band):
+                errors.add("mixedMatch")
+            if "commandId" not in row:
+                errors.add("missingCommandId")
+            if isinstance(match.get("bossId"), str) and match["bossId"]:
+                bosses.add(match["bossId"])
+            bonds = match.get("disabledBonds")
+            if isinstance(bonds, list) and all(isinstance(k, str) for k in bonds):
+                disabled.add(tuple(sorted(bonds)))
+        if not isinstance(stage, str) or not stage:
+            errors.add("mixedMatch")
+        else:
+            stages.add(stage)
+    if len(stages) > 1 or len(bosses) > 1 or len(disabled) > 1:
+        errors.add("mixedMatch")
+    if len(ids) != len(set(ids)):
+        errors.add("duplicateCommand")
+    first = opening.get("round") if not fresh and positive(opening.get("round")) else 1
+    if not ordered or ordered != sorted(ordered) or set(ordered) != set(range(first, max(ordered, default=0)+1)):
+        errors.add("roundSequence")
+    if not ordered or terminal.get("round") != ordered[-1]:
+        errors.add("incompleteRounds")
+    if release < (0, 5, 4) and any(obj(r.get("result")).get("reason") == "deployment_not_sent" for r in rows):
+        errors.add("deploymentRecovery")
+    if release >= (0, 5, 2) and any("openingGuard" in obj(r.get("alphaArk"))
+            and obj(r["alphaArk"]["openingGuard"]).get("device") != device for r in rows):
+        errors.add("openingGuard")
+    strict_moves = release >= (0, 4, 6)
+    gestures = _gameplay(rows, other, strict_moves=strict_moves)
+    move_flags, verified_moves = {}, Counter()
+    if strict_moves and eligible:
+        from desktop_move_audit import move_audit
+        move_flags, verified_moves = move_audit(rows, root / "maa", status.get("pid"), zone, device,
+                                                require_hud=release >= (0, 5, 1),
+                                                require_source=release >= (0, 5, 2))
+        gestures.update(verified_moves)
+        for found in move_flags.values():
+            errors.update(found)
+    current = release >= (0, 3, 7)
+    if eligible:
+        from desktop_shop_audit import recovery_errors
+        errors.update(recovery_errors(rows, root / "maa", status.get("pid"), zone, device,
+                                      strict=release >= (0, 4, 5)))
+    if not _scan_evidence(rows, device, mode_id, release >= (0, 4, 4)):
+        errors.add("scanClock")
+    required = current or status.get("readyEvidence") == "same-round-v1" or (joint and fresh)
+    require_candidates = (joint and release >= (0, 4, 2)) or "candidateChanges" in status
+    rounds = [_round(n, rows, clicks, gestures, required, mode_id, other, require_candidates,
+                     require_identity=release >= (0, 4, 8), style_id=req.get("style"), native_ready=native_ready)
+              for n in sorted(set(ordered))]
+    if native_ready is not None:
+        total = 3*len(rounds) + sum(r["confirmedPrompt"] is True for r in rounds)
+        if (len(native_ready[0]) != total or len(native_ready[1]) != total or len(native_ready[2]) != total
+                or len({r["readyTask"] for r in rounds if r["readyTask"]}) != len(rounds)):
+            errors.add("readySequence")
+    for result in rounds:
+        if result["round"] in move_flags:
+            result["flags"] = sorted(set(result["flags"]) | move_flags[result["round"]])
+    if any(r["flags"] for r in rounds):
+        errors.add("roundChecks")
+    for r in rounds:
+        errors.update({"recoveryOrder", "receiptOrder", "recoveryBoard"}.intersection(r["flags"]))
+    counts = Counter(r.get("decision") for r in rows)
+    tactic_picks = sum(r.get("decision")=="tactic draft" and "tacticTiming" in obj(r.get("result")) for r in rows)
+    if release >= (0,5,6) or tactic_picks or counts["tactic handoff"]:
+        if not _tactic_chain(rows,tactic_nodes,mode_id,band,stages):
+            errors.add("tacticChain")
+        for key,count in (("tacticPicks",tactic_picks),("tacticHandoffs",counts["tactic handoff"])):
+            if type(status.get(key)) is not int or status[key]!=count:
+                errors.add("tacticCounts")
+    changes = sum(r.get("decision") == "prep" and _candidate_marked(r) for r in rows)
+    if ((require_candidates or changes) and
+            (type(status.get("candidateChanges")) is not int or status["candidateChanges"] != changes)):
+        errors.add("candidateCount")
+    early_ready = sum(r.get("decision") == "prep" and r.get("decisionSource") in ("clock", "scan-clock", hand_guard.SOURCE)
+                      and ("handGuard" not in r or obj(r["handGuard"]).get("status") == "confirmed") for r in rows)
+    openings = sum("openingGuard" in obj(row.get("alphaArk")) for row in rows)
+    for key, count in (("earlyReady", early_ready), ("recoveries", counts["prep recovery"]), ("openingMoves", openings)):
+        if ((required or key in status)
+                and (type(status.get(key, 0)) is not int or status.get(key, 0) != count)):
+            errors.add("statusCounts")
+    if (status.get("readyRounds", []) != start_rounds or not all(positive(i) for i in status.get("readyRounds", []))
+            or type(status.get("actions")) is not int or status["actions"] != counts["prep"]):
+        errors.add("statusCounts")
+    if status.get("cutoffs", 0) or counts["prep cutoff"]:
+        errors.add("prepCutoff")
+    if (len(clicks) != len(start_rounds) or len({r["deviceReadyAt"] for r in rounds
+            if r["deviceReadyAt"] is not None}) != len(clicks)):
+        errors.add("deviceReadyTotal")
+    margins = [r["marginSec"] for r in rounds if r["marginSec"] is not None]
+    protected = sum(r["coreProtected"] for r in rounds)
+    hand_ready = sum(r["handGuardReady"] for r in rounds)
+    if type(status.get("handGuardReady", 0)) is not int or status.get("handGuardReady", 0) != hand_ready:
+        errors.add("handGuardCount")
+    early = sum(bool(r["earlyLayout"]) for r in rounds)
+    short = sum(r["earlyLayout"] == "short" for r in rounds)
+    for key, count in (("earlyLayout", early), ("shortLayouts", short)):
+        if type(status.get(key, 0)) is not int or status.get(key, 0) != count:
+            errors.add("layoutCount")
+    if type(status.get("protected", 0)) is not int or status.get("protected", 0) != protected:
+        errors.add("protectionCount")
+    if status.get("unverifiedReady"):
+        errors.add("readyUnverified")
+    if required and status.get("readyEvidence") != "same-round-v1":
+        errors.add("readyEvidence")
+    if required or "timedReady" in status or "minReadyMarginSec" in status:
+        recorded = status.get("minReadyMarginSec")
+        if (type(status.get("timedReady", 0)) is not int or status.get("timedReady", 0) != len(margins)
+                or (margins and (not number(recorded) or recorded <= 0 or abs(recorded - min(margins)) > .001))
+                or (not margins and recorded is not None)):
+            errors.add("statusTiming")
+    controlled = eligible and any(r["deviceActions"] or r["deviceReady"] for r in rounds)
+    if not controlled:
+        errors.add("noDeviceEvidence")
+    if not any(r["deviceActions"] for r in rounds):
+        errors.add("noGameplayEvidence")
+    structural = {"entryCount", "partialAttach", "multipleGames", "mixedMatch", "interruption", "noSettlement", "operatorAssisted",
+                  "outsideMatch", "eventTime", "duration", "roundSequence", "invalidRound", "incompleteRounds",
+                  "recoveryOrder", "receiptOrder", "deploymentRecovery", "recoveryBoard", "tacticChain","tacticCounts",
+                  "readySequence"}
+    continuous = bool(eligible and not errors.intersection(structural))
+    accepted = continuous and not errors
+    return dict(session=session, gameLog=game, preAttachWarnings=prelude,
+                operatorAssisted="operatorAssisted" in errors,
+                device=device, version=req.get("clientVersion"), build=req.get("buildId"),
+                source="archive" if raw else "replay" if replay else "desktop", mode=req.get("mode"), modeId=mode_id,
+                joint=joint, start=opening.get("decision"), midMatch=not fresh and bool(entries),
+                firstRound=min(ordered, default=None), lastRound=max(ordered, default=None),
+                startedAt=stamp(start_t), endedAt=stamp(end_t), durationSec=duration, observedSec=observed,
+                terminal=status.get("state"), outcome=end_result.get("outcome"), passedRounds=end_result.get("passedRounds"),
+                settlement=settlement,
+                controlled=controlled, continuous=continuous, accepted=accepted, passedSamples=int(accepted),
+                actions=counts["prep"], deviceActions=sum(gestures.values()), deviceReady=len(clicks),
+                tacticPicks=tactic_picks, tacticHandoffs=counts["tactic handoff"],
+                verifiedMoves=sum(verified_moves.values()) if strict_moves and eligible else None,
+                readyReceipts=sum(r["readyReceipt"] for r in rounds),
+                protected=protected, earlyLayout=early, shortLayouts=short, handGuardReady=hand_ready,
+                candidateChanges=changes, openingMoves=openings,
+                cutoffs=counts["prep cutoff"], recoveries=counts["prep recovery"], stops=counts["stop"],
+                minimumMarginSec=min(margins, default=None), timedRounds=len(margins),
+                acceptedRounds=sum(not r["flags"] for r in rounds) if eligible else 0,
+                rounds=rounds, flags=sorted(errors))
+
+
+def audit_sessions(directories):
+    reports, names, starts = [], set(), set()
+    for directory in directories:
+        report = audit_session(directory)
+        session, at = report["session"], report["startedAt"]
+        duplicate = bool((session and session in names) or (at and at in starts))
+        report["duplicate"] = duplicate
+        if duplicate:
+            report["flags"].append("duplicateSample")
+            report.update(accepted=False, passedSamples=0)
+        if session:
+            names.add(session)
+        if at:
+            starts.add(at)
+        reports.append(report)
+    unique = [r for r in reports if not r["duplicate"]]
+    return dict(inputs=len(reports), unique=len(unique), controlled=sum(r["controlled"] for r in unique),
+                passedSamples=sum(r["accepted"] for r in unique), sessions=reports)
+
+
+def _valid_ready_input(name, detail, device):
+    """Verify Maa's executed input in the bundled 1280 × 720 coordinate space."""
+    if (device not in ("pc", "adb") or name not in ("Battle.ClickReady", "Battle.ConfirmReady")
+            or not isinstance(detail, dict) or detail.get("name") != name
+            or detail.get("success") is not True or not positive(detail.get("action_id"))):
+        return False
+    action, payload = detail.get("action"), obj(detail.get("detail"))
+    if name == "Battle.ClickReady" and device == "pc":
+        if type(payload.get("duration")) is not int or payload["duration"] != 100:
+            return False
+        if action == "LongPressKey":
+            keys = payload.get("keycode")
+            return (isinstance(keys, list) and len(keys) == 1 and type(keys[0]) is int
+                    and keys[0] == 67 and "point" not in payload)
+        if action != "LongPress":
+            return False
+    elif action != "Click":
+        return False
+    # ClickReady targets ReadyOnce. Its own recognition box can be [0,0,1,1].
+    # Only the actual input point identifies the pressed control.
+    point = payload.get("point")
+    if ("keycode" in payload or not isinstance(point, list) or len(point) != 2
+            or any(type(v) is not int for v in point)
+            or any(type(payload.get(k, v)) is not int or payload.get(k, v) != v
+                   for k, v in (("contact", 0), ("pressure", 1)))):
+        return False
+    x, y = point
+    if name == "Battle.ConfirmReady":
+        return 889 <= x < 1050 and 441 <= y < 526  # Battle.ReadyPrompt, confirmation text
+    if device == "pc":
+        return point == [1197, 102]  # resource_pc/pipeline/BATTLE.json
+    return 1115 <= x < 1263 and 93 <= y < 137  # Prep.ReadyText
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--single", action="store_true", help="One compact JSON object for a local client record")
+    parser.add_argument("sessions", type=Path, nargs="+")
+    args = parser.parse_args()
+    if args.single:
+        if len(args.sessions) != 1:
+            parser.error("Provide exactly one session directory")
+        print(json.dumps(audit_session(args.sessions[0]), ensure_ascii=False, allow_nan=False))
+    else:
+        print(json.dumps(audit_sessions(args.sessions), indent=2, ensure_ascii=False, allow_nan=False))

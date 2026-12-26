@@ -1,0 +1,12 @@
+{
+  "workers": 8,
+  "services": 2,
+  "cycles": 8,
+  "patience": 3,
+  "trainPerArm": 64,
+  "validPerArm": 48,
+  "minRows": 24,
+  "mixed": 96,
+  "holdout": 512,
+  "freeGB": 8
+}

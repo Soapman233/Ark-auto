@@ -1,0 +1,53 @@
+[
+  {
+    "label": "PC 联合模拟",
+    "round": 5,
+    "modeId": "mode_multi_abyss",
+    "mode": "joint",
+    "commander": "band_bonus",
+    "owned": [
+      "Miss.Christine",
+      "慕斯",
+      "野鬃",
+      "镜匠"
+    ],
+    "disabled": [
+      "docShip",
+      "egirShip",
+      "iberiaShip",
+      "lethaniaShip",
+      "miraShip",
+      "raidShip",
+      "skillfulShip",
+      "steadShip",
+      "ursusShip",
+      "yanShip"
+    ],
+    "known": true,
+    "source": "history",
+    "ready": false
+  },
+  {
+    "label": "MuMu 独立模拟 N17",
+    "round": 1,
+    "modeId": "mode_single_17",
+    "mode": "solo",
+    "commander": "band_bonus",
+    "owned": [],
+    "disabled": [
+      "siracusaShip",
+      "iberiaShip",
+      "egirShip",
+      "ursusShip",
+      "kjeragShip",
+      "indomShip",
+      "miraShip",
+      "preciShip",
+      "skillfulShip",
+      "visiShip"
+    ],
+    "known": true,
+    "source": "history",
+    "ready": false
+  }
+]

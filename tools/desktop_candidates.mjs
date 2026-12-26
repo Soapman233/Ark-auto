@@ -1,0 +1,97 @@
+// Narrow extension for the joint controller's dedicated Node process only.
+// Keep the exact original candidate set, feature vectors and score distribution.
+// The bridge on disk and the solo backend are unchanged.
+import {registerHooks} from 'node:module';
+import {createHash} from 'node:crypto';
+import {pathToFileURL} from 'node:url';
+import {resolve} from 'node:path';
+import {propose} from './desktop_squad.mjs';
+
+const dice='chess_item_5_06_e_a';
+const openingModes=new Set(['mode_multi_funny','mode_multi_normal','mode_multi_hard','mode_multi_abyss']);
+const kit=new URL('../.runtime/ark-full/ArkHarness/',import.meta.url);
+const adapter=new URL('bridge/alpha_ark.mjs',kit);
+const entry=new URL('bridge/sidecar.mjs',kit);
+const expected='a6750a6c713d4201b69691caeaee679bc59a996a0332da6c51fc192fc40aefdf';
+
+// The same function is used by the four-seat comparison. The caller has
+// already checked that scores are finite and in original candidate order.
+export function selectExecutable(candidates,logits,best,lookup){
+  const original=candidates[best]?.act;
+  const unsupported=a=>a?.kind==='equip'&&lookup(a.item)===dice;
+  if(!unsupported(original))return null;
+  let chosen=-1,blocked=0;
+  for(let i=0;i<candidates.length;i++){
+    if(unsupported(candidates[i].act)){blocked++;continue;}
+    if(chosen<0||logits[i]>logits[chosen])chosen=i;
+  }
+  if(chosen<0)throw Error('No executable candidate for this command draft');
+  const max=logits[best];
+  let denominator=0;
+  for(const x of logits)denominator+=Math.exp(x-max);
+  return {index:chosen,action:candidates[chosen].act,probability:Math.exp(logits[chosen]-max)/denominator,
+    candidateGuard:{reason:'commandChoice',itemId:dice,itemUid:original.item,original,blocked,
+      originalIndex:best,selectedIndex:chosen,originalProbability:1/denominator}};
+}
+
+export function chooseForDesktop(req,candidates,logits,best){
+  if(req.jointCandidateGuard!==true||req.phase!=='econ'||!req.state.config?.modeId?.startsWith('mode_multi_'))return null;
+  // Do not regenerate actions with fictitious funds or run the model twice.
+  // Rank the already legal placements before the adapter updates its counters.
+  const leftMs=req.jointOpeningMs, original=candidates[best]?.act;
+  const plan=req.jointOpeningBudget, floor=plan?.limits?.[original?.kind];
+  const key=original?.kind==='buy'?'buy:'+original.idx:original?.kind;
+  const timing=plan?.timings?.[key];
+  const budgetMs=timing?timing.reserveMs+timing.moveMs:floor;
+  if(Number.isInteger(leftMs)&&leftMs>5000&&Number.isInteger(floor)&&Number.isInteger(budgetMs)
+      &&budgetMs>=floor&&leftMs<=budgetMs
+      &&['buy','refresh','equip'].includes(original.kind)
+      &&(original.kind!=='equip'||plan.itemUids.includes(original.item))
+      &&openingModes.has(plan.modeId)&&plan.modeId===req.state.config.modeId
+      &&['adb','pc'].includes(plan.device)&&req.state.self.deployCount===0
+      &&[1,2,3].includes(req.state.match?.round)){
+    let index=-1,fieldCount=0,denominator=0;
+    for(let i=0;i<candidates.length;i++){
+      denominator+=Math.exp(logits[i]-logits[best]);
+      if(candidates[i].act?.kind!=='field')continue;
+      fieldCount++;
+      if(index<0||logits[i]>logits[index])index=i;
+    }
+    if(index<0)throw Error('No legal first deployment before the action cutoff');
+    return {action:candidates[index].act, probability:Math.exp(logits[index]-logits[best])/denominator,
+      openingGuard:{leftMs,budgetMs,modeId:plan.modeId,device:plan.device,fieldCount,original,...(timing?{timing}:{}),
+        originalIndex:best,selectedIndex:index,originalProbability:1/denominator}};
+  }
+  return selectExecutable(candidates,logits,best,uid=>{
+    const held=req.state.self.temp.slice(0,5).filter(p=>p?.uid===uid&&p.kind==='item');
+    if(held.length!==1||!held[0].id)throw Error('Ambiguous equipment UID');
+    return held[0].id;
+  });
+}
+
+export function squadProposal(req,m,ps,candidates,logits,best){
+  if(!req.squad10)return;
+  try{return propose(req,m,ps,candidates,logits,best);}
+  catch{return {skip:'unavailable'};}
+}
+
+if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===entry.href){
+  const original='  return { value, probability, action: candidates[logits.indexOf(max)].act, count: candidates.length };';
+  const extension=[
+    '  const alternative=chooseForDesktop(req,candidates,logits,logits.indexOf(max));',
+    '  if(alternative)return {value,count:candidates.length,probability:alternative.probability,',
+    '    action:alternative.action,candidateGuard:alternative.candidateGuard,openingGuard:alternative.openingGuard};',
+    '  if(req.squad10)return {value,probability,action:candidates[logits.indexOf(max)].act,count:candidates.length,',
+    '    squadProposal:squadProposal(req,m,ps,candidates,logits,logits.indexOf(max))};',
+    original
+  ].join('\n');
+  registerHooks({load(url,ctx,next){
+    const result=next(url,ctx);
+    if(url!==adapter.href)return result;
+    const source=Buffer.from(result.source);
+    if(createHash('sha256').update(source).digest('hex')!==expected||source.toString().split(original).length!==2)
+      throw Error('Joint candidate adapter and local AlphaArk bridge differ');
+    const prelude='import {chooseForDesktop,squadProposal} from '+JSON.stringify(import.meta.url)+';\n';
+    return {...result,source:prelude+source.toString().replace(original,extension)};
+  }});
+}

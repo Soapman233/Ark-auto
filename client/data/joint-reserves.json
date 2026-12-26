@@ -1,0 +1,22 @@
+{
+  "costs": {
+    "sell+award": 27.0,
+    "equip+award": 55.0,
+    "equip+grant": 30.0,
+    "buy+bonus": 38.8
+  },
+  "extraMergeBand": "band_bonus",
+  "rewardSales": [
+    "chess_char_3_17_a", "chess_char_3_17_b",
+    "chess_char_3_18_a", "chess_char_3_18_b"
+  ],
+  "grantItems": [
+    "chess_item_2_02_e_a", "chess_item_2_02_e_b",
+    "chess_item_2_06_e_a", "chess_item_2_06_e_b",
+    "chess_item_5_03_e_a"
+  ],
+  "rewardItems": [
+    "chess_item_4_01_e_a", "chess_item_4_15_e_a", "chess_item_4_15_e_b",
+    "chess_item_5_02_e_a", "chess_item_5_06_e_a"
+  ]
+}

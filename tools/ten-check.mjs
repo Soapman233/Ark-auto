@@ -1,0 +1,20 @@
+import assert from 'node:assert/strict';
+import {runBatch} from '../lib/alpha-batch.mjs';
+import {get,put,options10} from '../lib/ten-archive.mjs';
+const sargon=process.argv[2]==='sargon';
+const near=process.argv[2]==='near';
+const dir=near?'near':sargon?'sargon/test':'holdout',mode=sargon?'protect':'model';
+const choices=near?new Map(get('near/summary').records.map(r=>[r.seed,r.best?.plan??'base'])):null;
+const jobs=near?get('near/config').jobs.map(j=>({...j,plans:[...new Set(['base',choices.get(j.seed)])]})):get(dir+'/config').jobs.filter(j=>get(dir+'/'+j.seed).results[mode]).map(j=>({...j,plans:[mode]}));
+const verified=[];
+if(jobs.length)await runBatch(new URL('silver-conditional.mjs',import.meta.url),jobs,8,p=>{
+  const ref=get(dir+'/'+p.seed).results;
+  for(const key of Object.keys(p.results))assert.deepEqual(p.results[key],ref[key],'无缓存复跑不一致 '+p.seed);
+  if(near)assert.ok(p.results.base&&p.results[choices.get(p.seed)]);
+  else assert.ok(p.results[mode]);
+  verified.push(p.seed);
+},options10(near||sargon?null:get('policy'),false));
+const sorted=a=>a.toSorted((a,b)=>a-b);
+assert.deepEqual(sorted(verified),sorted(jobs.map(j=>j.seed)));
+put((near?'near/':sargon?'sargon/':'')+'uncached',{verified:sorted(verified),identical:true,selected:jobs.length});
+console.log(dir,'identical',verified.length,'selected',jobs.length);

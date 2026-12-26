@@ -1,0 +1,280 @@
+"""Offline failure injection for the real joint session, recovery and ledger."""
+from contextlib import ExitStack
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from time import perf_counter
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", ROOT)).resolve()
+KIT = APP / ".runtime/ark-full/ArkHarness"
+sys.path[:0] = [str(APP / "tools"), str(KIT), str(ROOT / "tests")]
+sys.path.append(str(ROOT / "tools"))
+import desktop_reward_trace as archive
+import desktop_joint
+from desktop_joint_audit import _paid_guard_evidence, _scan_evidence
+from desktop_shop_recovery import ShopRecovery, repeats_paid
+from desktop_worker import JointClock
+import ladder_recovery as recovery
+from test_desktop_facing_session import worker_session
+from harness import live
+from harness.adapters.alpha import AlphaBackend
+from harness.core.checkpoint import restore_track, load_checkpoint
+from harness.screen.read import shop_reward_choices
+
+MODE = "mode_multi_funny"
+DATA = archive.BASE / "game00"
+
+
+def fixture(case, session, seconds=54, deployed=7):
+    app = object.__new__(session)
+    old = load_checkpoint(DATA / "state.json")
+    app.gd = live.load(live.NEWSIM_CATALOG).for_mode(MODE)
+    app.rules = live.Rules(app.gd)
+    app.track = live.Track(app.gd, legacy_equip_snapshot=False)
+    assert restore_track(app.track,old)
+    app.state = live.GameState(**old["state"])
+    app.state._deadline = perf_counter()+seconds
+    app.state.prep_expires_at = None
+    app._prep_timer = ((app.state.game,7),perf_counter())
+    app.clock, app.guard = JointClock(), NS(check=Mock(),pc=False)
+    app.a = NS(start="attach",multi=True,field_check=False,save_battle_layout=False)
+    app.req = dict(mode="joint", device="adb", token="127.0.0.1:16384", modeId=MODE, commander="band_amiya")
+    app.facts = dict(start="current",multi=True,screen="preparation",limit=False,previous="Prep.ShopNext",
+                     equipmentReward=False,rewardVisible=True,rewardPending=True,rewardKind=None,
+                     fullScan=False,hasCheckpoint=False,loop=False,confirm=False,collected=False)
+    app.events, app.choice_source = live.Events(), None
+    app.reader = NS(reward_kind_hint="chess",preparation_frame=(None,None))
+    app.tasker = NS(screen_recognizers=NS())
+    app.stop_event, app.sc, app._fresh_opening = None, None, False
+    app.save, app.log, app.io_battle = Mock(), Mock(), Mock()
+    app.backend = AlphaBackend(Mock())
+    app.observed = deepcopy(case["observed"])
+    app.observed["self"]["deployCount"] = deployed
+    app.model_state = deepcopy(app.observed)
+    offers = app.model_state["self"]["shop"]
+    choices = shop_reward_choices(offers["slots"],min_cards=1,reward_phase=True)
+    _, _, slots = app.backend.reward_view(app.model_state,choices)
+    app.command = deepcopy(case["command"])
+    idx = app.command["slot"]
+    app.reward_slot = slots[idx]
+    app.offer = offers["rewardOffer"]["slots"][idx]
+    app.action, app.row = 41+idx, dict(round=7, action="reward", decision="recruitment reward", command=app.command)
+    return app
+
+
+def paid_observation(app):
+    after = deepcopy(app.observed)
+    after["self"]["shop"].update(rewardOffer=None,rewardPending=False,rewardPhase=False,
+        slots=[None, dict(kind="chess",id="chess_char_1_14_a",price=2,sold=False),None,None,None])
+    return after
+
+
+def selected(case):
+    order = NS(expected_round=7, slot=3, expected_id=case["selected"]["id"], expected_price=0, reward_kind="chess")
+    read = lambda *_: dict(position=case["position"],purchase=case["selected"])
+    assert recovery._selected(archive.as_job(case["nodes"]),order,read) is None
+    # Remove the historical reopen and second input ONLY in this counterfactual.
+    one = archive.as_job(case["nodes"][:3]+case["nodes"][5:])
+    purchase = recovery._selected(one,order,read)
+    assert purchase == case["selected"]
+    return recovery._SelectedOnly(purchase,True)
+
+
+def inventory(app, bench=None):
+    # Synthetic post-merge board and rack. No complete R7 post-action scan exists.
+    pieces = []
+    for tile, piece in app.track.board.items():
+        if tile == "12,5":
+            continue
+        r,c = map(int,tile.split(","))
+        cid = "chess_char_1_10_b" if tile=="9,3" else piece.id
+        pieces.append(dict(row=r,col=c,id=cid,candidateIds=[cid],facing=piece.dir,kind="chess"))
+    hand = list(bench) if bench else [dict(screenSlot=i,status="empty") for i in range(8)]
+    if not bench:
+        hand.append(dict(screenSlot=8,status="occupied",kind="chess",id=app.offer["id"]))
+    hand.append(dict(screenSlot=9,status="occupied",kind="token",id=app.track.hand[9].id))
+    for row in hand:
+        if row.get("id"):
+            row["candidateIds"] = [row["id"]]
+    return dict(round=7,funds=2,remaining=1,board=pieces,hand=hand,boardSource="screen",facingSource="field",
+                temp=[dict(screenSlot=i,status="empty") for i in range(5)], unreadTiles=[],totalMs=1)
+
+
+class RecoveryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.case, cls.session = archive.trace(), worker_session()
+
+    def make(self, seconds=54, deployed=7):
+        app = fixture(self.case,self.session,seconds,deployed)
+        app.ready_battle = Mock(return_value=dict(startedRound=7,submitted=True,readyProof=dict(
+            clicks=1,round=7,signal="Battle.MultiReadyWaiting",confirmedPrompt=False)))
+        return app
+
+    def recover(self,app,alter=None,error=None):
+        first = paid_observation(app)
+        second = deepcopy(first)
+        if alter:
+            alter(second)
+        with patch("desktop_recovery._frame",side_effect=[first,second]), \
+                patch("desktop_shop.clear_paid_shop",return_value=True):
+            return recovery._recover(app,error or selected(self.case),app.guard.check)
+
+    def test_reject_double_input_and_wrong_mapping(self):
+        app = self.make()
+        self.assertEqual((app.command["slot"],app.reward_slot,app.offer["id"]),
+                         (3,3,"chess_char_4_01_a"))
+        app.command.update(slot=2)
+        self.assertFalse(self.recover(app))
+        app.ready_battle.assert_not_called()
+        self.assertFalse(app.log.called)
+
+    def test_one_selection_is_bound_to_the_controller(self):
+        data = self.case
+        order = NS(expected_round=7,slot=3,expected_id=data["selected"]["id"],expected_price=0,reward_kind="chess")
+        read = lambda *_: dict(position=data["position"],purchase=data["selected"])
+        for action in ("Click","LongPress","LongPressKey","Swipe"):
+            nodes = deepcopy(data["nodes"][:3]+data["nodes"][5:])
+            nodes[2]["action"] = action
+            job = archive.as_job(nodes)
+            for pc in (True,False):
+                self.assertEqual(recovery._selected(job,order,read,pc=pc),
+                                 data["selected"] if action==("LongPress" if pc else "Click") else None)
+
+    def test_forced_scan_never_reuses_premerge_ids(self):
+        app = self.make()
+        self.assertEqual(app.track.deployed_chess_count(),8)
+        app.facts["rewardVisible"] = False
+        self.assertTrue(self.recover(app))
+        self.assertIsNone(app.reader.reward_kind_hint)
+        self.assertEqual(app.log.call_args.args[0]["result"]["continuation"],"rescan")
+        self.assertFalse(self.recover(app))
+        with self.assertRaisesRegex(RuntimeError,"旧阵容"):
+            ShopRecovery.io_decide(app)
+        app.observed = paid_observation(app)
+        app.facts.update(rewardVisible=False,rewardPending=False)
+        with patch("harness.screen.holdings.scan_holdings",return_value=inventory(app)) as scan:
+            row = app.refresh_holdings(app.observed,dict(stageId=app.state.stage_id))
+        self.assertEqual(scan.call_args.kwargs["areas"],{"hand","board","temp"})
+        self.assertEqual(scan.call_args.kwargs["saved_ids"],{})
+        self.assertIsNone(scan.call_args.kwargs["rack_slots"])
+        self.assertTrue(row["shopReconciled"])
+        self.assertFalse(app.state.dirty_areas)
+        self.assertEqual(app.track.deployed_chess_count(),7)
+        self.assertEqual(app.track.hand[8].id,app.offer["id"])
+        app.ready_battle.assert_not_called()
+
+    def test_clock_shortened_between_steps(self):
+        app = self.make(deployed=8)
+        self.assertTrue(self.recover(app))
+        row = app.log.call_args.args[0]
+        app.observed = paid_observation(app)
+        app.facts.update(rewardVisible=False,rewardPending=False)
+        app.state._deadline = perf_counter()+36
+        app.io_ledger()
+        self.assertTrue(app.facts["readyBeforeScan"])
+        app.io_budget_ready()
+        ready = app.log.call_args.args[0]
+        self.assertTrue(_scan_evidence([row,ready],"adb",MODE,True))
+        self.assertEqual(ready["reserveSec"],42)
+        self.assertFalse(_scan_evidence([ready],"adb",MODE,True))
+        app.ready_battle.assert_called_once()
+
+    def test_unverified_board_does_not_reach_policy(self):
+        for issue in ("wrong_round","empty_shop","lost_slot","deploy","failed_scan","no_time","partial"):
+            with self.subTest(issue=issue):
+                app = self.make()
+                self.assertTrue(self.recover(app))
+                app.observed = view = paid_observation(app)
+                app.facts.update(rewardVisible=False,rewardPending=False)
+                if issue=="wrong_round": view["match"]["round"]=8
+                if issue=="lost_slot": app.state.dirty_areas.remove("hand")
+                if issue=="empty_shop": view["self"]["shop"]["slots"]=[None]*5
+                if issue=="deploy": view["self"]["deployCount"]=8
+                if issue=="no_time": app.state._deadline = perf_counter()+40
+                scan=inventory(app)
+                if issue=="failed_scan": scan["unreadTiles"]=[[9,8]]
+                if issue=="partial": scan["boardSource"]="track"
+                with patch("harness.screen.holdings.scan_holdings",return_value=scan):
+                    if issue=="failed_scan":
+                        self.assertFalse(app.refresh_holdings(view,dict(stageId=app.state.stage_id))["applied"])
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            app.refresh_holdings(view,dict(stageId=app.state.stage_id))
+                with self.assertRaises(RuntimeError):
+                    ShopRecovery.io_decide(app)
+                app.ready_battle.assert_not_called()
+
+    def test_short_full_field_ready_requires_distinct_checks_and_receipt(self):
+        app = self.make(30,8)
+        self.assertTrue(self.recover(app))
+        report=app.log.call_args.args[0]["result"]
+        self.assertEqual(report["continuation"],"ready")
+        self.assertEqual(report["verifiedBoard"],report["confirmedBoard"])
+        self.assertEqual(app.state.dirty_areas,["board","hand","temp"])
+        app.io_battle.assert_called_once()
+        self.assertFalse(self.recover(app))
+        app.ready_battle.assert_called_once()
+        for alter in (lambda x:x["self"].update(deployCount=7),lambda x:x["self"].update(lp=24),
+                      lambda x:x["self"]["shop"].update(rewardPending=True)):
+            app=self.make(30,8)
+            self.assertFalse(self.recover(app,alter))
+            app.ready_battle.assert_not_called()
+        for sec,count in ((30,7),(5,8)):
+            app=self.make(sec,count)
+            self.assertFalse(self.recover(app))
+            app.ready_battle.assert_not_called()
+
+    def test_stop_and_invalid_receipts_never_retry(self):
+        app=self.make(30,8)
+        app.guard.check.side_effect=RuntimeError("stop")
+        with self.assertRaisesRegex(RuntimeError,"stop"):
+            self.recover(app)
+        app.ready_battle.assert_not_called()
+        for wrong in (dict(startedRound=8),dict(submitted=False),dict(readyProof={}),dict(alreadyTracked=True)):
+            app=self.make(30,8)
+            app.ready_battle.return_value.update(wrong)
+            with self.assertRaisesRegex(RuntimeError,"回执"):
+                self.recover(app)
+            self.assertFalse(self.recover(app))
+            app.ready_battle.assert_called_once()
+            app.io_battle.assert_not_called()
+
+    def test_paid_target_rejected_at_inference_and_submission(self):
+        app=self.make(deployed=8)
+        app.observed = paid_observation(app)
+        app.model_state = deepcopy(app.observed)
+        app.facts.update(rewardVisible=False,rewardPending=False,command="buy")
+        app.command = dict(name="buy",slot=1)
+        buy = dict(self.case["selected"],slot=1,screenSlot=2,price=2,id="chess_char_1_14_a")
+        self.assertTrue(self.recover(app,error=recovery._SelectedOnly(buy,False)))
+        recovered=app.log.call_args.args[0]
+        self.assertTrue(repeats_paid(app,app.observed,1))
+        app._shop_rescan = None
+        app.state.dirty_areas = []
+        with patch.object(live.Live,"io_decide"):
+            ShopRecovery.io_decide(app)
+        self.assertEqual(app.command,{"name":"ready"})
+        checked=dict(app.row,state=app.model_state,decision="prep")
+        scan=dict(decision="holdings refresh",result=dict(shopReconciled=True))
+        self.assertTrue(_paid_guard_evidence([recovered,scan,checked]))
+        self.assertFalse(_paid_guard_evidence([recovered,checked]))
+        self.assertFalse(_paid_guard_evidence([recovered,scan,dict(checked,decisionSource=None,
+                                                                  command=dict(name="buy",slot=1))]))
+        with self.assertRaisesRegex(RuntimeError,"重复"):
+            app._buy(1,app.observed,slot=1)
+        app.observed["self"]["shop"]["slots"][1]["id"]="other"
+        self.assertFalse(repeats_paid(app,app.observed,1))
+        app.state.round=8
+        self.assertFalse(repeats_paid(app,app.model_state,1))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,264 @@
+{
+  "version": 1,
+  "game": "act3autochess@V3_1_1",
+  "scope": "mode_single_10",
+  "commander": "band_prepfin",
+  "sources": {
+    "patch": {
+      "url": "https://ak.hypergryph.com/news/6239",
+      "type": "官方公告",
+      "scope": "规程 12 月 2 日",
+      "use": "校核版本及调整范围，不能推断阵容胜率"
+    },
+    "ops": {
+      "url": "https://takina.moe/blog/stronghold-protocol/handbook",
+      "type": "公开攻略正文",
+      "scope": "规程通用运营",
+      "use": "预算、过渡和升级条件"
+    },
+    "yan": {
+      "url": "https://takina.moe/blog/stronghold-protocol/yan-investment",
+      "type": "公开攻略正文",
+      "scope": "规程 铃兰炎",
+      "use": "留锡人，三名投资人，兼顾前排和输出"
+    },
+    "tap": {
+      "url": "https://www.taptap.cn/moment/879158134931719081",
+      "type": "玩家攻略正文",
+      "scope": "规程 铃兰炎",
+      "use": "首回合对子、二本锡人、四本山、激活投资人"
+    },
+    "court": {
+      "url": "https://squad-pool.com/arknights-pacts/lineup/fuzou-reverse",
+      "type": "B 站 Zackcui_P 实录文字整理",
+      "scope": "规程 多人复奏",
+      "use": "前三轮留对子，连续升本，优先奇迹。仅迁移这些决策，未迁移指挥官技能和多人战术"
+    },
+    "blocks": {
+      "url": "https://www.bilibili.com/video/BV1tEUKzNEAL/",
+      "type": "项目既有分段复盘",
+      "scope": "多人积木理论",
+      "use": "早期低本、对子、延迟升级与互补盟约",
+      "detail": "docs/积木理论与卫戍协议运营.md"
+    },
+    "repo": {
+      "url": "https://github.com/Hidden-Player/stronghold-protocol-assistant/blob/ab935ebde8b916269c35d27d7481681fbf805939/app/strategies.py",
+      "type": "参考代码",
+      "scope": "搭阵完成后",
+      "use": "倒转开跑条件，经本地引擎复核"
+    },
+    "engine": {
+      "type": "本地模拟",
+      "scope": "V3_1_1 单人",
+      "detail": "runs/desktop/assessment056/reverse-opening/README.md",
+      "use": "首局至倒转的实测条件及保护参数"
+    },
+    "old": {
+      "url": "https://www.bilibili.com/opus/1137248443150893058",
+      "type": "旧版图文",
+      "scope": "2025 盟约",
+      "use": "隔离旧阈值，禁止用于当前赛季训练",
+      "excluded": true
+    },
+    "early": {
+      "url": "https://www.bilibili.com/video/BV1saUYzgEDg/",
+      "type": "B 站公开简介",
+      "scope": "单人缪尔赛思",
+      "use": "先养云迹和奇迹，未将 100 层当作无限免费刷新"
+    },
+    "swire": {
+      "url": "https://www.bilibili.com/video/BV1rAS3zCEXZ/",
+      "type": "B 站公开简介",
+      "scope": "规程 起转后",
+      "use": "对照五本诗怀雅、六本逻各斯的启动余额，收益以引擎为准"
+    },
+    "fallback": {
+      "url": "https://squad-pool.com/arknights-pacts/lineup/egir-pith",
+      "type": "公开图文",
+      "scope": "N20 阿戈尔过渡",
+      "use": "关键卡迟到先补战力"
+    }
+  },
+  "skills": [
+    {
+      "id": "pairs",
+      "name": "前期留对子",
+      "when": "已有同名非精锐，回合 ≤ 7",
+      "action": "优先补成对子",
+      "stop": "第 8 回合起不再加分",
+      "sources": [
+        "tap",
+        "court",
+        "blocks"
+      ],
+      "params": {
+        "earlyPair": 1
+      }
+    },
+    {
+      "id": "invest",
+      "name": "先开投资人",
+      "when": "投资人低于 100 层",
+      "action": "提高锡人、山等投资人购入权重",
+      "stop": "到 100 层撤销这部分加权",
+      "sources": [
+        "tap",
+        "yan"
+      ],
+      "params": {
+        "tin": 1.48,
+        "mountain": 1.32,
+        "invest": 1.18
+      }
+    },
+    {
+      "id": "miracle",
+      "name": "先找奇迹成员",
+      "when": "有云迹或星源报价",
+      "action": "加权云迹和星源，前 8 回合更强",
+      "stop": "第 9 回合起降低加权",
+      "sources": [
+        "court",
+        "engine",
+        "early"
+      ],
+      "params": {
+        "cloud": 1.4,
+        "star": 1.25
+      }
+    },
+    {
+      "id": "helpers",
+      "name": "保留叠层干员",
+      "when": "有淬羽赫默、可露希尔报价",
+      "action": "调高获得与上场倾向，较早预留后备区",
+      "stop": "按购买、布阵和可售规则逐步重算",
+      "sources": [
+        "yan",
+        "engine"
+      ],
+      "params": {
+        "silence": 1.35,
+        "closure": 1.23,
+        "bench": 9
+      }
+    },
+    {
+      "id": "stabilize",
+      "name": "保血补强",
+      "when": "第 7 回合起，四阶以上卡",
+      "action": "提高战斗牌排序，低血量时加强",
+      "stop": "布阵后重新评估",
+      "sources": [
+        "ops",
+        "yan",
+        "fallback"
+      ],
+      "params": {
+        "combat": 1.43
+      }
+    },
+    {
+      "id": "keep",
+      "name": "保护核心",
+      "when": "考虑腾位出售时",
+      "action": "提高核心和精锐留牌权重",
+      "stop": "不授权实际卖卡，仅限模拟评估",
+      "sources": [
+        "blocks",
+        "engine"
+      ],
+      "params": {
+        "protect": 1.15
+      }
+    },
+    {
+      "id": "tier4",
+      "name": "四本找投资人",
+      "when": "升本前核算当前资金",
+      "action": "目标 R2、R5、R7、R11 依次升本，延长四本停留",
+      "stop": "达到五本退出",
+      "sources": [
+        "tap",
+        "ops"
+      ],
+      "params": {
+        "levelRounds": [
+          2,
+          5,
+          7,
+          11
+        ]
+      }
+    },
+    {
+      "id": "rush",
+      "name": "集中升本",
+      "when": "早期对子过渡",
+      "action": "R4、R5、R6 连升，第 9 回合开始尝试五本",
+      "stop": "达到五本退出",
+      "sources": [
+        "court",
+        "blocks"
+      ],
+      "params": {
+        "levelRounds": [
+          4,
+          5,
+          6,
+          9
+        ]
+      }
+    },
+    {
+      "id": "reserve",
+      "name": "多留启动资金",
+      "when": "满足倒转层数后",
+      "action": "只在有 5 金时尝试启动",
+      "stop": "不降低任何准入阈值",
+      "sources": [
+        "ops",
+        "repo",
+        "engine",
+        "swire"
+      ],
+      "params": {
+        "startReserve": 5
+      }
+    },
+    {
+      "id": "adaptive",
+      "name": "按进度稳血和升本",
+      "when": "到四本，有奇迹或缺少投资人",
+      "action": "第七回合后奇迹满百可升五，过慢则到第十一回合尝试升本。低血且叠层慢时补战力，达百后缺投资人时补不同成员。",
+      "stop": "每轮按持有卡、血量、层数重新判断。具体回合和血线为实验设定。",
+      "sources": [
+        "court",
+        "ops",
+        "fallback",
+        "engine"
+      ],
+      "params": {
+        "adapt": 1
+      }
+    }
+  ],
+  "constraints": {
+    "freeLimit": 40,
+    "invest": 100,
+    "miracle": 328,
+    "handSpace": 3,
+    "excludeLive": true,
+    "exclusive": [
+      [
+        "tier4",
+        "rush"
+      ],
+      [
+        "adaptive",
+        "tier4"
+      ]
+    ]
+  },
+  "note": "网页只作为人工整理的候选依据。参数、时点近似、不同指挥官之间的迁移均为本项目实验假设。终局回报由本地引擎计算。"
+}

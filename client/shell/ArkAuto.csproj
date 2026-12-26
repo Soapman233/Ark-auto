@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>ArkAuto</AssemblyName>
+    <RootNamespace>ArkAuto</RootNamespace>
+    <ApplicationIcon>ark.ico</ApplicationIcon>
+    <PlatformTarget>x64</PlatformTarget>
+    <Version>0.5.7</Version>
+    <Product>卫戍助手</Product>
+    <Description>卫戍协议单局助手</Description>
+    <DebugType Condition="'$(Configuration)'=='Release'">none</DebugType>
+  </PropertyGroup>
+  <ItemGroup><Resource Include="ark.ico" /></ItemGroup>
+</Project>

@@ -1,0 +1,34 @@
+{
+  "date": "2026-12-26",
+  "status": "ok",
+  "queries": [
+    "site:bilibili.com/video 卫戍协议 二本 云迹 倒转 12月26日 2026",
+    "site:bilibili.com/video 卫戍协议 缪尔赛思 奇迹 云迹 倒转 二本 2026-12-25",
+    "site:bilibili.com/video 卫戍协议 夕 二本云迹 12月24日 补丁 倒转",
+    "site:bilibili.com/video BV1ZvSGz6EFR 奇迹启动类 野排13连胜 云迹 owo流星owo"
+  ],
+  "entries": [
+    {
+      "bvid": "BV1ZvSGz6EFR",
+      "part": 1,
+      "url": "https://www.bilibili.com/video/BV1ZvSGz6EFR/",
+      "title": "【奇迹启动类】野排13连胜，奇迹倒转5个999？！",
+      "author": "owo流星owo",
+      "published": "2026-12-26",
+      "season": "规程·序列Ⅰ（按发布日期归类）",
+      "mode": "多人野排（仅据标题，难度未核实）",
+      "review": "已审阅",
+      "evidence": "2026-12-26 核对 B 站 P1 的作者、标题、发布时间（北京时间 05:29:18）及公开简介第 1、2 项。作者认为多拿云迹比专补星源和助力更可靠，充能慢时提高叠层上限可能无效。未复盘录像，连胜数、层数和卡牌等效换算未验证。",
+      "styleIds": [
+        "meter"
+      ],
+      "skillIds": [
+        "miracle",
+        "helpers"
+      ],
+      "when": "离线比较奇迹倒转的补牌方案，已有奇迹组件且能在云迹和助力配星源之间选择时。",
+      "action": "相同开局和预算下，对照多拿云迹与补星源、助力，记录每轮实际奇迹增量、花费与漏血。",
+      "stop": "若实际叠层尚未触及上限，暂停为抬高上限追加投入，先检查充能和触发次数。此项为待测假设。"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "name": "pilot",
+  "workers": 6,
+  "services": 1,
+  "device": "auto",
+  "startSeed": 3000001,
+  "maxSeeds": 36,
+  "initialSeeds": 12,
+  "batchSize": 12,
+  "minSeeds": 36,
+  "patience": 3,
+  "minTrain": 6,
+  "minValid": 2,
+  "replayPerArm": 4096,
+  "holdoutStart": 3500001,
+  "holdoutSize": 8,
+  "freeGB": 8,
+  "history": true
+}

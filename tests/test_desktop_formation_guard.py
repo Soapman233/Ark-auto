@@ -1,0 +1,153 @@
+"""Derived local rosters. No account, device or game interactions."""
+from copy import deepcopy
+from pathlib import Path
+import sys
+import unittest
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+
+from test_desktop_core_guard import (Fixture, GameData, NEWSIM_CATALOG, STYLES_BY_ID, card,
+                                     derive_bonds, protect_core, observe_core_guard)
+from desktop_core_guard import JOINT_STYLES, STYLES, reconnect_conflicts
+from desktop_recovery import _before_scan, _record_conflicts
+from harness.core.modes import MULTI_MODES
+
+CASES={
+    "sargon": "卡涅利安 鸿雪 森蚺 初雪",
+    "victoria": "涤火杰西卡 水灯心 凯瑟琳 白铁 烛煌 哈洛德 青枳 霜叶",
+    "xiexu": "角峰 拉普兰德 奥斯塔 复奏 初雪 雪猎",
+    "precision": "伺夜 鸿雪 拉普兰德 复奏",
+    "assist": "帕拉斯 白铁 佩佩",
+    "iberia": "棘刺 溯光星源 流明 蓝毒",
+    "ursus": "真理 奥尔佳 冻河 角峰 初雪 雪猎",
+    "kjerag": "角峰 雪猎 初雪",
+    "siracusa": "拉普兰德 复奏 奥斯塔",
+    "vision": "空弦 凯瑟琳",
+    "yan": "截云 仇白 黍"
+}
+MODE="mode_multi_abyss"
+DATA=GameData(NEWSIM_CATALOG).for_mode(MODE)
+
+
+def roster(sid,names=None):
+    names=(names or CASES[sid]).split()
+    live=Fixture(names[0],style=sid,joint=True)
+    live.gd=DATA
+    live.state.mode_id=live.model_state["config"]["modeId"]=MODE
+    own=live.model_state["self"]
+    board=[dict(card(n,i+1),row=9,col=i+2,dir="RIGHT") for i,n in enumerate(names)]
+    own.update(board=board,deployCount=len(board),deployCap=len(board),funds=2,
+               deployTiles={f"{p['row']},{p['col']}":"melee" for p in board},
+               bonds=[dict(b,layers=87) for b in derive_bonds(board,DATA)])
+    live.observed=deepcopy(live.model_state)
+    return live
+
+
+class TestFormationGuard(unittest.TestCase):
+    def test_coverage(self):
+        self.assertEqual(set(CASES),JOINT_STYLES)
+        self.assertEqual(STYLES|JOINT_STYLES,{k for k,v in STYLES_BY_ID.items() if v["status"]=="rules"})
+
+    def test_same_round_rescan_blocks_disputed_core_sale_and_bench(self):
+        for sid in sorted(STYLES|JOINT_STYLES):
+            for mode in sorted(MULTI_MODES):
+                with self.subTest(style=sid,mode=mode):
+                    name=STYLES_BY_ID[sid]["core"][0]
+                    live=Fixture(name,style=sid,joint=True)
+                    live.state.band_id="band_bonus"
+                    live.state.mode_id=live.model_state["config"]["modeId"]=mode
+                    before=_before_scan(live)
+                    # Simulate a new tracker. A single unchanged tile now
+                    # names a non-core operator under a different local UID.
+                    before["track"]["board"]["9,3"]["uid"]=41
+                    live.model_state["self"]["board"][0].update(card("霜叶",1))
+                    report={}
+                    _record_conflicts(live,before,live.model_state,report)
+                    self.assertEqual(report,{"coreConflicts":{1:name}})
+                    for action in ("sell","bench"):
+                        if action=="bench":
+                            live.bench()
+                        command=deepcopy(live.command)
+                        with self.assertRaisesRegex(ValueError,"身份冲突"):
+                            protect_core(live)
+                        self.assertEqual(command,live.command)
+                        live.guard.check.assert_not_called()
+
+    def test_rescan_respects_mode_style_hand_and_unique_tile(self):
+        for case in ("solo","unknown","study","disabled","mode","round","hand","tile","two","unchanged"):
+            with self.subTest(case=case):
+                sid="meter" if case=="study" else "sargon"
+                live=Fixture(STYLES_BY_ID[sid]["core"][0],style=sid,joint=True)
+                live.state.band_id="band_bonus"
+                view=live.model_state
+                own=view["self"]
+                own["bandId"]=live.state.band_id
+                style=dict(live.style)
+                if case in ("solo","unknown"):
+                    live.state.mode_id=view["config"]["modeId"]="mode_single_18" if case=="solo" else "mode_multi_future"
+                before=_before_scan(live)
+                if case!="unchanged":
+                    own["board"][0].update(card("霜叶",1))
+                if case=="mode": view["config"]["modeId"]=MODE
+                elif case=="round": view["match"]["round"]+=1
+                elif case=="hand": own["hand"][0]=card("白铁",10)
+                elif case=="tile": own["board"][0]["row"]-=1
+                elif case=="two": own["board"][1].update(card("白铁",2))
+                elif case=="disabled": style["status"]="study"
+                self.assertEqual(reconnect_conflicts(before,view,DATA.raw["chess"],style),{})
+
+    def test_last_copy_receipt(self):
+        for sid in CASES:
+            with self.subTest(sid=sid):
+                live=roster(sid)
+                self.assertTrue(protect_core(live))
+                self.assertEqual(live.row["coreGuard"]["reason"],"jointFormationLoss")
+                self.assertEqual(live.row["proposedCommand"],dict(name="sell",uid=1))
+                self.assertEqual(live.backend.counts["sells"],0)
+                self.assertEqual(live.command,dict(name="end"))
+                self.assertFalse(protect_core(live))
+                event=live.receipt()
+                self.assertTrue(observe_core_guard(live,event))
+                self.assertEqual(event["coreGuard"]["status"],"confirmed")
+
+    def test_no_interference(self):
+        for sid in CASES:
+            for reason in ("spare","bench","waiting","funds","reconnect","off","incomplete","bad_count",
+                           "dirty","unknown","empty","other","solo","item","no_layer","earlier","malformed"):
+                with self.subTest(sid=sid,reason=reason):
+                    live=roster(sid)
+                    own=live.model_state["self"]
+                    main=next(b for b in own["bonds"] if b["bondId"]==live.style["main"])
+                    if reason=="spare": own["hand"][1]=card(CASES[sid].split()[0],11)
+                    elif reason=="bench": live.bench()
+                    elif reason=="waiting": live.state.pending_action="ongoing"
+                    elif reason=="funds": own["funds"]=live.observed["self"]["funds"]=3
+                    elif reason=="reconnect": live.state.reconnecting=True
+                    elif reason=="off": main["active"]=False
+                    elif reason=="incomplete": own["deployCap"]+=1
+                    elif reason=="bad_count": main["count"]+=1
+                    elif reason=="dirty": live.state.dirty_areas={"hand"}
+                    elif reason=="unknown": main["layerReadFailed"]=True
+                    elif reason=="empty": own["board"].pop()
+                    elif reason=="other": live.req["mode"]="solo"
+                    elif reason=="solo": live.a.multi=False
+                    elif reason=="item": own["board"][0]["items"]=["test"]
+                    elif reason=="no_layer": main["layers"]=0
+                    elif reason=="earlier": live.state.round=9
+                    elif reason=="malformed": own["board"][0]["id"]="unknown"
+                    cmd=deepcopy(live.command)
+                    self.assertFalse(protect_core(live))
+                    self.assertEqual(live.command,cmd)
+                    self.assertEqual(live.backend.counts["sells"],1)
+
+    def test_no_break_or_not_yet_formed(self):
+        for sid,names in [("sargon","鸿雪 森蚺 佩佩"),
+                          ("siracusa","奥斯塔 复奏 拉普兰德 伺夜"),
+                          ("xiexu","奥斯塔 拉普兰德 复奏 角峰"),
+                          ("victoria","涤火杰西卡 水灯心 凯瑟琳 白铁 烛煌 哈洛德 青枳"),
+                          ("yan","仇白 截云 黍 烛煌")]:
+            with self.subTest(sid=sid):
+                self.assertFalse(protect_core(roster(sid,names)))
+
+
+if __name__=="__main__":
+    unittest.main()

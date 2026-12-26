@@ -1,0 +1,410 @@
+"""Joint END budget checks. --replay uses archived proposals, never a device."""
+from copy import deepcopy
+from functools import lru_cache
+import json
+import os
+from pathlib import Path
+import sys
+import time
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+BUNDLE = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", ROOT)).resolve()
+sys.path.insert(0, str(BUNDLE / "tools"))
+import desktop_economy as economy
+from desktop_clock import PrepClock, start_layout_worker, timed_layout
+from desktop_worker import DesktopLive, KIT
+sys.path.insert(0, str(KIT))
+from harness.adapters.alpha import AlphaBackend
+from harness.catalog import NEWSIM_CATALOG, load
+from harness.core.track import Track
+from harness.planning.rules import Rules
+
+
+@lru_cache(None)
+def catalog(mode):
+    return load(NEWSIM_CATALOG).for_mode(mode)
+
+
+def example(rnd=9):
+    ids = ["chess_char_5_16_a", "chess_char_5_15_a", "chess_char_4_18_a", "chess_char_5_07_a",
+           "chess_char_5_11_a", "chess_char_2_14_b", "chess_char_5_06_b", "chess_char_4_18_a"]
+    board = [dict(uid=i, kind="chess", id=cid, row=9, col=i, dir="RIGHT", items=[])
+             for i, cid in enumerate(ids, 1)]
+    slots = [dict(kind="chess", id=cid, price=4, sold=False) for cid in ("chess_char_3_09_a", ids[0])]
+    hand = [dict(uid=9, kind="chess", id=ids[0], items=[])] + [None]*9
+    own = dict(board=board, hand=hand, temp=[None]*5, deployCount=8, deployCap=8, funds=10,
+               bandId="band_amiya", canReady=True, lp=8, deployField="bossLeft" if rnd >= 14 else "normal",
+               deployTiles={f"9,{i}": "ground" for i in range(1, 9)},
+               shop=dict(slots=slots, level=5, rewardPhase=False, rewardOffer=None))
+    return {"match": dict(round=rnd, stageId="act3autochess_m06"), "self": own,
+            "config": dict(modeId="mode_multi_abyss")}
+
+
+class _Recorded:
+    """Feed only the original model choice through the bundled AlphaBackend."""
+
+    def io_decide(self):
+        st = self.backend.model_view(self.model_state, self.state)
+        result = self.backend.decide(st, "prep", ctx=NS(actions=0, freezes=0), sc=None, state=self.state)
+        self.action, self.row = result
+        self.command = result.command
+        self.row.update(commandId="offline", command=self.command)
+        self.facts.update(command=self.command["name"], moveVisits=0)
+
+
+class Replay(DesktopLive, _Recorded):
+    def __init__(self, view, left, alpha, template=None):
+        self.guard, self.clock = Mock(), PrepClock()
+        self.model_state, self.observed = view, deepcopy(view)
+        mode = view["config"]["modeId"]
+        self.gd = catalog(mode)
+        self.rules = Rules(self.gd)
+        self.track = Track(self.gd, legacy_equip_snapshot=False)
+        self.track.calibrate(view)
+        # Recreate original tracker UIDs, including bench gaps and acquisitions.
+        own, rnd = view["self"], view["match"]["round"]
+        for area in ("board", "hand", "temp"):
+            for i, p in enumerate(own[area]):
+                if p and (area == "board" or i < len(getattr(self.track, area))):
+                    piece = self.track.board[f"{p['row']},{p['col']}"] if area == "board" else getattr(self.track, area)[i]
+                    piece.uid, piece.bought = p["uid"], p.get("boughtRound")
+        self.state = NS(game=0, round=rnd, stage_id=view["match"]["stageId"], mode_id=mode,
+                        leader_template=template, prep_round=rnd, clock_round=rnd, holdings_round=rnd,
+                        band_id=own["bandId"], dirty_areas=[], shop_level_uncertain=False, reconnecting=False,
+                        sold_bases=[], _deadline=left)
+        self.a, self.req = NS(multi=True), dict(mode="joint")
+        self.facts = dict(screen="preparation")
+        self.style = dict(core=[], status="rules", id="fixture")
+        self._shop_open, self.income_rules = True, False
+        self.backend = AlphaBackend(Mock())
+        self.backend.policy.predict.return_value = alpha
+        self.policy_action_name = self.backend.action_name
+
+    def select(self):
+        with patch("desktop_clock.time.perf_counter", return_value=0):
+            self.io_decide()
+        return self.command["name"]
+
+
+def sample(seconds=30, op="buy", *, index=0, rnd=9, view=None):
+    action = dict(kind=op)
+    if op == "buy":
+        action["idx"] = index
+    if op == "sell":
+        action["uid"] = 9
+    return Replay(view or example(rnd), seconds, dict(action=action, ok=True, count=3), "act3autochess_h07_03")
+
+
+class EconomyTests(unittest.TestCase):
+    def test_normal_and_boss_boundaries(self):
+        for rnd, idx, floor, end, limit in [(9, 0, 24.1, 25.9, 38), (9, 1, 39, 25.9, 52.9),
+                                            (14, 0, 38.1, 58.5, 70.6), (15, 1, 53, 58.5, 85.5)]:
+            for left, want in ((floor if floor <= end else end, "ready"), (limit + .01, "buy"),
+                               (end, "ready" if end <= floor else "buy"), (end + .01, "end"), (limit, "end")):
+                with self.subTest(rnd=rnd, index=idx, seconds=left):
+                    live = sample(left, index=idx, rnd=rnd)
+                    self.assertEqual(live.select(), want)
+                    mark = live.row["economyClock"]
+                    self.assertEqual((mark["endSec"], mark["nextSec"], mark["actionReserveSec"]), (end, limit, floor))
+                    if want == "end":
+                        self.assertEqual(live.row["reserveSec"], end)
+                        self.assertEqual(live.row["proposedCommand"], dict(name="buy", slot=idx))
+                        self.assertEqual(live.backend.counts["buys"], 0)
+                        self.assertIsNone(live.clock._pending)
+                        self.assertIs(live.model_state, live.row["state"])
+                        self.assertEqual(live.facts["command"], "end")
+
+    def test_optional_proposals_undo_only_speculation_and_preserve_other_commands(self):
+        for op, cost in (("buy", 12.1), ("sell", 6.2), ("level", 5.2), ("freeze", 5.9), ("refresh", 4.5)):
+            with self.subTest(op=op):
+                live = sample(29, op)
+                live.backend.turn = (0, 9)
+                live.backend.fielded, live.backend.benched = set(), set()
+                counts = dict(buys=4, sells=2, refreshes=3)
+                live.backend.counts = counts.copy()
+                self.assertEqual(live.select(), "end")
+                self.assertEqual(live.backend.counts, counts)
+                self.assertEqual(live.row["economyClock"]["nextSec"], round(25.9 + cost, 1))
+        live = sample(30, "end")
+        self.assertEqual(live.select(), "end")
+        self.assertNotIn("economyClock", live.row)
+        self.assertNotIn("decisionSource", live.row)
+        live = sample(30, "sell")
+        live.style["core"] = [live.gd.chess(live.model_state["self"]["hand"][0]["id"])["name"]]
+        self.assertEqual(live.select(), "sell")
+
+    def test_do_not_replace_when_unverified(self):
+        for change in (
+            lambda s: s.observed["self"].update(funds=12),
+            lambda s: s.observed["self"].update(canReady=None),
+            lambda s: s.observed["self"]["shop"]["slots"][0].update(sold=True),
+            lambda s: s.facts.update(rewardVisible=True),
+            lambda s: s.req.update(mode="solo"),
+            lambda s: s.req.update(commander="other"),
+            lambda s: setattr(s.state, "pending_action", "pending"),
+            lambda s: setattr(s.state, "holdings_round", 8),
+            lambda s: setattr(s.state, "dirty_areas", ["hand"]),
+            lambda s: setattr(s.state, "layout_before", {}),
+            lambda s: setattr(s, "_desktop_recovery", (0, 9)),
+            lambda s: setattr(s, "_shop_open", False),
+            lambda s: setattr(s, "pending_trial", True),
+            lambda s: setattr(s, "income_rules", True),
+            lambda s: setattr(s.rules, "command_end", lambda st: {"effectId": 3}),
+            lambda s: s.backend.policy.predict.return_value.update(count=1),
+            lambda s: setattr(s.track.hand[0], "uid", 74),
+        ):
+            live = sample()
+            change(live)
+            self.assertEqual(live.select(), "buy")
+            self.assertEqual(live.backend.counts["buys"], 1)
+            self.assertNotIn("decisionSource", live.row)
+
+    def test_full_hand_overflow_summon_unknown_direction_and_bench(self):
+        for change in (
+            lambda own: own.update(hand=[dict(own["hand"][0], uid=9+i) for i in range(10)]),
+            lambda own: own["temp"].append(dict(own["hand"][0], uid=45)),
+            lambda own: own["temp"].__setitem__(0, dict(uid=46, kind="item", id="chess_item_3_14_e_a")),
+            lambda own: own["hand"][0].update(kind="token"),
+            lambda own: own["board"][0].update(dir=None),
+            lambda own: own.update(deployTiles={}),
+            lambda own: own.update(deployCount=7),
+        ):
+            view = example()
+            change(view["self"])
+            for seconds, expected in ((30, "buy"), (18, "ready")):
+                self.assertEqual(sample(seconds, view=view).select(), expected)
+
+    def test_same_price_merge_does_not_displace_affordable_buy(self):
+        for seconds, slot in ((44, 0), (52.9, 0), (53, 1)):
+            s = sample(seconds)
+            own = s.model_state["self"]
+            s.style["core"] = [s.gd.chess(own["hand"][0]["id"])["name"]]
+            s.select()
+            self.assertEqual(s.command, dict(name="buy", slot=slot))
+            if slot == 0:
+                self.assertEqual(s.row["preferenceSkipped"], "layout_budget")
+                self.assertEqual(s.row["reserveSec"], 24.1)
+                self.assertIsNone(s._biased_round)
+            else:
+                self.assertEqual(s.row["decisionSource"], "style")
+                self.assertEqual(s.row["reserveSec"], 39)
+
+    def test_bonus_merge_and_reward_sales_use_their_own_windows(self):
+        bonus = example(14)
+        bonus["self"]["bandId"] = "band_bonus"
+        s = sample(90, index=1, view=bonus)
+        self.assertEqual(s.select(), "end")
+        self.assertEqual(s.row["economyClock"]["nextSec"], 97.3)
+        self.assertEqual(s.row["reserveSec"], 58.5)
+        sale = example()
+        sale["self"]["hand"][0]["id"] = "chess_char_3_17_a"
+        s = sample(41, "sell", view=sale)
+        self.assertEqual(s.select(), "end")
+        self.assertEqual(s.row["economyClock"]["nextSec"], 52.9)
+        self.assertEqual(s.backend.counts["sells"], 0)
+
+    def test_no_extra_preflight_when_too_late_and_shrinking_budget(self):
+        with patch("desktop_economy._verified", side_effect=AssertionError):
+            for left in (None, 1, 20, 25.9):
+                self.assertEqual(sample(left, index=1).select(), "ready")
+        for last in (25.9, 19, None):
+            s = sample()
+            s.prep_deadline = Mock(side_effect=[30, last])
+            self.assertEqual(s.select(), "ready")
+            self.assertEqual(s.row["economyClock"]["reason"], "shortened")
+
+    def test_learn_observed_setup_time_on_completed_end_only(self):
+        clock = PrepClock()
+        row = dict(decision="prep", command=dict(name="end"), timeLeftSec=34.25,
+                   result=dict(layoutTiming=dict(leftSec=24), ready=dict(submitted=False)))
+        clock.observe(row)
+        self.assertEqual(clock.end_window(24.1, 8, boss=False)["entrySec"], 6.8)
+        row["result"]["ready"]["submitted"] = True
+        clock.observe(row)
+        self.assertEqual(clock.end_window(24.1, 8, boss=False)["endSec"], 29.4)
+
+    def test_confirm_short_only_on_matching_board_and_native_receipt(self):
+        def finish():
+            s = sample()
+            self.assertEqual(s.select(), "end")
+            board = [dict(uid=p["uid"], to=[p["row"], p["col"]], dir=p["dir"]) for p in s.model_state["self"]["board"]]
+            board[0]["dir"] = "UP"
+            receipt = dict(stageId=s.state.stage_id, row=9, col=1, handSlot=9, submitted=True)
+            actions = [dict(uid=1, op="bench", receipt=receipt),
+                       dict(uid=1, op="deploy", receipt=dict(receipt, round=9, facing="UP", facingSwipes=1))]
+            proof = dict(round=9, signal="Battle.MultiReadyWaiting", clicks=1, confirmedPrompt=False)
+            result = dict(sidecar=dict(ops=[]), rosterSource="alpha-ark", rosterUids=list(range(1, 9)),
+                          layoutTiming=dict(fullSteps=5, selectedSteps=2),
+                          layout=dict(board=board, round=9, stageId=s.state.stage_id, actions=actions),
+                          ready=dict(submitted=True, startedRound=9, readyProof=proof))
+            return s, dict(s.row, result=result)
+
+        s, row = finish()
+        economy.observe(s, row)
+        self.assertEqual(s._economy_end["status"], "confirmed")
+        self.assertTrue(row["economyClock"]["shortCompleted"])
+        with self.assertRaises(RuntimeError):
+            s.select()
+        self.assertEqual(s.backend.policy.predict.call_count, 1)
+        for fault in (
+            lambda r: r["ready"].pop("readyProof"),
+            lambda r: r["ready"]["readyProof"].update(clicks=2),
+            lambda r: r["sidecar"].update(ops=[{"op": "sell"}]),
+            lambda r: r["rosterUids"].pop(),
+            lambda r: r["layout"]["board"][0].update(dir="RIGHT"),
+            lambda r: r["layout"]["board"][1].update(to=[9, 8]),
+            lambda r: r["layout"]["actions"][0]["receipt"].update(handSlot=8),
+            lambda r: r["layout"]["actions"][1]["receipt"].update(round=8),
+            lambda r: r["layout"]["actions"][1]["receipt"].update(submitted=False),
+            lambda r: r["layoutTiming"].update(selectedSteps=1),
+        ):
+            s, row = finish()
+            fault(row["result"])
+            economy.observe(s, row)
+            self.assertEqual(s._economy_end["status"], "unverified")
+            self.assertFalse(row["economyClock"]["shortCompleted"])
+            with self.assertRaises(RuntimeError):
+                s.select()
+        s, row = finish()
+        row["result"]["layoutTiming"].update(selectedSteps=0)
+        row["result"]["layout"] = dict(actions=[], skipped="clock", moves=5)
+        economy.observe(s, row)
+        self.assertEqual(row["economyClock"]["layout"], "skipped")
+        self.assertFalse(row["economyClock"]["shortCompleted"])
+
+    def test_only_checked_no_input_recovery_can_reconsider(self):
+        for safe in (True, False):
+            live = sample()
+            live.select()
+            live._desktop_recovery = (0, 9)
+            result = dict(reason="layout_picker_missing", continuation="redecide", inputReplayed=not safe,
+                          scan=dict(boardSource="screen"))
+            economy.observe(live, dict(decision="prep recovery", round=9, result=result))
+            if not safe:
+                with self.assertRaises(RuntimeError):
+                    live.select()
+            else:
+                self.assertEqual(live.select(), "buy")
+                self.assertEqual(live.backend.counts["buys"], 1)
+
+
+def _plan(s, backend, sidecar, detail):
+    from harness.planning.layout import build_layout_state, calibrated_layout_tiles, plan_layout
+    from harness.screen.deploy import read_board
+    st = s.model_state
+    field = st["self"]["deployField"]
+    suffix = "" if field == "normal" else "." + field
+    board = read_board(KIT / f"calib/board.{s.state.stage_id.split('_')[-1]}{suffix}.json")
+    assert board["stageId"] == s.state.stage_id
+    tiles = calibrated_layout_tiles(board)
+    start = time.perf_counter()
+    proposed = backend.plan_end(sidecar, st)
+    assert proposed["ops"] == []
+    roster = sorted(p["uid"] for p in st["self"]["board"])
+    assert sorted(p["uid"] for p in proposed["board"]) == roster
+    layout = {"board": [dict(uid=p["uid"], to=[p["row"], p["col"]], dir=p["dir"]) for p in proposed["board"]]}
+    state = build_layout_state(s.track, st, roster, require_bonds=False,
+                               side="R" if field == "bossRight" else None, boss_template=s.state.leader_template)
+
+    def preflight(candidate):
+        return len(plan_layout(s.track, state, candidate, tiles))
+
+    entry = detail["commitSec"] - detail["entrySec"]
+    before = time.perf_counter()
+    chosen, info = timed_layout(s.clock, state, layout, proposed["adapterLayout"], preflight,
+                                before + entry, field != "normal")
+    elapsed = time.perf_counter()
+    info.update(modelMs=round(1000*(before-start), 2), preflightMs=round(1000*(elapsed-before), 2),
+                skipped=chosen is None)
+    if chosen:
+        assert preflight(chosen) == info["selectedSteps"]
+        assert info["selectedSteps"] == info["fullSteps"] or field == "normal"
+    return info
+
+
+def replay():
+    """Counterfactual decisions use only the archived proposal and its current board.
+
+    Later positions in a round are independent inputs, never continuations of
+    a hypothetical earlier END. No receipts are manufactured for new plans.
+    """
+    pc = ROOT / ".runtime/ark-full/ArkHarness/logs/live/alpha-ark"
+    mu = ROOT / "runs/desktop/joint034-live-01-c/live/alpha-ark/game00/decisions.jsonl"
+    os.chdir(KIT)
+    os.environ["PATH"] = str(KIT / "runtime") + os.pathsep + os.environ["PATH"]
+    sys.argv = sys.argv[:1]
+    from harness.adapters.alpha import SOURCE
+    from harness.catalog import NEWSIM_VERSION
+    from harness.config import settings
+    from harness.decision import checkpoint_backend
+    from harness.sidecar import Sidecar
+    engine = settings("paths").newsim_engine
+    backend = checkpoint_backend(KIT / "models/alpha-ark/econ-v0.3.0")
+    sc = Sidecar(str(engine), version=NEWSIM_VERSION, **backend.engine_options)
+    decisions, receipts, probes = [], [], []
+    try:
+        backend.worker = start_layout_worker(engine, SOURCE, backend.policy.checkpoint.parent)
+        for path in [pc / f"game{n:02}/decisions.jsonl" for n in (2, 3, 4, 5)] + [mu]:
+            template = {}
+            for line, raw in enumerate(path.read_text(encoding="utf8").splitlines(), 1):
+                row = json.loads(raw)
+                if row.get("decision") == "enemy preview":
+                    template[row["round"]] = row["result"].get("template")
+                if (row.get("decision") != "prep" or "timeLeftSec" not in row or not row.get("alphaArk")
+                        or not row["state"]["config"]["modeId"].startswith("mode_multi_")):
+                    continue
+                st, rnd = row["state"], row["round"]
+                if path == mu and row["command"]["name"] == "end":
+                    mark = dict(board=sorted(p["uid"] for p in st["self"]["board"]),
+                                stage=st["match"]["stageId"], round=rnd)
+                    result = row["result"]
+                    record = dict(round=rnd, layout=economy.layout_result(result, mark, st["self"]),
+                                  readyProof="readyProof" in result["ready"])
+                    if rnd == 6:
+                        native = Replay(st, row["timeLeftSec"], row["alphaArk"])
+                        assert native.select() == "end" and "decisionSource" not in native.row
+                        record["nativeReplan"] = _plan(native, backend, sc, dict(commitSec=row["timeLeftSec"],
+                                                                               entrySec=6.8))
+                        for key in ("fullSteps", "selectedSteps"):
+                            assert record["nativeReplan"][key] == result["layoutTiming"][key]
+                    receipts.append(record)
+                if row["alphaArk"]["action"]["kind"] not in economy.OPTIONAL:
+                    continue
+                for adjusted in (False, True):
+                    left = row["timeLeftSec"]
+                    if adjusted:
+                        if path != mu or left not in (78.93, 61.01):
+                            continue
+                        left = 29 if left == 78.93 else 40
+                    s = Replay(st, left, row["alphaArk"], template.get(rnd))
+                    command = s.select()
+                    detail = s.row.get("economyClock")
+                    report = dict(log=path.relative_to(ROOT).as_posix(), line=line, round=rnd, leftSec=left,
+                                  original=row["alphaArk"]["action"], command=command, budget=detail)
+                    if command == "end":
+                        assert s.row["decisionSource"] == economy.SOURCE
+                        report["planned"] = _plan(s, backend, sc, detail)
+                    (probes if adjusted else decisions).append(report)
+    finally:
+        backend.close()
+        sc.close()
+    ends = [r for r in decisions if r["command"] == "end"]
+    assert [r["leftSec"] for r in ends] == [85.48, 58.64]
+    assert [r["layout"] for r in receipts] == ["unchanged", "full", "short"]
+    assert [r["command"] for r in probes] == ["end", "buy"]
+    return dict(offline=True, samples=len(decisions), endProposals=len(ends),
+                caveat="Each sample replays a recorded AlphaArk proposal independently with a cold budget. "
+                       "Assumes a clean tracker and visible paid shop, models END entry cost, runs the real "
+                       "layout network and preflight only. Stress probes change time remaining. "
+                       "Archive layout receipts do not establish Ready proof, wins or actual move duration.",
+                decisions=decisions, stressProbes=probes, archiveLayouts=receipts)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--replay"]:
+        print(json.dumps(replay(), ensure_ascii=False, indent=2))
+    else:
+        unittest.main()

@@ -1,0 +1,336 @@
+"""Verify the card, phase and funds on each joint purchase frame.
+
+The N17 failure had an equipment prediction in a calibrated operator slot.
+Never change the policy's order, issue input, or retry a purchase here.
+"""
+
+from copy import copy
+from functools import wraps
+import json
+from math import isfinite
+from time import perf_counter
+
+
+_POPUP = "Desktop.VerifyShopPopup"
+
+
+def _joint(reader):
+    return (getattr(reader, "mode_id_hint", None) or "").startswith("mode_multi_")
+
+
+def _shop_window(order, frame, popup):
+    """Only the current HUD and the current order can authorize a shop input."""
+    from desktop_recovery import _joint_mode
+    if getattr(order, "_shop_blocked", False):
+        return False
+    started = getattr(order, "_shop_started", None)
+    if started is None:
+        started = perf_counter()
+    mode = order.reader.mode_id_hint
+    try:
+        _joint_mode(frame, mode)
+        clock = frame.text("Screen.PrepSeconds", min_score=.95)
+        if not isinstance(clock,str) or not clock.isascii() or not clock.isdecimal() or len(clock)>3:
+            raise ValueError("Missing shop countdown")
+        seconds = int(clock)
+        previous = getattr(order, "_shop_clock", None)
+        if (not 3 < seconds <= 215 or (popup and previous is None)
+                or (previous and (previous[0] != mode or seconds > previous[1]))):
+            raise ValueError("Stale shop countdown")
+        deadline = started + seconds
+        if previous:
+            deadline = min(deadline, previous[2])
+        owner = getattr(order, "_shop_owner", None)
+        if owner is not None:
+            owner.guard.check()
+            local = owner.prep_deadline()
+            if (owner.reader is not order.reader or owner.state.mode_id != mode
+                    or owner.state.round != order.expected_round
+                    or type(local) not in (int, float) or not isfinite(local)):
+                raise ValueError("Shop session changed")
+            limit = owner.gd.mode["rounds"].get(str(order.expected_round),{}).get("prepTime")
+            if type(limit) is not int or seconds > limit:
+                raise ValueError("Shop countdown exceeds round duration")
+            deadline = min(deadline, local)
+        if deadline - perf_counter() <= 3:
+            raise ValueError("Shop countdown expired")
+        order._shop_clock = mode, seconds, deadline
+        return True
+    except (RuntimeError, ValueError):
+        # A later frame in the same native task must not revive this order.
+        order._shop_blocked = True
+        return False
+
+
+def _joint_target(shop, order, frame, current_round, level, funds, position, *, popup=False):
+    # Native shop_status may substitute the expected round and a cached level.
+    # Require the HUD itself before opening any joint card.
+    reward = order.reward_kind is not None
+    price = order.expected_price
+    if (type(current_round) is not int or current_round != order.expected_round
+            or type(funds) is not int or type(price) is not int or not 0 <= price <= funds
+            or shop.shop_reward_phase(frame) is not reward
+            or shop.shop_status(frame) != (current_round, level, funds)
+            or frame.hit("Shop.ConfirmLevelText")
+            or (not popup and (frame.hit("Shop.DismissibleDetails") or frame.hit("Scene.Obstruction")))):
+        return False
+    # A dim, unaffordable card can still have a perfectly recognizable face.
+    # The normal classifier uses a catalog price; check the badge separately.
+    rows = frame.rows("Screen.ShopCardPrice", roi=position["priceROI"])
+    seen = _text(rows)
+    if not _shop_window(order, frame, popup):
+        return False
+    if reward:
+        # An unreadable price is not evidence that the badge was absent.
+        return price == 0 and (not rows or seen == "0")
+    return seen == str(price)
+
+
+def _popup(shop, native, order, frame):
+    """Bind the confirmation to the single offer opened by this task."""
+    selected = getattr(order, "_joint_selection", None)
+    if not selected or selected[0] != order.reader.mode_id_hint or not _joint(order.reader):
+        return None
+    _, purchase, position = selected
+    if not _joint_target(shop, order, frame, purchase["round"], purchase["shopLevel"],
+                         purchase["fundsBefore"], position, popup=True):
+        return None
+    # This is only an identity check, not a second selection. The original
+    # recognizer checks the "确认购买" text and the card under that popup.
+    current = native.target(order, frame, purchase["round"], purchase["shopLevel"],
+                            purchase["fundsBefore"], pending=True)
+    if (current is None or current.detail.get("position") != position
+            or current.detail.get("purchase") != dict(purchase, pendingConfirmation=True)):
+        return None
+    order._joint_selection = None
+    return current
+
+
+def _text(rows):
+    if len(rows) == 1 and rows[0].score >= .95:
+        return "".join(rows[0].text.split())
+    return None
+
+
+def _matches(frame, reader, position, key, price):
+    """Require two distinct name crops, a unique catalog key and the visible price."""
+    name = _text(frame.rows("Screen.ShopCardName", roi=position["nameROI"]))
+    choices = reader.offer_names.get(name, ())
+    if not name or len(choices) != 1 or choices[0][0] != key:
+        return False
+    x, y, width, height = position["nameROI"]
+    dx, dy, extra, span = frame.attach("Shop.ConfirmBuyText")["aroundName"]
+    rows = frame.rows("Shop.ConfirmBuyText", roi=[x+dx, y+dy, width+extra, span],
+                      fallback_unfiltered=True)
+    # This crop also includes the bond above the operator's name.
+    names = []
+    for row in rows:
+        left, top, w, h = row.box
+        if x <= left + w/2 < x+width and y <= top + h/2 < y+height:
+            names.append(row)
+    return (_text(names) == name
+            and _text(frame.rows("Screen.ShopCardPrice", roi=position["priceROI"])) == str(price))
+
+
+def _install(shop):
+    native = shop.BuyRecognition
+    if getattr(native, "_desktop_shop", False) is True:
+        return
+
+    class Confirmation:
+        def analyze(self, context, argv):
+            kind = json.loads(argv.custom_recognition_param)
+            if getattr(self, "_shop_owner", None) is not None and not _joint(self.reader):
+                self._shop_blocked = True
+                return None
+            if kind in (_POPUP, "target") and _joint(self.reader):
+                self._shop_started = perf_counter()
+            if kind == _POPUP:
+                if argv.image.shape != (720, 1280, 3):
+                    return None
+                result = _popup(shop, native, self, shop.Frame(context, argv.image))
+            else:
+                result = super().analyze(context, argv)
+            if result is not None and kind in (_POPUP, "target") and _joint(self.reader):
+                window = getattr(self, "_shop_clock", None)
+                if (not window or window[0] != self.reader.mode_id_hint or
+                        window[2] - perf_counter() <= 3 or getattr(self, "_shop_blocked", False)):
+                    self._shop_blocked = True
+                    return None
+            if kind == "target" and result is not None and _joint(self.reader):
+                self._joint_selection = (self.reader.mode_id_hint, dict(result.detail["purchase"]),
+                                         dict(result.detail["position"]))
+            return result
+
+    class CheckedBuy(Confirmation, native):
+        _desktop_shop = True
+        _matched = False
+        _reconciled = False
+
+        def target(self, frame, current_round, level, funds, *, pending=False, sold=False):
+            if _joint(self.reader) and (not self.expected_id or self.reward_kind is not None):
+                return None
+            if sold or self.reward_kind is not None or self.expected_id is None:
+                return super().target(frame, current_round, level, funds, pending=pending, sold=sold)
+            if self._reconciled or (self.expected_round is not None and self.expected_round != current_round):
+                return None
+            reader = self.reader
+            mode = reader.read_mode(frame)
+            positions = reader.shop_positions(mode, level)
+            chosen = [p for p in positions if p["engineIndex"] == self.slot]
+            if len(chosen) != 1:
+                return None
+            pos = chosen[0]
+            if _joint(reader) and (pending or self._matched or not _joint_target(
+                    shop, self, frame, current_round, level, funds, pos)):
+                return None
+            # A prior observation can itself be the false positive. Never
+            # authorize an item in an operator slot, even with a matching ID.
+            if pos.get("kind") != reader.offer_kinds.get(self.expected_id):
+                return None
+            result = super().target(frame, current_round, level, funds, pending=pending)
+            if result is not None:
+                self._matched = True
+                return result
+
+            # No correction on confirm/reopen, a sold offer, a reward screen,
+            # missing HUD data, or when the level was inferred from a stale hint.
+            if (pending or self._matched or pos.get("kind") != "chess"
+                    or type(self.expected_round) is not int or type(self.expected_price) is not int
+                    or type(funds) is not int or not 0 < self.expected_price <= funds
+                    or shop.shop_reward_phase(frame) is not False
+                    or shop.shop_status(frame) != (self.expected_round, level, funds)
+                    or frame.scene() != "preparation" or frame.hit("Scene.Obstruction")
+                    or frame.hit("Shop.DismissibleDetails") or shop.shop_confirm_box(frame, pos)):
+                return None
+            actual = reader.read_shop_slot(frame, pos, paid_mode=mode)
+            if (not actual or actual["sold"] or actual["kind"] != "item"
+                    or not _matches(frame, reader, pos, self.expected_id, self.expected_price)):
+                return None
+            # Re-use native slot, phase, sold, ID, price and balance checks.
+            # Disable the portrait classifier on this private reader only.
+            ocr = copy(reader)
+            ocr.face_keys = {}
+            check = native(ocr, self.slot, self.expected_id, self.expected_price, self.expected_round)
+            result = check.target(frame, current_round, level, funds)
+            self._reconciled = result is not None
+            return result
+
+    shop.BuyRecognition = CheckedBuy
+    if not hasattr(shop, "RewardRecognition"):
+        return
+
+    # The native RewardRecognition already inherited the unpatched class.
+    class CheckedReward(Confirmation, shop.RewardRecognition):
+        _matched = False
+
+        def target(self, frame, current_round, level, funds, *, pending=False, sold=False):
+            if _joint(self.reader):
+                if pending or sold or self._matched or not self.expected_id:
+                    return None
+                mode = self.reader.read_mode(frame)
+                positions = [p for p in self.reader.shop_positions(mode, level) if p["engineIndex"] == self.slot]
+                if len(positions) != 1 or not _joint_target(
+                        shop, self, frame, current_round, level, funds, positions[0]):
+                    return None
+            result = super().target(frame, current_round, level, funds, pending=pending, sold=sold)
+            if result is not None:
+                self._matched = True
+            return result
+
+    shop.RewardRecognition = CheckedReward
+
+    task = shop.run_task
+
+    @wraps(task)
+    def guarded_task(tasker, entry, override=None):
+        order = joint_order(tasker) if entry == "Shop.Buy" else None
+        owner = getattr(getattr(tasker,"screen_recognizers",None),"desktop_wait_owner",None)
+        if entry == "Shop.Buy" and owner is not None and order is None:
+            raise RuntimeError("未能绑定本局多人选卡任务，已停止接管")
+        if order is not None:
+            # Native BuyPopup otherwise clicks any green confirmation strip in
+            # the same column, including another round's card or a paid offer
+            # after a free reward. Preserve both native checks and click limits.
+            override = {**(override or {}),
+                        "Scene.ReopenPurchase": {"enabled": False},
+                        "Scene.ConfirmPurchase": {"enabled": False},
+                        "Shop.BuyPopup": {"recognition": "And", "all_of": [
+                            "InScene.PurchaseConfirmation", "Shop.Expanded", _POPUP]},
+                        _POPUP: {"recognition": "Custom", "custom_recognition": "ArkShopBuy",
+                                 "custom_recognition_param": _POPUP}}
+            order._shop_owner = owner
+            try:
+                result = task(tasker, entry, override)
+                window = getattr(order, "_shop_clock", None)
+                if (owner is not None and window and owner.state.mode_id == window[0]
+                        and owner.state.round == order.expected_round):
+                    # Carry a shorter HUD budget into subsequent actions on the
+                    # caller thread, never save state from a Maa callback.
+                    now = perf_counter()
+                    owner.start_prep_timer(order.expected_round, now, max(0, window[2]-now))
+                return result
+            finally:
+                order._shop_owner = None
+        return task(tasker, entry, override)
+
+    shop.run_task = guarded_task
+
+
+def joint_order(tasker):
+    # run_purchase binds this native recognizer around the synchronous Shop.Buy
+    # call. No process-wide "last purchase" is safe for multiple taskers.
+    session = getattr(tasker, "screen_recognizers", None)
+    bindings = getattr(session, "_recognizers", {})
+    order = getattr(bindings.get("ArkShopBuy"), "active", None)
+    if order is not None and _joint(order.reader):
+        return order
+    return None
+
+
+def clear_paid_shop(live, purchase):
+    """Check a fresh expanded shop and reject any pending confirmation."""
+    from harness.screen import shop
+    from harness.screen.native import Frame
+    from harness.screen.session import run, task_recognition
+    from maa.custom_recognition import CustomRecognition
+    from desktop_recovery import _joint_mode
+
+    class Inspect(CustomRecognition):
+        def analyze(self, context, argv):
+            frame = Frame(context, argv.image)
+            mode = live.reader.mode_id_hint
+            if not _joint(live.reader) or getattr(getattr(live,"state",None),"mode_id",mode) != mode:
+                return None
+            try:
+                _joint_mode(frame, mode)
+            except RuntimeError:
+                return None
+            level = purchase["shopLevel"]
+            if (shop.shop_status(frame) != (purchase["round"], level, purchase["fundsBefore"])
+                    or shop.shop_reward_phase(frame) is not False
+                    or frame.scene() != "preparation" or frame.hit("Scene.Obstruction")
+                    or frame.hit("Shop.DismissibleDetails")):
+                return None
+            positions = live.reader.shop_positions(live.reader.read_mode(frame), level)
+            if not positions or len([p for p in positions if p["engineIndex"] == purchase["slot"]]) != 1:
+                return None
+            for pos in positions:
+                x, y = pos["center"]
+                if (shop.shop_confirm_box(frame, pos)
+                        or frame.hit("InScene.PurchaseConfirmation", roi=[x-50, y+95, 100, 4],
+                                     roi_offset=[0, 0, 0, 0])):
+                    return None
+            return (0, 0, 1, 1)
+
+    entry, check = "Desktop.ShopInspect", "Desktop.ShopClear"
+    with task_recognition(live.tasker, "ArkReadScreen", Inspect()):
+        job = run(live.tasker, entry, {
+            entry: dict(next=[check], timeout=0, post_delay=0),
+            check: dict(recognition="Custom", custom_recognition="ArkReadScreen", post_delay=0)})
+    return job.finished(check)
+
+
+def install():
+    from harness.screen import shop
+    _install(shop)

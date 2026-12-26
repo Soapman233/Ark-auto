@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ark-Auto · 卫戍协议</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/field.css">
+<link rel="stylesheet" href="/learning.css">
+<script type="module" src="/field.js"></script>
+<script type="module" src="/learning.js"></script>
+<script type="module" src="/app.js"></script></head>
+<body>
+<header><div class="top">
+<strong class="brand"><svg width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true"><path fill="currentColor" d="M16 1 30 9v14l-14 8L2 23V9zm0 5L6 12v8l10 6 10-6v-8Z" fill-rule="evenodd"/><path fill="currentColor" d="M10 20 16 9l6 11-6-3z"/></svg>Ark-Auto</strong>
+<nav><button data-page="lab" class="selected">模拟对局</button><button data-page="field">MuMu 实机</button><button data-page="learning">强化学习</button><button data-page="guides">通关攻略</button><button data-page="references">自动化与训练</button><button data-page="plan">执行计划</button></nav>
+<span id="engine">连接引擎…</span></div></header>
+<main>
+<div id="error" role="alert" hidden></div>
+<div id="docs" hidden></div>
+<div id="field" hidden></div>
+<div id="learning" hidden></div>
+<div id="lab">
+<div class="head"><div><h1>卫戍协议 <span>·</span> 规程</h1><p>第三期下半　/　单人独立模拟</p></div>
+<div class="history"><select id="history" aria-label="历史记录"></select><button id="export" class="outline">导出记录</button></div></div>
+<div class="grid">
+<aside>
+<form id="setup">
+<div class="heading"><h2>模拟设置</h2><button type="button" id="preset" disabled>载入 N20 对比</button></div>
+<button type="button" id="recommended" class="outline" hidden>载入 N20 通关方案 · 总层 1000</button>
+<fieldset>
+<div class="duo"><label>规程等级<select id="level"></select></label>
+<label>起始种子<input type="number" id="seed" min="1" max="2000000000" value="310" required></label></div>
+<label>开局策略 <small>最多选 6 项</small></label>
+<div id="choices"></div>
+<div id="challenge" hidden>
+<div class="challenge-heading">规程 15 / 20 <small>固定复奏开局</small></div>
+<div id="models"></div>
+<p id="modelHint"></p>
+</div>
+<div class="duo"><label>每策略局数<input type="number" id="count" value="4" min="1" max="64" required></label><label>新开局复验<input type="number" min="0" max="32" id="check" value="3" required></label></div>
+<div class="duo"><label>统计盟约<select id="target"><option value="total">生效总层数</option></select></label>
+<label>目标层数<input type="number" id="goal" min="1" max="9999" value="200" required></label></div>
+<p class="tip">单盟约分档为低层 0–199，中层 200–500，高层 501–999。999 满层也计入高层。</p>
+<p class="tip">多个策略用相同种子比较，优先选通关次数多的，再看通关达标次数和层数中位数。复验只用新种子。</p>
+</fieldset>
+<button id="start" class="primary" type="submit">开始模拟</button>
+<button type="button" id="stop" hidden>停止本组模拟</button>
+</form>
+<details><summary>统计口径</summary>
+<p>通关以主首领结算为准，隐藏核心单独统计。层数取终局已激活的盟约，指定盟约未激活时计 0。开局策略不可用或关联盟约不适用时自动改选，结果计入原方案。</p>
+<p>道中出局指尚未通过第 13 回合。主首领失败指通过了第 13 回合，但未击败主首领。复盘可以切换开战与结算，排名始终使用终局结算层数。</p>
+<p>进阶方案固定选复奏。规程 15 为实验性适配。补对子采用规则决策，模型方案使用已训练的权重做本地推理。模拟过程中不训练模型，也不操作官方客户端。</p></details>
+</aside>
+<section class="reports">
+<div class="panel">
+<div class="heading"><h2 id="overview">对局结果</h2><span id="status"></span></div>
+<p id="progress" aria-live="polite"></p>
+<div class="scroll"><table class="scoreboard"><thead><tr><th>方案</th><th>通关 / 局数</th><th>通关且达标</th><th>通关中位层数</th><th>道中出局</th><th>主首领失败</th><th>自动改选</th></tr></thead><tbody id="board"></tbody></table></div>
+<div id="verdict"></div>
+</div>
+<div class="panel" id="detail">
+<div class="heading"><h2>单局复盘</h2><select id="games" aria-label="选择对局"></select></div>
+<div id="empty">模拟完成一局后，这里会显示每回合的生效层数和阵容。</div>
+<div id="analysis" hidden>
+<div id="peaks" hidden><span>本组通关局</span><button id="peakTotal" type="button"></button><button id="peakBond" type="button"></button></div>
+<div id="brief"></div>
+<div class="heading replay-heading"><div class="trend"><select id="trend" aria-label="复盘盟约"></select><span id="chartLabel"></span></div>
+<div id="timing" role="group" aria-label="复盘时点">
+<button type="button" id="before" aria-pressed="false">开战</button>
+<button type="button" id="after" aria-pressed="true">结算</button>
+</div></div>
+<div id="chart"></div>
+<div id="rounds"></div><div id="lineup"></div>
+</div></div>
+</section>
+</div>
+<footer>本机模拟　·　<a href="https://github.com/sganggs/Stronghold-Protocol" target="_blank" rel="noopener">Stronghold-Protocol 0.4.2</a>　·　<a href="https://github.com/Archettto/alpha-ark/releases/tag/v0.3.1" target="_blank" rel="noopener">AlphaArk 0.3.1</a> 权重仅限非商业使用</footer>
+</div>
+</main></body></html>

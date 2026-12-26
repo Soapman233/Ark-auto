@@ -1,0 +1,228 @@
+"""Offline Ready acceptance. No game connection, no screenshot capture."""
+import os
+from pathlib import Path
+import sys
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import Mock
+from time import perf_counter
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", str(ROOT))).resolve()
+KIT = APP / ".runtime/ark-full/ArkHarness"
+sys.path.insert(0, str(APP / "tools"))
+import desktop_ready as ready
+from desktop_worker import DesktopLive, Report
+
+
+class ReadyTests(unittest.TestCase):
+    def test_leader_only_when_recent_and_active(self):
+        frame = NS(hit=lambda k:k=="Battle.LeaderActive", text=lambda n:"")
+        flow = NS(Frame=lambda *a:frame, integer=lambda *a:None)
+        leader = NS(data=dict(round=14, bossId="boss_3"), timer=Mock(return_value=54))
+        def read(elapsed, rnd=14):
+            return ready.observe_boundary(flow, None, NS(image=None), rnd, leader=leader, elapsed=elapsed)
+        self.assertEqual(read(.71)["roundSource"], "leaderTransition")
+        self.assertIsNone(read(None))
+        self.assertIsNone(read(2.6))
+        self.assertIsNone(read(.71, 15))
+        self.assertIsNone(read(.71, 10))
+        leader.timer.return_value = 0
+        self.assertIsNone(read(.71))
+        leader.timer.return_value = 54
+        leader.data.update(endedAt=12)
+        self.assertIsNone(read(.71))
+        flow.integer = lambda *a:13
+        with self.assertRaises(RuntimeError):
+            read(.71)
+
+    def test_timing_and_failure_are_reported_separately(self):
+        with TemporaryDirectory() as tmp:
+            report = Report(Path(tmp), dict(session="offline", mode="joint"))
+            for rnd, seconds in enumerate([30, 14.25, None, 19], 1):
+                report.observe(dict(round=rnd, decision="starting battle",
+                                    readyTiming=dict(beforeSec=seconds, elapsedMs=1100)))
+            report.observe(dict(round=5, decision="ready unverified"))
+            self.assertEqual(report.doc["readyRounds"], [1, 2, 3, 4])
+            self.assertEqual(report.doc["timedReady"], 3)
+            self.assertEqual(report.doc["minReadyMarginSec"], 13.15)
+            self.assertEqual(report.doc["unverifiedReady"], 1)
+
+    def test_attach_respects_static_exclusions_even_for_secondary_bonds(self):
+        class Parent:
+            def io_attach_finish(self):
+                self.ok = True
+        class Worker(DesktopLive, Parent):
+            pass
+        c = Worker()
+        c.req = dict(mode="joint", commander="band_bonus")
+        c.state = NS(incomplete_bonds=["skillfulShip"], round=3, band_id="band_bonus")
+        c.gd = NS(mode_inactive_bonds=["skillfulShip"], raw={"bonds":{"skillfulShip":{"isCore":False}}})
+        c.style = dict(main="skillfulShip")
+        with self.assertRaisesRegex(ValueError, "禁用"):
+            c.io_attach_finish()
+        c.gd.mode_inactive_bonds = []
+        c.io_attach_finish()
+        self.assertTrue(c.ok)
+
+    def test_strict_boundary(self):
+        for signal in ready.SIGNALS:
+            for after, valid in (({signal}, True), ({signal, "Recovery.Notice"}, False),
+                                 ({"Result.EndPanel", signal}, False), ({"Bounty.Screen"}, False),
+                                 ({"Tactic.Screen"}, False), ({"Supply.Screen"}, False)):
+                frame = NS(hit=after.__contains__, text=lambda n: "回合3")
+                flow = NS(Frame=lambda *a: frame, integer=lambda *a: 3)
+                with self.subTest(after=after):
+                    if valid:
+                        self.assertEqual(ready.observe_boundary(flow, None, NS(image=None), 3),
+                                         dict(round=3, signal=signal))
+                        with self.assertRaises(RuntimeError):
+                            ready.observe_boundary(flow, None, NS(image=None), 2)
+                        flow.integer = lambda *a: None
+                        self.assertIsNone(ready.observe_boundary(flow, None, NS(image=None), 3))
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            ready.observe_boundary(flow, None, NS(image=None), 3)
+
+    def test_only_this_successful_click(self):
+        def step(name):
+            return NS(name="Battle."+name, completed=True, recognition=[dict(readyRound=3)],
+                      action=NS(action="Click", success=True))
+        flow = NS(recognition_data=lambda x:x)
+        for change in ("ok", "failed", "duplicate", "resume", "other", "no-click", "bad-confirm", "pc"):
+            nodes = [step(k) for k in ("ReadyOnce", "ClickReady", "ConfirmReady", "ReadySubmitted")]
+            if change == "failed":
+                nodes[1].action.success = False
+            if change == "duplicate":
+                nodes.insert(1, step("ClickReady"))
+            if change == "resume":
+                nodes.insert(0, step("ResumeReady"))
+            if change == "other":
+                nodes[0].recognition = [dict(readyRound=2)]
+            if change == "no-click":
+                nodes.pop(1)
+            if change == "bad-confirm":
+                nodes[2].action.success = False
+            if change == "pc":
+                nodes[1].action.action = "LongPress"
+            job = NS(nodes=nodes, finished=lambda key: key == nodes[-1].name)
+            with self.subTest(change=change):
+                proof = dict(round=3, signal="Battle.MultiReadyWaiting")
+                if change in ("ok","pc"):
+                    self.assertTrue(ready.receipt(flow, job, proof, 3)["confirmedPrompt"])
+                else:
+                    with self.assertRaises(RuntimeError):
+                        ready.receipt(flow, job, proof, 3)
+
+    def test_unverified_or_interrupted_input_never_retried(self):
+        class Parent:
+            def flow(self, action, **kwargs):
+                self.request()
+                return dict(startedRound=3, submitted=True)
+        class Worker(DesktopLive, Parent):
+            pass
+        c = Worker()
+        c.a = NS(multi=True)
+        c.guard = Mock()
+        c.tasker = NS(screen_recognizers=NS())
+        c.state = NS(game=1, round=3)
+        c.request = Mock()
+        with self.assertRaisesRegex(RuntimeError, "回执"):
+            c.flow("ready-battle", expected_round=3)
+        with self.assertRaisesRegex(RuntimeError, "不重复"):
+            c.flow("ready-battle", expected_round=3)
+        c.request.assert_called_once()
+        self.assertIsNone(c.tasker.screen_recognizers.desktop_expected_ready)
+
+
+def replay():
+    sys.path.insert(0, str(KIT))
+    os.environ["PATH"] = str(KIT / "runtime") + os.pathsep + os.environ["PATH"]
+    os.chdir(KIT)
+    sys.argv = sys.argv[:1]
+    import numpy as np
+    from PIL import Image
+    from maa.define import LoggingLevelEnum
+    from maa.resource import Resource
+    from maa.tasker import Tasker
+    from harness.screen import flow
+    from harness.screen.native import OfflineController
+    from harness.screen.session import SessionRecognizers
+    from desktop_recovery import _install_ready
+
+    def frame(name):
+        with Image.open(ROOT / ".runtime/trial10" / f"joint034-{name}.png") as im:
+            return np.asarray(im.convert("RGB").resize((1280, 720), Image.Resampling.BILINEAR))[:,:,::-1].copy()
+
+    class Recorder(OfflineController):
+        def touch_down(self, contact, x, y, pressure):
+            return self.click(x, y)
+
+        def touch_up(self, *args):
+            return True
+
+        def click(self, x, y, *args):
+            self.taps.append((x, y))
+            self.image = self.after
+            return True
+
+    class NativeFlow:
+        def flow(self, action, **kw):
+            port = kw.pop("screen_tasks", None) or self.tasker
+            return flow.execute(port, {"buttons":{}}, action, None, None, 3000, **kw)
+
+    class Worker(DesktopLive, NativeFlow):
+        pass
+
+    Tasker.set_stdout_level(LoggingLevelEnum.Off)
+    Tasker.set_log_dir("")
+    Tasker.set_save_draw(False)
+    Tasker.set_save_on_error(False)
+    resource = Resource()
+    assert resource.use_cpu() and resource.post_bundle(KIT / "resource").wait().succeeded
+    ctrl = Recorder(frame("mid3"))
+    assert ctrl.set_screenshot_use_raw_size(True) and ctrl.post_connection().wait().succeeded
+    tasker = Tasker()
+    assert tasker.bind(resource, ctrl)
+    tasker.screen_recognizers = SessionRecognizers(resource)
+    _install_ready(flow, lambda:None)
+    for after, valid in (("r3end", True), ("r4mid", False), ("r1b", False), ("9check", False)):
+        # Baseline is the 0.3.6 round guard without the new terminal.
+        ctrl.image, ctrl.after, ctrl.taps = frame("mid3"), frame(after), []
+        baseline = flow.execute(tasker, {"buttons":{}}, "ready-battle", None, None, 3000, expected_round=3)
+        assert baseline == dict(startedRound=3, submitted=True) and len(ctrl.taps) == 1
+        print("baseline", after, baseline)
+        ctrl.image, ctrl.after, ctrl.taps = frame("mid3"), frame(after), []
+        c = Worker()
+        c.state, c.a, c.tasker, c.guard = NS(game=0,round=3,mode_id="mode_multi_funny"), NS(multi=True), tasker, Mock()
+        start = perf_counter()
+        try:
+            result = c.flow("ready-battle", expected_round=3)
+        except RuntimeError as exc:
+            assert not valid, (after, str(exc), ctrl.taps)
+            print(after, str(exc), ctrl.taps, round(perf_counter()-start,3))
+        else:
+            print(after, result, ctrl.taps, round(perf_counter()-start,3))
+            assert valid and result["startedRound"] == 3 and result["readyProof"]["signal"] == "Battle.InProgress"
+        assert len(ctrl.taps) == 1 and 1100 < ctrl.taps[0][0] < 1270 and 80 <= ctrl.taps[0][1] <= 145
+        try:
+            c.flow("ready-battle", expected_round=3)
+        except RuntimeError as exc:
+            assert "不重复" in str(exc)
+        else:
+            raise AssertionError("retried")
+        assert len(ctrl.taps) == 1
+    from harness.screen.session import run_sequence
+    ctrl.image, ctrl.after, ctrl.taps = frame("mid3"), frame("r3end"), []
+    c = Worker()
+    c.state, c.a, c.tasker, c.guard = NS(game=0,round=3,mode_id="mode_multi_funny"), NS(multi=True), tasker, Mock()
+    nested = []
+    run_sequence(tasker, [lambda port: nested.append(c.flow("ready-battle", screen_tasks=port,
+                                                            expected_round=3))], name="Check.Nested")
+    assert len(ctrl.taps) == 1 and nested[0]["readyProof"]["round"] == 3
+    print("nested", nested)
+
+
+if __name__ == "__main__":
+    replay() if "--frames" in sys.argv else unittest.main()

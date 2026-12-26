@@ -1,0 +1,1034 @@
+"""Run a single explicitly selected, in-progress game for the desktop client.
+
+Use the portable ArkHarness Python. The worker never clears a stop marker,
+starts matchmaking, reuses an old checkpoint or overwrites the kit config.
+"""
+import argparse
+import contextlib
+import datetime
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import threading
+import time
+import traceback
+
+TOOLS = Path(__file__).resolve().parent
+ROOT = TOOLS.parent
+KIT = ROOT / ".runtime" / "ark-full" / "ArkHarness"
+RUNS = ROOT / "runs" / "desktop"
+STYLES = ROOT / "client" / "data" / "styles.json"
+sys.path.insert(0, str(TOOLS))  # The portable Python uses a restricted ._pth.
+import desktop_policy as policy
+import desktop_briefing
+import desktop_diagnostics as diagnostics
+from desktop_pivot import Pivot
+from desktop_clock import remaining_seconds, start_layout_worker, timed_layout
+from desktop_resolution import JointClock, PENDING_MESSAGE, ensure_clear
+import desktop_economy as economy
+import desktop_hand_guard as hand_guard
+import desktop_first_field
+import desktop_squad
+import desktop_final_guard
+import desktop_reverse
+from desktop_probe import find_adb, local_token
+from desktop_core_guard import protect_core, observe_core_guard
+from desktop_prep_link import PrepLink
+
+
+def read_request(path):
+    path = Path(path).absolute()
+    session = path.parent.name
+    if (not re.fullmatch(r"[A-Za-z0-9-]{1,80}", session)
+            or path != RUNS / session / "request.json" or path.resolve(strict=True) != path):
+        raise ValueError("单局请求路径无效")
+    req = json.loads(path.read_text(encoding="utf-8-sig"))
+    if req.get("session") != session:
+        raise ValueError("请求编号与单局目录不一致")
+    return req
+
+
+def select_style(req, styles):
+    desktop_reverse.requested(req)
+    token = req.get("token")
+    if not isinstance(token, str) or req.get("mode") not in ("solo", "joint"):
+        raise ValueError("设备或游戏模式无效")
+    if req.get("device") == "pc":
+        if not re.fullmatch(r"[1-9][0-9]{0,19}:[1-9][0-9]{0,9}", token):
+            raise ValueError("PC 窗口标识无效")
+    elif req.get("device") == "adb":
+        if not local_token(token):
+            raise ValueError("仅支持本机模拟器 ADB 端口")
+    else:
+        raise ValueError("设备类型无效")
+    rnd = req.get("round")
+    if rnd is not None and (type(rnd) is not int or rnd < 1):
+        raise ValueError("回合无效，请重新检测")
+    style = next((s for s in styles if s["id"] == req.get("style")), None)
+    if not style or style.get("status") != "rules" or not style.get("core"):
+        raise ValueError("该流派尚未接入实机规则")
+    return style
+
+
+def check_match(req, obs, commander, multi_modes):
+    """Validate actual readings. A supplied stage is never used as an OCR hint."""
+    mode = obs["config"].get("modeId")
+    rnd = obs["match"].get("round")
+    if (req["mode"] == "joint" and mode not in multi_modes) or (
+            req["mode"] == "solo" and not re.fullmatch(r"mode_single_(1[0-9]|20)", mode or "")):
+        raise ValueError("模式不符或无法识别，仅支持独立 N10–N20 和联合模拟")
+    if type(rnd) is not int or rnd < 1:
+        raise ValueError("无法确认当前整备回合")
+    if not req.get("commander") or not commander:
+        raise ValueError("未确认本局指挥官，请重新检测")
+    for key, label, value in (("modeId", "规程", mode), ("round", "回合", rnd),
+                              ("stageId", "地图", obs["match"].get("stageId")),
+                              ("commander", "指挥官", commander)):
+        if req.get(key) is not None and req[key] != value:
+            raise ValueError(label + "已变化或无法复核，请重新检测")
+
+
+class Report:
+    def __init__(self, directory, req):
+        self.directory = directory
+        self.done = False
+        self.error = None
+        self.protected_ids = set()
+        self.doc = dict(session=req["session"], style=req.get("style"), device=req.get("device"),
+                        clientVersion=req.get("clientVersion"), buildId=req.get("buildId"),
+                        mode=req.get("mode"), pid=os.getpid(), model="AlphaArk 0.3.0",
+                        round=None, inferMs=None, actions=0, biases=0, rewardBiases=0)
+        if req.get("mode") == "joint":
+            self.doc["readyEvidence"] = "same-round-v1"
+            self.doc["candidateChanges"] = 0
+            self.doc.update(tacticPicks=0, tacticHandoffs=0)
+        if req.get("reverse") is True:
+            self.doc.update(reverse=True, reverseSummary="等待第一轮整备", reverseTrades=0, reverseNet=0)
+
+    def record_style(self, check):
+        if not check or not check.get("style"):
+            return
+        # A pivot changes the core list, so keep separate counts for each strategy.
+        by_style = self.doc.setdefault("styleStats", {})
+        counts = by_style.setdefault(check["style"], {})
+        kind = check["kind"]
+        counts[kind] = counts.get(kind, 0) + 1
+        if check.get("coreSold"):
+            counts["lastSold"] = check["coreSold"]
+        labels = (("no_core", "未见核心"), ("no_same_cost", "无同价核心"),
+                  ("original_core", "模型已选核心"), ("other_guard", "保留原选择"),
+                  ("item", "道具"), ("unknown", "卡牌未核实"), ("switched", "改购"))
+        parts = [label + " " + str(counts[k]) for k, label in labels if counts.get(k)]
+        if check.get("unavailableCore"):
+            parts.insert(0, "常规商店缺少 " + "、".join(check["unavailableCore"]))
+        if counts.get("lastSold"):
+            parts.append("最近售出核心 " + counts["lastSold"])
+        self.doc["styleSummary"] = " · ".join(parts)
+
+    def write(self, state, message, **changes):
+        self.doc.update(state=state, message=message, **changes,
+                        updatedAt=datetime.datetime.now().astimezone().isoformat(timespec="seconds"))
+        temp = self.directory / "status.tmp"
+        temp.write_text(json.dumps(self.doc, ensure_ascii=False), encoding="utf-8")
+        # A short-lived Windows reader may be holding the destination open.
+        for attempt in range(6):
+            try:
+                temp.replace(self.directory / "status.json")
+                return
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(.02)
+
+    def observe(self, row):
+        kind = row.get("decision")
+        result = row.get("result") if isinstance(row.get("result"), dict) else {}
+        if kind == "tactic draft" and result.get("tacticTiming"):
+            self.doc["tacticPicks"] = self.doc.get("tacticPicks",0)+1
+        if kind == "tactic handoff":
+            self.doc["tacticHandoffs"] = self.doc.get("tacticHandoffs",0)+1
+        proof = row.get("moveProof") or {}
+        if kind == "deployment unverified":
+            self.doc["unverifiedDeployments"] = self.doc.get("unverifiedDeployments",0)+1
+        if (kind == "prep" and proof.get("guarded") is True and proof.get("gesture") is True
+                and result.get("submitted") is True and proof.get("id")
+                and proof.get("id") == proof.get("targetId")
+                and proof.get("observedRound") == row.get("round") == proof.get("afterRound")
+                and type(proof.get("count")) is int and proof.get("observedAfterCount") == proof["count"] + 1):
+            self.doc["verifiedDeployments"] = self.doc.get("verifiedDeployments",0)+1
+        review = result.get("facingReview") or {}
+        if kind in ("prep start", "holdings refresh") and review.get("changed"):
+            self.doc["facingConflicts"] = self.doc.get("facingConflicts", 0) + review["changed"]
+        facing = row.get("facingGuard") or result.get("facingGuard") or {}
+        blocked = facing.get("blocked") in ("move", "layout")
+        if blocked and kind == "prep":
+            self.doc["facingBlocked"] = self.doc.get("facingBlocked", 0) + 1
+        if kind == "prep cutoff":
+            self.doc["cutoffs"] = self.doc.get("cutoffs", 0) + 1
+        if kind == "starting battle":
+            self.doc["prepMs"] = (row.get("result") or {}).get("activePrepMs")
+            self.doc["readyRounds"] = self.doc.get("readyRounds", []) + [row.get("round")]
+            timing = row.get("readyTiming") or {}
+            before, elapsed = timing.get("beforeSec"), timing.get("elapsedMs")
+            if self.doc.get("mode") == "joint" and type(before) in (float, int) and type(elapsed) is int and elapsed > 0:
+                margin = round(before - elapsed / 1000, 3)
+                self.doc["minReadyMarginSec"] = min(margin, self.doc.get("minReadyMarginSec", margin))
+                self.doc["timedReady"] = self.doc.get("timedReady", 0) + 1
+        if kind == "ready unverified":
+            self.doc["unverifiedReady"] = self.doc.get("unverifiedReady", 0) + 1
+            self.write("running", "本轮就绪未能确认，请检查游戏画面", round=row.get("round"))
+            return
+        if kind == "prep" and row.get("preferenceSkipped") == "merge_budget":
+            self.doc["skippedMergeBias"] = self.doc.get("skippedMergeBias", 0) + 1
+        if kind == "prep" and (row.get("alphaArk") or {}).get("candidateGuard"):
+            self.doc["candidateChanges"] = self.doc.get("candidateChanges", 0) + 1
+        if kind == "prep" and (row.get("alphaArk") or {}).get("openingGuard"):
+            self.doc["openingMoves"] = self.doc.get("openingMoves", 0) + 1
+        if kind == "prep" and row.get("mergeWindow"):
+            self.doc["mergeWindows"] = self.doc.get("mergeWindows", 0) + 1
+        if ((row.get("coreGuard") or {}).get("status") == "confirmed" and row.get("commandId")
+                and row["commandId"] not in self.protected_ids):
+            self.protected_ids.add(row["commandId"])
+            self.doc["protected"] = self.doc.get("protected", 0) + 1
+        if row.get("decisionSource") in ("clock", "scan-clock", hand_guard.SOURCE) and kind == "prep":
+            guarded = row.get("handGuard")
+            if not guarded or guarded.get("status") == "confirmed":
+                self.doc["earlyReady"] = self.doc.get("earlyReady", 0) + 1
+                if guarded:
+                    self.doc["handGuardReady"] = self.doc.get("handGuardReady", 0) + 1
+        if "timeLeftSec" in row:
+            self.doc["decisionLeftSec"] = row["timeLeftSec"]
+        if kind == "stop":
+            self.error = row.get("error")
+            return
+        if kind == "match end":
+            result = row.get("result")
+            result = result if isinstance(result, dict) else {}
+            outcome = result.get("outcome")
+            passed = result.get("passedRounds")
+            self.doc.update(outcome=outcome if outcome in ("completed", "interrupted") else "unknown",
+                            passedRounds=passed if type(passed) is int and passed >= 0 else None)
+            if type(row.get("round")) is int:
+                self.doc["round"] = row["round"]
+            self.done = True
+            return
+        messages = {"match start": "已接管本局开局", "match attached": "已接管本局", "prep start": "正在整备",
+                    "waiting for battle result": "正在战斗", "starting battle": "正在就绪",
+                    "prep cutoff": "整备时间已到，等待下一次识别"}
+        if kind == "prep" and "result" in row:
+            self.doc["actions"] += 1
+            self.doc["inferMs"] = row.get("inferMs")
+            self.record_style(row.get("styleCheck"))
+            message = "正在整备"
+            if (row.get("decisionSource") == "style" and isinstance(row["result"], dict)
+                    and row["result"].get("submitted") is True):
+                self.doc["biases"] += 1
+                message = "按流派优先购买 " + row["preferredName"]
+            elif row.get("decisionSource") == "shop-guard":
+                message = ("已阻止重复购卡并就绪" if result.get("submitted") is True
+                           and result.get("startedRound") == row.get("round") else "已阻止重复购卡，请核对就绪状态")
+            elif blocked:
+                receipt = result.get("ready") or result
+                message = ("朝向冲突，已保留阵容并就绪" if receipt.get("submitted") is True
+                           and receipt.get("startedRound") == row.get("round") else "朝向冲突，未核实就绪，请检查游戏画面")
+            elif row.get("decisionSource") in ("clock", "scan-clock", hand_guard.SOURCE):
+                message = "整备倒计时，优先就绪"
+                if row.get("handGuard"):
+                    if row["handGuard"]["status"] != "confirmed":
+                        message = "满手牌保护未确认就绪，请检查游戏画面"
+                    elif row["decisionSource"] == hand_guard.SOURCE:
+                        message = "手牌已满，拟态物质无法确认合成，已就绪"
+                    else:
+                        message = "手牌已满，领奖复核时间不足，已就绪"
+            elif row.get("decisionSource") == economy.SOURCE:
+                detail = row.get("economyClock") or {}
+                message = "提前布阵未能确认，请检查游戏画面"
+                if detail.get("status") == "confirmed":
+                    self.doc["earlyLayout"] = self.doc.get("earlyLayout", 0) + 1
+                    message = "提前结束整备，已确认就绪"
+                    if detail.get("shortCompleted"):
+                        self.doc["shortLayouts"] = self.doc.get("shortLayouts", 0) + 1
+                        message = "已完成短布阵并就绪"
+        elif kind == "recruitment reward" and row.get("decisionSource") == "style_reward":
+            receipt = (row.get("result") or {}).get("receipt") or {}
+            if (receipt.get("submitted") is not True or receipt.get("kind") != "chess"
+                    or receipt.get("price") != 0 or receipt.get("round") != row.get("round")
+                    or not row.get("preferredId") or receipt.get("id") != row["preferredId"]
+                    or receipt.get("slot") != row["command"]["slot"]):
+                return
+            self.doc["rewardBiases"] += 1
+            message = "按流派免费招募 " + row["preferredName"]
+        elif kind == "prep recovery":
+            self.doc["recoveries"] = self.doc.get("recoveries", 0) + 1
+            reason = (row.get("result") or {}).get("reason")
+            if reason == "deployment_not_sent":
+                self.doc["keptRosterReady"] = self.doc.get("keptRosterReady",0) + 1
+            if reason == "shop_confirmation":
+                self.doc["shopInterruptions"] = self.doc.get("shopInterruptions", 0) + 1
+            messages = {"shop_preflight": "购卡前校验未通过，未点击，重新读取商店",
+                        "deployment_not_sent": "未拖动手牌，已复核在场人数并保留阵容就绪",
+                        "shop_confirmation": ("未确认卡牌到账，复核满员后已就绪" if result.get("continuation") == "ready"
+                                              else "未收到选卡确认，正在重读棋盘、手牌和道具"),
+                        "rank_unverified": "干员精英状态不明，已核对部署并保留阵容就绪",
+                        "layout_picker_missing": "调阵方向未确认，重新读取棋盘",
+                        "hand_sale_mismatch": "出售前发现手牌不符，未点击出售，正在复核"}
+            message = messages.get(reason, "方向选择未打开，重新读取棋盘")
+        elif kind == "holdings refresh" and result.get("shopReconciled") is True:
+            self.doc["shopReconciled"] = self.doc.get("shopReconciled", 0) + 1
+            message = "棋盘、手牌和道具已核对，继续整备"
+        elif kind == "deployment unverified":
+            message = ("部署未核实，等待复核棋盘，未重复拖动" if proof.get("guarded")
+                       else "部署前画面未核实，未拖动")
+        elif kind in messages:
+            message = messages[kind]
+        else:
+            return
+        self.write("running", message, round=row.get("round"))
+
+    def finish(self):
+        label = {"completed": "本局已完成", "interrupted": "本局中断",
+                 "unknown": "本局已结算，结果未识别"}[self.doc["outcome"]]
+        passed = self.doc["passedRounds"]
+        progress = f"，通过 {passed} 回合" if passed is not None else ""
+        self.write("done", f"{label}{progress}，未开启下一局")
+
+
+class Guard:
+    def __init__(self, req, directory):
+        self.pc = req["device"] == "pc"
+        self.token = req["token"]
+        self.event = threading.Event()
+        self.reason = None
+        marker = "STOP-PC" if self.pc else "STOP-MUMU"
+        self.markers = (directory / "STOP", ROOT / ".runtime" / marker)
+
+    def check(self):
+        if any(marker.exists() for marker in self.markers):
+            self.reason = "已收到停止请求"
+            self.event.set()
+        if self.event.is_set():
+            raise RuntimeError(self.reason or "已停止")
+
+    def watch(self, check, interval):
+        while not self.event.wait(interval):
+            try:
+                check()
+            except Exception as exc:
+                self.reason = self.reason or str(exc)
+                self.event.set()
+
+    @contextlib.contextmanager
+    def watch_owner(self, pid):
+        """Wait on the original UI process, even when UAC changes the direct parent."""
+        import _winapi
+        if type(pid) is not int or not 0 < pid <= 0xffffffff or pid == os.getpid():
+            raise ValueError("桌面助手进程编号无效，未接管")
+        try:
+            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+        except OSError as exc:
+            raise RuntimeError("无法确认桌面助手仍在运行，未接管") from exc
+
+        def owner_alive():
+            if _winapi.WaitForSingleObject(handle, 0) != _winapi.WAIT_TIMEOUT:
+                self.reason = self.reason or "桌面助手已退出，已停止接管"
+                self.event.set()
+                raise RuntimeError(self.reason)
+
+        try:
+            owner_alive()
+            watcher = threading.Thread(target=self.watch, args=(owner_alive, .5), daemon=True)
+            watcher.start()
+            try:
+                yield
+            finally:
+                self.event.set()
+                watcher.join()
+        finally:
+            _winapi.CloseHandle(handle)
+
+    def start(self, report, adb):
+        self.check()
+        if self.pc:
+            import ctypes
+            from ctypes import wintypes
+            from harness.screen.device.win32 import TARGET, selected_window, user, window_pid, windows
+            user.SetProcessDPIAware()
+            if self.token not in windows().values():
+                raise ValueError("所选明日方舟窗口已变更")
+            if not ctypes.windll.shell32.IsUserAnAdmin():
+                raise ValueError("PC 前台输入需要系统授权")
+            os.environ[TARGET] = self.token
+            handle, pid = selected_window()
+            hwnd = wintypes.HWND(handle)
+
+            def foreground():
+                if (window_pid(hwnd) != pid or user.IsIconic(hwnd)
+                        or user.GetForegroundWindow() != handle):
+                    raise RuntimeError("游戏窗口已失焦或变更，已停止")
+
+            report.write("starting", "请在 10 秒内将所选游戏窗口切到前台")
+            deadline = time.monotonic() + 10
+            while user.GetForegroundWindow() != handle and time.monotonic() < deadline:
+                self.check()
+                time.sleep(.1)
+        else:
+            from ladder_adb import foreground as android_foreground
+
+            def foreground():
+                current = android_foreground(adb, self.token)
+                resumed = [s for s in current.splitlines() if b"topResumedActivity=" in s]
+                if len(resumed) != 1 or b" com.hypergryph.arknights/" not in resumed[0]:
+                    raise RuntimeError("模拟器当前前台不是官服明日方舟，已停止")
+
+        self.foreground = foreground
+        foreground()
+        self.check()
+        # Device checks may wait for ADB. Always poll stop files separately.
+        for fn, interval in ((self.check, .1), (foreground, .1 if self.pc else .5)):
+            threading.Thread(target=self.watch, args=(fn, interval), daemon=True).start()
+
+
+class DesktopLive(PrepLink):
+    """Mixin placed before ArkHarness.Live in the per-process class."""
+    _biased_round = None
+    squad10 = None
+    pivot = None
+    reverse = None
+
+    def read_observation(self, *, screen_tasks=None, entry="ReadScreen"):
+        if self.reverse is None or entry!="Screen.ReadPreparation":
+            return super().read_observation(screen_tasks=screen_tasks,entry=entry)
+        self.reverse.free_view=self.reverse.paid_view=None
+        with desktop_reverse.fresh_price(self.reader) as free:
+            observed=super().read_observation(screen_tasks=screen_tasks,entry=entry)
+        if free==[0]:
+            self.reverse.free_view=observed
+        elif free==[1]:
+            self.reverse.paid_view=observed
+        return observed
+
+    def _refresh(self, action, st):
+        if self.reverse is None or self.row.get("decisionSource")!=desktop_reverse.SOURCE:
+            return super()._refresh(action,st)
+        from harness.screen.shop import change_shop
+        self.guard.check()
+        cost=self.reverse.pending["price"]
+        if (self.reverse.free_view if cost==0 else self.reverse.paid_view) is not self.observed:
+            raise RuntimeError("倒转刷新缺少当前价格")
+        self.reverse.free_view=self.reverse.paid_view=None
+        key=(self.state.round,st["self"]["shop"]["level"],st["self"]["funds"])
+        with desktop_reverse.fresh_price(self.reader,click=(self,key,cost)) as confirmed:
+            receipt=change_shop(self.tasker,self.reader,"refresh")
+        if confirmed!=[cost]:
+            raise RuntimeError("倒转刷新未核实本次价格")
+        if cost==0:
+            self.state.tactic_free_refreshes=max(0,self.state.tactic_free_refreshes-1)
+        return receipt
+    clock = None
+    _uncertain_attach_round = None
+    _ready_started = None
+    _defer_core_guard = False
+    _briefing_armed = False
+
+    def _connect(self):
+        # This is the only point at which capture can fall back. The session
+        # has not yet submitted a game action. Never retry a gesture.
+        self.guard.check()
+        try:
+            super()._connect()
+        except (RuntimeError, OSError) as exc:
+            if not self.a.use_mumu:
+                raise
+            self.guard.check()
+            self.a.use_mumu = False
+            self.report.write("starting", "增强截图初始化失败，切回 ADB",
+                              captureFallback=type(exc).__name__)
+            super()._connect()
+        self.guard.check()
+        capture = "win32" if self.guard.pc else "mumu" if self.a.use_mumu else "adb"
+        if self.a.multi:
+            import desktop_joint
+            import desktop_read_timing
+            self.report.doc["scanBudget"] = desktop_joint.install(self.tasker.screen_recognizers.resource)
+            desktop_read_timing.install(self)
+            import desktop_text
+            self.report.doc.update(desktop_text.warm_joint(self.tasker))
+            self.guard.check()
+        self.report.write("starting", "正在复核本局和指挥官", capture=capture)
+
+    def run(self, games, **kw):
+        if (self.a.start != "attach" or self.a.multi != (self.req["mode"] == "joint")
+                or games != 1 or self.a.loop or self.a.restart
+                or self.backend.capabilities.adapter != "alpha-ark"):
+            raise ValueError("控制器配置与单局请求不一致")
+        self.guard.check()
+        self.report.write("starting", "正在复核整备界面和规程")
+        if self.clock is not None and self.backend.worker is None:
+            from harness.adapters.alpha import SOURCE
+            # AlphaBackend.close owns this one per-session worker as usual.
+            self.backend.worker = start_layout_worker(self.newsim_engine, SOURCE, self.backend.policy.checkpoint.parent)
+        if desktop_briefing.requested(self.req):
+            desktop_briefing.wait_for_briefing(self)
+        return super().run(1, **kw)
+
+    def command_band(self):
+        from desktop_portrait import identify_commander
+        from harness.core.errors import Stop
+        band = identify_commander(self.tasker, self.guard.pc)
+        if not band:
+            raise Stop("无法复核当前指挥官头像，请确认整备页无遮挡后重新读取。")
+        return band
+
+    def io_snapshot(self):
+        self.guard.check()
+        super().io_snapshot()
+        scene = self.facts["screen"]
+        if self._briefing_armed:
+            if scene != "briefing" or not self.facts.get("noMode") or not self.facts.get("multi"):
+                raise ValueError("联合简报已变化，未执行操作")
+            self.facts["start"] = "current"
+            return
+        if self.facts["start"] == "attach":
+            # Live.Takeover can otherwise watch a different round and close panels.
+            if scene == "operatorDetails" and self.a.multi and self.req.get("mode") == "joint":
+                import desktop_operator_details as details
+                if not details.recover(self):
+                    self.report.write("running", details.MANUAL)
+                self.guard.check()
+                super().io_snapshot()
+                scene = self.facts["screen"]
+                if (scene != "preparation" or self._observation.get("round") != self.req.get("round")
+                        or self._observation.get("canReady") is not True):
+                    raise ValueError(details.MANUAL)
+            if scene != "preparation":
+                raise ValueError("请在本局整备界面重新检测并启动")
+            before = self.read_observation(entry="ReadScreen")
+            self._verified_band = self.command_band()
+            check_match(self.req, before, self._verified_band, self.multi_modes)
+            self.guard.check()
+        if scene in {"privateRoom", "briefing", "entrance", "multiEntrance", "lobby",
+                     "gameHome", "title", "difficultySelection", "squadSelection", "strategySelection"}:
+            raise ValueError("已离开对局，禁止继续或开新局")
+
+    def io_attach_state(self):
+        check_match(self.req, self._attach_observation, self._verified_band, self.multi_modes)
+        self.guard.check()
+        super().io_attach_state()
+
+    def io_attach_finish(self):
+        if self.req.get("commander") and self.req["commander"] != self.state.band_id:
+            raise ValueError("指挥官不一致，请重新检测")
+        if (self.style.get("main") in self.gd.mode_inactive_bonds
+                or policy.blocked_main(self.style, self.gd.raw["bonds"], self.state.incomplete_bonds)):
+            raise ValueError("所选流派的主盟约已禁用，请重新选择")
+        if self.clock is not None:
+            # A full round's nominal duration is unsafe on a mid-round attach.
+            self._uncertain_attach_round = self.state.round
+        super().io_attach_finish()
+
+    def start_prep_timer(self, rnd, entered_at, remaining=None):
+        if self.clock is not None and remaining is not None:
+            limit = self.gd.mode["rounds"].get(str(rnd), {}).get("prepTime")
+            if type(remaining) not in (int, float) or not limit or not 0 <= remaining <= limit:
+                remaining = None
+        super().start_prep_timer(rnd, entered_at, remaining)
+        if self.clock is not None and self._uncertain_attach_round == rnd and remaining is not None:
+            self._uncertain_attach_round = None
+
+    def prep_deadline(self):
+        if self.clock is not None and (self._uncertain_attach_round == self.state.round
+                                      or self.state.clock_round != self.state.round):
+            return None
+        return self.state._deadline
+
+    def no_opening(self, *args, **kwargs):
+        raise ValueError("仅接管当前局，禁止另开、匹配或放弃")
+
+    io_enter_briefing = io_begin = io_multi_launch = io_interrupt = no_opening
+
+    def io_multi_briefing(self):
+        if not self._briefing_armed:
+            self.no_opening()
+        from harness.screen.navigation import briefing
+        desktop_briefing.confirm_standard(self, super().io_multi_briefing, briefing)
+
+    def io_joint_commander(self):
+        from desktop_opening import joint_commander
+        return joint_commander(self)
+
+    def io_phase_entry(self, entry, override=None):
+        if entry == "Scene.ExitResult" and self.facts.get("limit"):
+            self.facts["phaseNode"] = "Live.Done"
+            return
+        if entry == "Multi.PrivateOpen" and self._briefing_armed and self.facts.get("screen") == "briefing":
+            # Already at the briefing. Never execute the private-room navigation node.
+            self.facts["phaseNode"] = "Joint.Briefing"
+            return
+        if (entry in ("Entry.LiveSquad", "Entry.LivePreparation")
+                and self.req.get("start") == "jointBriefing" and self.facts.get("multi")
+                and self.state.mode_id == desktop_briefing.STANDARD
+                and (self.state.pending_opening or {}).get("modeId") == desktop_briefing.STANDARD):
+            self.guard.check()
+            return super().io_phase_entry(entry, override)
+        if entry == "Multi.PrivateOpen" or entry.startswith("Entry."):
+            self.no_opening()
+        super().io_phase_entry(entry, override)
+
+    def log(self, row):
+        if row.get("decision") == "match start" and self.req.get("start") == "jointBriefing":
+            if not self.state.band_id or self.state.mode_id != desktop_briefing.STANDARD:
+                raise ValueError("未能确认标准模拟指挥官")
+            self.req.update(commander=self.state.band_id, modeId=self.state.mode_id)
+            self.report.doc.update(commander=self.state.band_id, modeId=self.state.mode_id)
+        economy.observe(self, row)
+        hand_guard.observe(self, row)
+        observe_core_guard(self, row)
+        if self.clock is not None:
+            desktop_final_guard.observe(self, row)
+        if row.get("decision") == "starting battle" and self._ready_started:
+            start, left = self._ready_started
+            row["readyTiming"] = dict(beforeSec=left, elapsedMs=round((time.perf_counter()-start)*1000))
+        if row.get("decision") == "prep" and row.get("state") and "result" in row:
+            check = diagnostics.purchase_summary(self.style, row, self.gd.raw["chess"])
+            disabled = row["state"].get("match", {}).get("disabledBonds")
+            if isinstance(disabled, list):
+                key = (self.style["id"], frozenset(disabled))
+                if getattr(self, "_stock_key", None) != key:
+                    self._missing_core = diagnostics.unavailable_core(self.style, self.rules, disabled)
+                    self._stock_key = key
+                check["unavailableCore"] = self._missing_core
+            row["styleCheck"] = check
+        super().log(row)
+        if self.reverse is not None:
+            self.reverse.receipt(self,row)
+        if self.clock is not None:
+            self.clock.observe(row)
+        self.report.observe(row)
+
+    def flow(self, action, *, screen_tasks=None, **kw):
+        if action != "ready-battle" or not self.a.multi:
+            return super().flow(action, screen_tasks=screen_tasks, **kw)
+        self.guard.check()
+        ensure_clear(self)
+        expected = kw.get("expected_round")
+        key = (self.state.game, self.state.round)
+        if (type(expected) is not int or expected != key[1] or expected < 1
+                or getattr(self, "_ready_attempt", None) == key):
+            raise RuntimeError("本轮就绪已请求或回合已变化，不重复提交")
+        session = (self.tasker if screen_tasks is None else screen_tasks).screen_recognizers
+        self._ready_attempt = key
+        session.desktop_expected_ready = expected
+        session.desktop_ready_mode = getattr(self.state, "mode_id", None) or (getattr(self, "req", None) or {}).get("modeId")
+        session.desktop_ready_deadline = self.prep_deadline() if getattr(self, "clock", None) is not None else None
+        session.desktop_ready_proof = None
+        try:
+            result = super().flow(action, screen_tasks=screen_tasks, **kw)
+            self.guard.check()
+            proof = session.desktop_ready_proof
+            if (not isinstance(result, dict) or result.get("submitted") is not True
+                    or type(result.get("startedRound")) is not int or result["startedRound"] != expected
+                    or not proof or proof["round"] != expected or (self.state.game, self.state.round) != key):
+                raise RuntimeError("本轮多人就绪回执无效")
+            if self.squad10 is not None:
+                self.squad10.ready(self,expected)
+            return dict(result, readyProof=proof)
+        finally:
+            session.desktop_expected_ready = session.desktop_ready_proof = None
+            session.desktop_ready_deadline = session.desktop_ready_mode = None
+
+    def ready_battle(self, replay_state, *, screen_tasks=None):
+        self.guard.check()
+        if self.a.multi:
+            # Model "end" and a repeated move can reach Ready without the
+            # clock policy. Reject before ArkHarness records a pending input.
+            state = self.state
+            view = replay_state if isinstance(replay_state, dict) else {}
+            own, match = view.get("self") or {}, view.get("match") or {}
+            count, cap = own.get("deployCount"), own.get("deployCap")
+            observed = getattr(self, "observed", None) or {}
+            model_view = view is getattr(self, "model_state", None) or view is getattr(getattr(self, "end", None), "st", None)
+            if (not state.mode_id or (view.get("config") or {}).get("modeId") != state.mode_id
+                    or not state.stage_id or match.get("stageId") != state.stage_id
+                    or type(match.get("round")) is not int or match["round"] != state.round
+                    or model_view and (observed.get("self") or {}).get("deployCount") == 0
+                    or type(count) is not int or type(cap) is not int or not 0 < count <= cap):
+                raise RuntimeError("本回合未确认有干员在场，未提交多人就绪，请手动接管")
+            # These two checked HUD paths intentionally precede tracker sync.
+            # Never use a prior round's tracker as evidence on an empty HUD.
+            scan = (view is observed and count == cap
+                    and getattr(self, "_scan_identity", None) == (state.game, state.mode_id, state.band_id)
+                    and (state.prep_round != state.round or state.dirty_areas))
+            rank = (getattr(self, "_fallback_key", None) == (state.game, state.round)
+                    and self.facts.get("holdingsApplied") is False and "board" in state.dirty_areas)
+            if (model_view or not (scan or rank)) and not self.track.deployed_chess_count():
+                raise RuntimeError("部署记录中没有在场干员，未提交多人就绪，请手动接管")
+        left = remaining_seconds(self.prep_deadline())
+        self._ready_started = (time.perf_counter(), round(left, 3) if left is not None else None)
+        try:
+            return super().ready_battle(replay_state, screen_tasks=screen_tasks)
+        finally:
+            self._ready_started = None
+
+    def io_decide(self):
+        self._desktop_decide()
+        if not self._defer_core_guard:
+            protect_core(self)
+        self.guard.check()
+
+    def _desktop_decide(self):
+        self.guard.check()
+        marks = {}
+        if self.reverse is not None and self.backend.turn==(self.state.game,self.state.round):
+            marks = {k:set(getattr(self.backend,k)) for k in ("fielded","benched")}
+        if self.clock is not None:
+            ensure_clear(self)
+            economy.check_once(self)
+            hand_guard.check_once(self)
+        with desktop_first_field.decision(self), desktop_squad.decision(self):
+            super().io_decide()
+        self.guard.check()
+        if self.reverse is not None:
+            self.reverse.decide(self)
+            if self.row.get("decisionSource")==desktop_reverse.SOURCE:
+                for k in ("fielded","benched"):
+                    setattr(self.backend,k,marks.get(k,set()))
+                return
+        if self.clock is not None:
+            ensure_clear(self)
+        rnd = self.state.round
+        seconds = remaining_seconds(self.prep_deadline())
+        if seconds is not None:
+            self.row["timeLeftSec"] = round(seconds, 2)
+        boss = rnd in (self.gd.boss_round, self.gd.hidden_round)
+        deployed = self.track.deployed_chess_count()
+        can_ready = self.model_state["self"].get("canReady")
+        force_ready = False
+        ready_source = "clock"
+        if self.clock is not None and seconds is None:
+            self.clock.clear_pending()
+            self.row["clockUnverified"] = True
+            force_ready = deployed and can_ready and self.command["name"] != "ready"
+        if self.clock is not None and seconds is not None:
+            reserve = self.clock.reserve(self.command, seconds, rnd=rnd, boss=boss,
+                                         view=self.model_state, track=self.track)
+            if isinstance(self.clock, JointClock) and self.clock.last_window:
+                self.row["mergeWindow"] = self.clock.last_window
+            if isinstance(self.clock, JointClock) and self.clock.last_sale:
+                self.row["pcSaleWindow"] = self.clock.last_sale
+            guarded = hand_guard.consider(self, seconds, reserve, boss=boss, deployed=deployed)
+            if guarded:
+                ready_source, reserve = guarded
+            self.row["reserveSec"] = reserve
+            if not getattr(self, "facing_pending", False) and economy.consider(self, seconds, reserve, boss):
+                return
+            force_ready = ((guarded is not None or seconds <= reserve) and deployed and can_ready
+                           and self.command["name"] != "ready")
+        if force_ready or policy.should_ready(self.command, seconds, deployed=deployed,
+                                              can_ready=can_ready, boss=boss):
+            if self.clock is not None:
+                self.clock.clear_pending()
+            self.replace_command(ready_source, {"name": "ready"}, None, "ready")
+            if "economyClock" in self.row:
+                self.row["economyClock"]["decision"] = "ready"
+            return
+        if ((self.row.get("alphaArk") or {}).get("squad10") or {}).get("accepted") is True:
+            if self.command.get("name")=="buy":
+                self._biased_round=rnd
+            return
+        if (not self._shop_open or self.state.dirty_areas or self._biased_round == rnd
+                or self.state.shop_level_uncertain or (self.a.multi and seconds is None)):
+            return
+        if self.pivot is not None and self.req["mode"]=="solo":
+            change = self.pivot.consider(self.style, self.model_state, self.gd.raw["chess"],
+                                         self.gd.raw["bonds"], self.gd.mode_inactive_bonds, seconds)
+            if change:
+                self.style = change
+                self.row["pivot"] = self.pivot.applied
+                self.report.write("running", "已调整购卡偏好至"+change["name"],
+                                  pivot=self.pivot.applied, style=change["id"], round=rnd)
+        index = policy.prefer_core(self.style, self.command, self.model_state, self.observed,
+                                   self.gd.raw["chess"], sold_bases=self.state.sold_bases, seconds=seconds)
+        if index is not None:
+            from desktop_shop_recovery import repeats_paid
+            if repeats_paid(self, self.model_state, index):
+                self.row["preferenceSkipped"] = "unconfirmed_purchase"
+                return
+            if self.clock is not None:
+                preferred = self.clock.buy_reserve(index, self.model_state, boss=boss, track=self.track)
+                self.row["preferredReserveSec"] = preferred
+                if preferred is None or seconds is None or seconds <= preferred:
+                    self.row["preferenceSkipped"] = "merge_budget"
+                    return
+                window = self.row.get("economyClock")
+                if window:
+                    window["preferredSec"] = round(window["endSec"] + preferred - window["readySec"], 1)
+                    if window["nextSec"] < seconds <= window["preferredSec"]:
+                        self.row["preferenceSkipped"] = "layout_budget"
+                        return
+                    window["decision"] = "preference"
+                self.row["reserveSec"] = preferred
+            from harness.core.actions import ACT
+            slot = self.model_state["self"]["shop"]["slots"][index]
+            self._biased_round = rnd
+            self.row.update(preferredName=self.gd.chess(slot["id"])["name"], style=self.style["id"])
+            action = ACT["BUY"] + index
+            self.replace_command("style", {"name": "buy", "slot": index}, action, self.policy_action_name(action))
+
+    def io_command_options(self):
+        if self.a.multi:
+            self.guard.check()
+            raise RuntimeError(PENDING_MESSAGE)
+        return super().io_command_options()
+
+    def io_reward_decide(self):
+        with desktop_squad.decision(self):
+            super().io_reward_decide()
+        if self.req.get("preferReward") is True and self.req["mode"] == "solo":
+            import desktop_reward
+            desktop_reward.apply(self)
+
+    def replace_command(self, source, command, action, name):
+        self.row.update(proposedCommand=self.command, proposedActionId=self.action,
+                        proposedAction=self.row["action"], decisionSource=source,
+                        action=name, actionId=action, command=command)
+        self.command, self.action = command, action
+        self.facts.update(command=command["name"], moveVisits=0)
+
+    def execute_end_layout(self, st, board, final, state, layout, receipts):
+        deadline = self.prep_deadline()
+        if (self.clock is not None or deadline) and self.track.deployed_chess_count():
+            from harness.planning.layout import calibrated_layout_tiles, plan_layout
+            tiles = calibrated_layout_tiles(board)
+
+            def preflight(candidate):
+                return len(plan_layout(self.track, state, candidate, tiles))
+
+            if self.clock is not None:
+                boss = self.state.round in (self.gd.boss_round, self.gd.hidden_round)
+                layout, info = timed_layout(self.clock, state, layout, receipts.get("adapterLayout", {}),
+                                            preflight, deadline, boss)
+                receipts["layoutTiming"] = info
+                if layout is None:
+                    receipts["layout"] = {"actions": [], "skipped": "clock", "moves": info["fullSteps"]}
+                    return
+            else:
+                steps = preflight(layout)
+                if steps and deadline - time.perf_counter() < 8 + 3.1 * steps:
+                    receipts["layout"] = {"actions": [], "skipped": "clock", "moves": steps}
+                    return
+        return super().execute_end_layout(st, board, final, state, layout, receipts)
+
+
+def prepare_config(req, directory, adb, *, renderer=None):
+    import yaml
+    cfg = yaml.safe_load((KIT / "config.yaml").read_text(encoding="utf-8-sig"))
+    if req["device"] == "pc":
+        cfg["device"].update(controller="win32", win32_input="seize", win32_ipc=False, ocr_provider="default")
+    else:
+        cfg["device"].update(controller="adb", adb=str(adb), address=req["token"], ocr_provider="cpu")
+        if renderer is not None:
+            cfg["device"]["mumu"] = str(renderer)
+    cfg["live"].update(mode="auto", multi=req["mode"] == "joint", games=1, loop=False,
+                       restart=False, use_mumu=req["device"]=="adb" and renderer is not None,
+                       commander=None, bond=None, overrides=False,
+                       save_battle_layout=False, backend="local", policy="models/alpha-ark/econ-v0.3.0",
+                       recognition_overlay=False, observe_record=False)
+    for key in ("hud", "doctor", "recording"):
+        cfg[key]["enabled"] = False
+    path = directory / "config.yaml"
+    with path.open("x", encoding="utf-8") as f:
+        yaml.safe_dump(cfg, f)
+    return path
+
+
+def install_checks(guard):
+    """Install after ArkHarness config is loaded and before creating a session."""
+    import desktop_funds
+    import desktop_shop
+    import ladder_recovery
+    import desktop_recovery
+    import desktop_terrain
+    import desktop_roster
+    import desktop_move_guard
+
+    if not guard.pc:
+        desktop_funds.install()
+    desktop_shop.install()
+    desktop_terrain.install()
+    desktop_roster.install()
+    desktop_move_guard.install()
+    ladder_recovery.install(guard.check, pc=guard.pc)
+    desktop_recovery.install(guard.check)
+    from harness.screen import holdings as ledger
+    original = ledger.reconcile_holdings
+    def diagnose(track, scan, **kwargs):
+        result = original(track, scan, **kwargs)
+        if not result["applied"]:
+            result["unresolvedBoard"] = [
+                {k: row.get(k) for k in ("row", "col", "kind", "name", "id", "baseId", "candidateIds", "facing")}
+                for row in scan.get("board") or [] if not row.get("id")]
+        return result
+    ledger.reconcile_holdings = diagnose
+
+
+def launch(req, report, guard):
+    reverse = desktop_reverse.requested(req)
+    lesson = req.get("mode") == "training" or req.get("start") == "trainingLesson"
+    specialist = None
+    if lesson:
+        if req.get("squad10") or req.get("alliance13"):
+            raise ValueError("入门协议不支持多人专项模型")
+        import desktop_course
+        desktop_course.validate(req)
+    else:
+        catalog = json.loads(STYLES.read_text(encoding="utf-8-sig"))
+        style = select_style(req, catalog)
+        if req.get("modeId")==desktop_briefing.STANDARD:
+            issue=desktop_briefing.standard_issue(style["id"])
+            if issue:
+                raise ValueError(issue)
+        specialist = desktop_squad.load(req, style, report)
+        if not desktop_briefing.requested(req) and not req.get("commander"):
+            raise ValueError("未确认本局指挥官，请重新检测")
+    guard.check()
+    os.chdir(KIT)
+    os.environ.update(PATH=str(KIT / "runtime") + os.pathsep + os.environ["PATH"],
+                      OMP_NUM_THREADS="2", MKL_NUM_THREADS="2", OPENBLAS_NUM_THREADS="1",
+                      OMP_WAIT_POLICY="PASSIVE", KMP_BLOCKTIME="0", OPENCV_FOR_THREADS_NUM="1")
+    adb = enhanced = None
+    if not guard.pc:
+        from ladder_adb import local_server
+        if not local_server():
+            raise ValueError("请关闭外部 ADB 重定向后重试")
+        adb = find_adb()
+        if not adb or not adb.is_file():
+            raise ValueError("找不到 ADB 程序")
+        from desktop_capture import renderer, pin_capture_library
+        enhanced = renderer(req["token"])
+        if enhanced:
+            try:
+                guard.renderer_handles = pin_capture_library(enhanced)
+            except OSError:
+                enhanced = None
+    config = prepare_config(req, report.directory, adb, renderer=enhanced)
+    # ArkHarness loads settings at module import. Select the session file first.
+    sys.argv = [sys.argv[0], "--attach", "--config", str(config)]
+    from harness.launch import parse_launch
+    options = parse_launch(live=True)
+    guard.start(report, adb)
+    if lesson:
+        report.write("starting", "正在加载入门协议识别", model="入门引导")
+        return desktop_course.start(KIT, req, report, guard, adb, enhanced)
+    report.write("starting", "正在加载 AlphaArk 和画面识别")
+    from harness import live
+    from harness.core.modes import MULTI_MODES
+    from desktop_fastview import FastView
+    from desktop_facing import FacingGuard
+    from desktop_move_guard import MoveGuard
+    from desktop_shop_recovery import ShopRecovery
+    from desktop_joint import JointTiming
+    from desktop_draft import JointDraftMixin
+    from desktop_solo_perf import SoloPerf, install as install_perf
+    from ladder_performance import install_field_budget
+    import ladder_vision
+    live.LOGS = report.directory / "live"
+    install_checks(guard)
+    install_field_budget(2)
+    install_perf(req, KIT)
+    if req["mode"] == "joint":
+        import desktop_rank
+        from desktop_candidates import DesktopSidecar
+        live.Sidecar = DesktopSidecar
+        desktop_rank.install()
+    vision = ladder_vision.install()
+
+    class Session(DesktopLive, ShopRecovery, FacingGuard, MoveGuard, JointDraftMixin, JointTiming, SoloPerf, FastView, live.Live):
+        multi_modes = MULTI_MODES
+
+    Session.guard, Session.req, Session.report, Session.style = guard, req, report, style
+    Session.catalog = catalog
+    Session.squad10 = specialist
+    if reverse:
+        Session.reverse = desktop_reverse.Reverse()
+    if req["mode"]=="joint":
+        Session.clock = JointClock(pc=guard.pc)
+    if req.get("allowPivot") is True and req["mode"]=="solo":
+        Session.pivot = Pivot(catalog)
+    evidence = None
+    guard.check()
+    try:
+        if req["mode"] == "joint" and req.get("boardEvidence") is True:
+            import desktop_board_evidence
+            evidence = desktop_board_evidence.install(req, report.directory, guard)
+        samples=contextlib.nullcontext()
+        if req["mode"]=="joint":
+            from desktop_text import joint_observations
+            samples=joint_observations()
+        with samples:
+            live.main(live_type=Session, launch=options, stop_event=guard.event)
+    finally:
+        try:
+            if evidence is not None:
+                report.doc["boardEvidence"] = evidence.close()
+            report.doc["vision"] = vision.stats()
+        finally:
+            vision.uninstall()
+
+
+def run(req, directory):
+    report = Report(directory, req)
+    guard = Guard(req, directory)
+    report.write("starting", "正在核对单局请求")
+    try:
+        guard.check()
+        # This lock releases on process exit, including an abnormal exit.
+        import msvcrt
+        with (RUNS / "worker.lock").open("a+b") as lock:
+            try:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                raise ValueError("已有桌面控制任务正在运行") from None
+            with guard.watch_owner(req.get("ownerPid")):
+                result = launch(req, report, guard)
+                if req.get("mode") == "training" and result in ("manual", "deployment", "deployed", "inspectDeployment"):
+                    return 0
+    except SystemExit as exc:
+        # ArkHarness.main signals normal completion as SystemExit(0) as well.
+        if exc.code and not report.error:
+            report.error = str(exc.__cause__ or (exc.code if isinstance(exc.code, str)
+                               else "引擎未能完成单局，请查看 worker.log"))
+    except Exception as exc:
+        if not guard.reason:
+            traceback.print_exc()
+        report.error = str(exc)
+    finally:
+        guard.event.set()
+    if report.done:
+        report.finish()
+    elif guard.reason:
+        report.write("stopped", guard.reason)
+    else:
+        report.write("error", report.error or "未检测到本局结算，已停止")
+        return 2
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--request", type=Path, required=True)
+    args = parser.parse_args()
+    if Path(sys.executable).resolve() != KIT / "runtime" / "python.exe":
+        raise SystemExit("请使用本地 ArkHarness Python")
+    req = read_request(args.request)
+    directory = RUNS / req["session"]
+    # One request can start at most once, even after a stop or failed launch.
+    (directory / "started").touch(exist_ok=False)
+    with (directory / "worker.log").open("x", encoding="utf-8", buffering=1) as log:
+        with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+            return run(req, directory)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,723 @@
+[
+  {
+    "id": "court",
+    "name": "复奏四合院",
+    "aliases": [
+      "复斗四合院",
+      "一本流",
+      "四合院",
+      "轮椅"
+    ],
+    "category": "叠层",
+    "main": "skillfulShip",
+    "support": [
+      "kjeragShip",
+      "sargonShip"
+    ],
+    "commander": "band_bonus",
+    "core": [
+      "佩佩",
+      "阿米娅",
+      "Mon3tr",
+      "凛御银灰"
+    ],
+    "flex": [
+      "帕拉斯",
+      "华法琳"
+    ],
+    "holdLevel": 1,
+    "holdUntil": null,
+    "summary": "前期用低费对子过渡，后期围绕佩佩和银灰叠层。",
+    "steps": [
+      "先靠低费对子守路，留意首个晋升奖励。",
+      "留佩佩、阿米娅和 Mon3tr，见到凛御银灰再补齐。",
+      "按地形调整四人站位，先给主输出留出攻击范围。"
+    ],
+    "pivot": "谢拉格或萨尔贡缺牌时，保留佩佩转灵巧或助力。",
+    "risk": "缺两名以上核心时，强凑四人容易失去道中战力。",
+    "target": "比较四人同场回合数、有效供层、隐藏战通过率。",
+    "status": "rules",
+    "sources": [
+      {
+        "title": "深糖幻梦QAQ · 一本流与复奏四合院",
+        "url": "https://www.bilibili.com/video/BV1sYkzzGEKE/"
+      },
+      {
+        "title": "更新后实战合集",
+        "url": "https://www.bilibili.com/video/BV1R4k4zoEUj/"
+      }
+    ]
+  },
+  {
+    "id": "xiexu",
+    "name": "二本谢叙",
+    "aliases": [
+      "二本谢旭",
+      "谢拉格",
+      "叙拉古",
+      "贾维",
+      "轮椅"
+    ],
+    "category": "低本",
+    "main": "siracusaShip",
+    "support": [
+      "kjeragShip",
+      "swiftShip"
+    ],
+    "commander": "band_bond",
+    "core": [
+      "拉普兰德",
+      "复奏",
+      "奥斯塔",
+      "角峰"
+    ],
+    "flex": [
+      "雪猎",
+      "忍冬",
+      "铃兰"
+    ],
+    "holdLevel": 2,
+    "holdUntil": null,
+    "summary": "二本搜叙拉古低费牌，借谢拉格补足前排。",
+    "steps": [
+      "先收拉普兰德、复奏，角峰守路。",
+      "二本观察对子和可用资金，谢拉格有牌才双线追。",
+      "战力稳定后升本，补铃兰和高费输出。"
+    ],
+    "pivot": "谢拉格受限时优先单叙，缺前排先补防守。",
+    "risk": "停二本是运营提示。实机不会锁住商店等级。",
+    "target": "对照二本多刷一轮与提早升本的掉血和层数。",
+    "status": "rules",
+    "sources": [
+      {
+        "title": "春分只想说乐 · 二本谢叙",
+        "url": "https://www.bilibili.com/video/BV1ey1kzGED4/"
+      },
+      {
+        "title": "白樱iridescent · 二本叙拉古",
+        "url": "https://www.bilibili.com/video/BV1sTkmzwEgA/"
+      }
+    ]
+  },
+  {
+    "id": "sargon",
+    "name": "迅捷萨尔贡",
+    "aliases": [
+      "沙尔贡",
+      "萨谢",
+      "鸿雪"
+    ],
+    "category": "叠层",
+    "main": "sargonShip",
+    "support": [
+      "swiftShip",
+      "preciShip"
+    ],
+    "commander": "band_sargon",
+    "core": [
+      "鸿雪",
+      "佩佩",
+      "森蚺",
+      "卡涅利安"
+    ],
+    "flex": [
+      "泡泡",
+      "异客"
+    ],
+    "holdLevel": null,
+    "holdUntil": null,
+    "summary": "森蚺稳住前排，佩佩和鸿雪分别承担清场与攻坚。",
+    "steps": [
+      "泡泡或卡涅利安过渡，先解决漏怪。",
+      "森蚺守住路口，保留佩佩和鸿雪补输出。",
+      "按首领路线调整鸿雪朝向，余位补迅捷。"
+    ],
+    "pivot": "缺鸿雪可先保留佩佩，改走灵巧。",
+    "risk": "关底输出充足也要留人处理道中杂兵。",
+    "target": "比较萨尔贡核心保留、续层和首领有效输出。",
+    "status": "rules",
+    "sources": [
+      {
+        "title": "纯这昵称不够长呢 · 迅捷萨尔贡",
+        "url": "https://www.bilibili.com/video/BV1RjCPzFEDM/"
+      }
+    ]
+  },
+  {
+    "id": "leithanien",
+    "name": "莱塔尼亚精灵",
+    "aliases": [
+      "莱塔尼亚精准灵巧",
+      "莱塔",
+      "精准",
+      "灵巧"
+    ],
+    "category": "叠层",
+    "main": "lethaniaShip",
+    "support": [
+      "preciShip",
+      "skillfulShip"
+    ],
+    "commander": "band_jesica",
+    "core": [
+      "折光",
+      "纯烬艾雅法拉",
+      "薇薇安娜",
+      "霍尔海雅"
+    ],
+    "flex": [
+      "佩佩",
+      "车尔尼",
+      "帕拉斯"
+    ],
+    "holdLevel": null,
+    "holdUntil": null,
+    "summary": "先集齐三莱，再按来牌决定补精准或灵巧。",
+    "steps": [
+      "留折光、车尔尼过渡，避免空等高费卡。",
+      "纯烬艾雅法拉到位后，补薇薇安娜做三莱。",
+      "场上有霍尔海雅或佩佩时，比较三莱外援与六莱。"
+    ],
+    "pivot": "莱塔尼亚牌不顺时，改用已有的精准输出。",
+    "risk": "旧版运营节奏需按当前刷新费用调整。",
+    "target": "控制相同开局，对比三莱外援、六莱以及转阵。",
+    "status": "rules",
+    "sources": [
+      {
+        "title": "小章鱼君z · 莱塔尼亚运营",
+        "url": "https://www.bilibili.com/video/BV1vsCMzgEFA/"
+      },
+      {
+        "title": "杰西卡莱塔尼亚",
+        "url": "https://www.bilibili.com/video/BV1q2Wk65E51/"
+      }
+    ]
+  },
+  {
+    "id": "vision",
+    "name": "远见经济",
+    "aliases": [
+      "远见",
+      "倒转",
+      "远见流"
+    ],
+    "category": "经济",
+    "main": "visiShip",
+    "support": [
+      "skillfulShip",
+      "docShip"
+    ],
+    "commander": "band_limit",
+    "core": [
+      "空弦",
+      "凯瑟琳",
+      "纯烬艾雅法拉"
+    ],
+    "flex": [
+      "渡桥",
+      "黍",
+      "逻各斯"
+    ],
+    "holdLevel": null,
+    "holdUntil": null,
+    "summary": "远见起量前先守路，经济稳定后再补聚合。",
+    "steps": [
+      "利用空弦和低费前排过渡，确认远见仍有成员。",
+      "优先补凯瑟琳，留足资金给下一轮战力。",
+      "后期补聚合和首领输出，灵巧转职按实际掉落选择。"
+    ],
+    "pivot": "没有远见组件时转精准，避免持续刷新。",
+    "risk": "不保证指定转职，也不会执行无限买卖。",
+    "target": "记录远见首次产生经济收益的回合与道中失血。",
+    "status": "rules",
+    "sources": [
+      {
+        "title": "晴空丶clear · 远见经济体系",
+        "url": "https://www.bilibili.com/video/BV1rbkyzJE8K/"
+      },
+      {
+        "title": "白樱iridescent · 坚雷远见",
+        "url": "https://www.bilibili.com/video/BV1E1ktzeE45/"
+      }
+    ]
+  },
+  {
+    "id": "siracusa",
+    "name": "二本叙拉古",
+    "aliases": [
+      "单叙",
+      "贾维",
+      "二本流"
+    ],
+    "category": "低本",
+    "main": "siracusaShip",
+    "support": [
+      "preciShip",
+      "arcaneShip"
+    ],
+    "commander": "band_bond",
+    "core": [
+      "拉普兰德",
+      "复奏",
+      "奥斯塔",
+      "伺夜"
+    ],
+    "flex": [
+      "铃兰",
+      "斥罪",
+      "荒芜拉普兰德"
+    ],
+    "holdLevel": 2,
+    "holdUntil": null,
+    "summary": "以低费叙拉古为主，按来牌补精准或奥术。",
+    "steps": [
+      "优先拿叙拉古低费成员，留对子。",
+      "二本找缺口，伺夜可衔接精准。",
+      "根据血量决定升本，补奥术或高费输出。"
+    ],
+    "pivot": "谢拉格也顺时可转二本谢叙。",
+    "risk": "不强制卡本。后期继续刷低费会挤占补强预算。",
+    "target": "测试不同升本回合下叙拉古过线率。",
+    "status": "rules",
+    "sources": [
+      {
+        "title": "白樱iridescent · 二本叙拉古",
+        "url": "https://www.bilibili.com/video/BV1sTkmzwEgA/"
+      },
+      {
+        "title": "贾维单人 N20",
+        "url": "https://www.bilibili.com/video/BV1jZkezSEkS/"
+      }
+    ]
+  },
+  {
+    "id": "kjerag",
+    "name": "谢拉格低本",
+    "aliases": [
+      "谢拉格",
+      "角峰",
+      "银灰",
+      "谢拉"
+    ],
+    "category": "低本",
+    "main": "kjeragShip",
+    "support": [
+      "preciShip",
+      "swiftShip"
+    ],
+    "commander": "band_kjerag2",
+    "core": [
+      "角峰",
+      "雪猎",
+      "耶拉",
+      "初雪"
+    ],
+    "flex": [
+      "凛御银灰",
+      "灵知",
+      "圣聆初雪"
+    ],
+    "holdLevel": null,
+    "holdUntil": null,
+    "summary": "角峰搭配雪猎起手，给后期银灰留出空间。",
+    "steps": [
+      "低费前排和雪猎先上场，观察来牌。",
+      "初雪和耶拉补人数，避免为一张牌刷空经济。",
+      "凛御银灰到位后，再让出关键输出位。"
+    ],
+    "pivot": "早期来叙拉古可转谢叙，乌萨斯多则转谢乌。",
+    "risk": "沿用组合教程的谢拉格分支，单独打法尚待验证。",
+    "target": "比较低本搜牌与早点升本找到银灰的时机。",
+    "status": "rules",
+    "sources": [
+      {
+        "title": "谢叙组合中的谢拉格",
+        "url": "https://www.bilibili.com/video/BV1ey1kzGED4/"
+      },
+      {
+        "title": "乌萨斯与谢拉格组合",
+        "url": "https://www.bilibili.com/video/BV1b4CmzGE4Z/"
+      }
+    ]
+  },
+  {
+    "id": "ursus",
+    "name": "谢乌双核",
+    "aliases": [
+      "谢乌",
+      "乌萨斯",
+      "迅捷灵巧"
+    ],
+    "category": "转阵",
+    "main": "ursusShip",
+    "support": [
+      "kjeragShip",
+      "swiftShip"
+    ],
+    "commander": "band_ursus",
+    "core": [
+      "奥尔佳",
+      "真理",
+      "冻河",
+      "怒潮凛冬"
+    ],
+    "flex": [
+      "角峰",
+      "雪猎",
+      "赫拉格"
+    ],
+    "holdLevel": null,
+    "holdUntil": null,
+    "summary": "围绕乌萨斯补迅捷和灵巧，谢拉格提供前期过渡。",
+    "steps": [
+      "以角峰、真理等现有成员保血。",
+      "奥尔佳和冻河衔接灵巧、迅捷，优先补缺口。",
+      "补怒潮凛冬，检查前排和首领输出。"
+    ],
+    "pivot": "谢拉格受限时改走纯乌萨斯。",
+    "risk": "多人组合需考虑队友拿牌，单人要补防守。",
+    "target": "比较谢乌和单乌萨斯的成型速度。",
+    "status": "rules",
+    "sources": [
+      {
+        "title": "乌萨斯与谢拉格四人实战",
+        "url": "https://www.bilibili.com/video/BV1b4CmzGE4Z/"
+      },
+      {
+        "title": "苏白Seb · 乌萨斯 N20",
+        "url": "https://www.bilibili.com/video/BV12ZWP6pE7m/"
+      }
+    ]
+  },
+  {
+    "id": "precision",
+    "name": "精准叙拉古",
+    "aliases": [
+      "精准",
+      "叙拉古",
+      "伺夜"
+    ],
+    "category": "转阵",
+    "main": "preciShip",
+    "support": [
+      "siracusaShip",
+      "arcaneShip"
+    ],
+    "commander": "band_siracusa",
+    "core": [
+      "伺夜",
+      "空弦",
+      "鸿雪",
+      "霍尔海雅"
+    ],
+    "flex": [
+      "折光",
+      "雪猎",
+      "荒芜拉普兰德"
+    ],
+    "holdLevel": null,
+    "holdUntil": null,
+    "summary": "从精准组件起步，有伺夜时补叙拉古。",
+    "steps": [
+      "折光或雪猎起手，先建立远程火力。",
+      "伺夜接叙拉古，按场面保留空弦。",
+      "鸿雪负责攻坚，霍尔海雅可带奥术外援。"
+    ],
+    "pivot": "叙拉古无法入池时，转精准灵巧或萨尔贡。",
+    "risk": "不要只追远程牌而丢掉前排。",
+    "target": "跟踪跨盟约成员带来的攻击覆盖与首领通过率。",
+    "status": "rules",
+    "sources": [
+      {
+        "title": "精准叙拉古运营思路",
+        "url": "https://www.bilibili.com/video/BV1qkW66uEfB/"
+      }
+    ]
+  },
+  {
+    "id": "assist",
+    "name": "帕拉斯助力",
+    "aliases": [
+      "助力",
+      "灵巧",
+      "帕拉斯"
+    ],
+    "category": "叠层",
+    "main": "deputShip",
+    "support": [
+      "skillfulShip",
+      "preciShip"
+    ],
+    "commander": "band_bonus",
+    "core": [
+      "帕拉斯",
+      "迷迭香",
+      "白铁"
+    ],
+    "flex": [
+      "野鬃",
+      "华法琳",
+      "佩佩"
+    ],
+    "holdLevel": null,
+    "holdUntil": null,
+    "summary": "用助力成员过渡，围绕帕拉斯衔接灵巧。",
+    "steps": [
+      "野鬃过渡，先看助力成员能否凑齐。",
+      "补白铁，帕拉斯到手后再转灵巧。",
+      "迷迭香补精准，首领前调整支援站位。"
+    ],
+    "pivot": "帕拉斯迟到时保留已有灵巧主力。",
+    "risk": "这是从附属盟约攻略延伸的训练路线。",
+    "target": "按找齐帕拉斯的回合分组对比续层。",
+    "status": "rules",
+    "sources": [
+      {
+        "title": "通用叠层卡与经济卡",
+        "url": "https://www.bilibili.com/video/BV1ZBW46eEdW/"
+      },
+      {
+        "title": "灵巧外援与莱塔尼亚",
+        "url": "https://www.bilibili.com/video/BV1q2Wk65E51/"
+      }
+    ]
+  },
+  {
+    "id": "victoria",
+    "name": "维多利亚 6222",
+    "aliases": [
+      "维多利亚",
+      "6222",
+      "杰西卡"
+    ],
+    "category": "转阵",
+    "main": "victoriaShip",
+    "support": [
+      "steadShip",
+      "skillfulShip"
+    ],
+    "commander": "band_victoria",
+    "core": [
+      "涤火杰西卡",
+      "水灯心",
+      "凯瑟琳",
+      "白铁"
+    ],
+    "flex": [
+      "慕斯",
+      "哈洛德",
+      "烛煌"
+    ],
+    "holdLevel": null,
+    "holdUntil": null,
+    "summary": "先看杰西卡和坚守能否成型，再扩到六维。",
+    "steps": [
+      "慕斯和水灯心先守路，观察维多利亚成员。",
+      "找到涤火杰西卡后补坚守、灵巧。",
+      "六人阵容有余位再选迅捷或奥术。"
+    ],
+    "pivot": "缺杰西卡时优先保留当前输出和前排。",
+    "risk": "六人终阵与装备分配仍由基础模型决定。",
+    "target": "统计六维与三条附属盟约实际成型率。",
+    "status": "rules",
+    "sources": [
+      {
+        "title": "阿巴阿ba阿baa · 6222 维多利亚",
+        "url": "https://www.bilibili.com/video/BV17Xk8zqEKD/"
+      }
+    ]
+  },
+  {
+    "id": "iberia",
+    "name": "伊比利亚转奥术",
+    "aliases": [
+      "伊比利亚",
+      "灵巧",
+      "棘刺"
+    ],
+    "category": "转阵",
+    "main": "iberiaShip",
+    "support": [
+      "arcaneShip",
+      "docShip"
+    ],
+    "commander": "band_iberia",
+    "core": [
+      "棘刺",
+      "溯光星源",
+      "蓝毒",
+      "流明"
+    ],
+    "flex": [
+      "深靛",
+      "海沫"
+    ],
+    "holdLevel": null,
+    "holdUntil": null,
+    "summary": "靠低费成员撑过前期，棘刺到位后补奥术。",
+    "steps": [
+      "用蓝毒、深靛过渡，压力大时保留聚合。",
+      "拿到棘刺后再找溯光星源。",
+      "用流明补续航，为棘刺留攻击范围。"
+    ],
+    "pivot": "纯烬艾雅法拉到得早，可改走莱塔尼亚。",
+    "risk": "缺棘刺时不宜一次性换掉过渡输出。",
+    "target": "比较转奥术前后的实际推进效率。",
+    "status": "rules",
+    "sources": [
+      {
+        "title": "清风常入梦 · 灵巧伊比利亚",
+        "url": "https://www.bilibili.com/video/BV1QUkvzyEfs/"
+      },
+      {
+        "title": "昆图斯转莱塔尼亚",
+        "url": "https://www.bilibili.com/video/BV1ntkdzSEf4/"
+      }
+    ]
+  },
+  {
+    "id": "yan",
+    "name": "转炎保血",
+    "aliases": [
+      "炎",
+      "四合院转炎"
+    ],
+    "category": "转阵",
+    "main": "yanShip",
+    "support": [
+      "skillfulShip",
+      "visiShip"
+    ],
+    "commander": "band_yan2",
+    "core": [
+      "截云",
+      "仇白",
+      "黍",
+      "烛煌"
+    ],
+    "flex": [
+      "拜松",
+      "风絮",
+      "老鲤"
+    ],
+    "holdLevel": null,
+    "holdUntil": null,
+    "summary": "四合院没凑齐时，利用手上现有的炎成员保血。",
+    "steps": [
+      "拜松、截云守路，留意炎成员密度。",
+      "仇白衔接灵巧，缺续航则找黍。",
+      "补烛煌等高费输出，检查首领两侧防守。"
+    ],
+    "pivot": "炎成员太少时保持原有阵容。",
+    "risk": "中途大规模卖牌会影响当回合防守。",
+    "target": "寻找由四合院转炎时可控的换牌窗口。",
+    "status": "rules",
+    "sources": [
+      {
+        "title": "深糖幻梦QAQ · 全局实况第 11 集",
+        "url": "https://www.bilibili.com/video/BV1R4k4zoEUj/"
+      },
+      {
+        "title": "小鬼卡比 · 规程入门",
+        "url": "https://www.bilibili.com/video/BV1D2Wp6kEni/"
+      }
+    ]
+  },
+  {
+    "id": "meter",
+    "name": "电表倒转",
+    "aliases": [
+      "倒转",
+      "无限刷新",
+      "投资人",
+      "奇迹"
+    ],
+    "category": "经济",
+    "main": "investShip",
+    "support": [
+      "visiShip",
+      "miraShip"
+    ],
+    "commander": "band_fund",
+    "core": [
+      "锡人",
+      "可露希尔",
+      "老鲤",
+      "凛御银灰"
+    ],
+    "flex": [
+      "山",
+      "阿米娅"
+    ],
+    "holdLevel": null,
+    "holdUntil": null,
+    "summary": "跟踪刷新、买入和卖出后的净资金变化。",
+    "steps": [
+      "只在投资人等经济组件可用时研究。",
+      "逐次记录资金差额，连续亏损立即退出循环。",
+      "留足就绪和整队时间，把资金换成战力。"
+    ],
+    "pivot": "不能稳定回本时回到普通买牌。",
+    "risk": "跨版本经济规则有差异，循环操作尚未接入。",
+    "target": "逐笔重放经济交易，测试最大操作次数与安全退出。",
+    "status": "study",
+    "sources": [
+      {
+        "title": "陈焰晴 · 单人电表倒转",
+        "url": "https://www.bilibili.com/video/BV16DkpzRExD/"
+      },
+      {
+        "title": "早期版本倒转思路",
+        "url": "https://www.bilibili.com/video/BV1AoCUBDE13/"
+      }
+    ]
+  },
+  {
+    "id": "limit",
+    "name": "坚雷四合院",
+    "aliases": [
+      "坚雷",
+      "远见",
+      "四合院"
+    ],
+    "category": "叠层",
+    "main": "visiShip",
+    "support": [
+      "skillfulShip",
+      "docShip"
+    ],
+    "commander": "band_limit",
+    "core": [
+      "空弦",
+      "佩佩",
+      "阿米娅",
+      "Mon3tr"
+    ],
+    "flex": [
+      "凛御银灰",
+      "纯烬艾雅法拉"
+    ],
+    "holdLevel": null,
+    "holdUntil": null,
+    "summary": "练习坚雷条件下的转职取舍与远见供层。",
+    "steps": [
+      "观察空弦和远见，保留低费防守。",
+      "根据转职机会决定是否组四合院。",
+      "关底检查续航，缺治疗优先补聚合。"
+    ],
+    "pivot": "转职未出现时回到远见经济。",
+    "risk": "指定转职和四人站位需要单独训练。",
+    "target": "记录转职机会、完成四人组和生存结果。",
+    "status": "study",
+    "sources": [
+      {
+        "title": "坚雷四合院教程",
+        "url": "https://www.bilibili.com/video/BV1bzUuz7E9J/"
+      },
+      {
+        "title": "坚雷远见案例",
+        "url": "https://www.bilibili.com/video/BV1E1ktzeE45/"
+      }
+    ]
+  }
+]
