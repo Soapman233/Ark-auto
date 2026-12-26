@@ -114,14 +114,20 @@ def collect():
     evidence = ROOT/"runs/desktop"/("assessment"+release[1].decode("ascii"))/"bundle"
     summary = json.loads((evidence/"summary.json").read_bytes())
     smoke = json.loads((evidence/"check.json").read_bytes())
-    if (not summary["passed"] or not summary["offline"] or summary["verifiedLive"]
-            or summary["exe"]!=release[0].decode("ascii")):
+    if (summary["passed"] is not True or summary["offline"] is not True or summary["verifiedLive"] is not False
+            or type(summary["deviceInputs"]) is not int or summary["deviceInputs"] != 0
+            or summary["exe"]!=release[0].decode("ascii")
+            or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", summary["version"])
+            or summary["version"].replace(".", "") != release[1].decode("ascii")
+            or any(smoke[k] is not True for k in ("passed","engine","native"))):
         raise ValueError("Unverified build")
     with (ROOT/"dist"/summary["exe"]).open("rb") as stream:
         if file_digest(stream, "sha256").hexdigest().upper()!=summary["sha256"]:
             raise ValueError("Executable was changed after validation")
     build = Path(smoke["exe"]).parent.name
-    if not re.fullmatch(r"[0-9A-F]{16}",build):
+    # Launcher.cs selects the cache by the first 16 hex digits of the ZIP digest.
+    if (not re.fullmatch(r"[0-9A-F]{64}", summary["zipSha256"])
+            or build != summary["zipSha256"][:16] or Path(smoke["exe"]).name!="ArkAuto.exe"):
         raise ValueError("Unknown pack ID")
     version = "v"+summary["version"]
     locations = {"extracted": assess(ROOT/"dist"/Path(summary["exe"]).stem/"runs/desktop",version)}

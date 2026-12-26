@@ -75,7 +75,7 @@ def main():
     names += ["test_ark_joint_progress", "test_joint_review"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 78)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 79)
 
 
 if __name__ == "__main__":

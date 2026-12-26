@@ -5,8 +5,9 @@ import unittest
 from unittest.mock import patch
 import sys
 import json
+from hashlib import sha256
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
-from ark_joint_progress import series, assess
+from ark_joint_progress import series, assess, collect
 
 
 def match(n, **extras):
@@ -19,6 +20,31 @@ def match(n, **extras):
 
 
 class JointProgress(unittest.TestCase):
+    def test_smoke_and_progress_must_refer_to_the_same_bundle(self):
+        with TemporaryDirectory() as d, patch("ark_joint_progress.ROOT",Path(d)), patch.dict(
+                "os.environ", {"LOCALAPPDATA":d}):
+            root=Path(d)
+            bundle=root/"runs/desktop/assessment057/bundle"
+            bundle.mkdir(parents=True)
+            exe="ArkAuto-Joint057-Alliance13-win-x64.exe"
+            (root/"启动卫戍助手.cmd").write_text(exe)
+            (root/"dist").mkdir()
+            (root/"dist"/exe).write_bytes(b"fixture")
+            summary=dict(version="0.5.7",exe=exe,passed=True,offline=True,verifiedLive=False,deviceInputs=0,
+                         sha256=sha256(b"fixture").hexdigest().upper(),zipSha256="A"*64)
+            smoke=dict(passed=True,engine=True,native=True,exe="A"*16+"/ArkAuto.exe")
+            def check(s=summary,t=smoke):
+                (bundle/"summary.json").write_text(json.dumps(s))
+                (bundle/"check.json").write_text(json.dumps(t))
+                return collect()["locations"]["singleFile"]
+            self.assertFalse(check()["reviewCandidate"])
+            for change in (dict(zipSha256="B"*64),dict(version="0.5.6"),dict(deviceInputs=1)):
+                with self.assertRaises(ValueError):
+                    check(s=dict(summary,**change))
+            for change in (dict(passed=False),dict(native=False),dict(engine=False)):
+                with self.assertRaises(ValueError):
+                    check(t=dict(smoke,**change))
+
     def test_hidden_result_uses_verified_round_count(self):
         hidden=match(2,settlement="defeat",passedRounds=14,lastRound=15,acceptedRounds=15,readyReceipts=15)
         hidden["rounds"].append(dict(readyTask=15,readyReceipt=True,marginSec=8))
