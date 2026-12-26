@@ -48,7 +48,7 @@
 | [规程通用运营 · 公开攻略正文](https://takina.moe/blog/stronghold-protocol/handbook) | 电表倒转 | 公开攻略正文 | [operations.json/sources/ops](../../training/skills/operations.json) |
 | [规程 铃兰炎 · 公开攻略正文](https://takina.moe/blog/stronghold-protocol/yan-investment) | 电表倒转 | 公开攻略正文 | [operations.json/sources/yan](../../training/skills/operations.json) |
 | [TapTap 铃兰炎，页面显示 12/07](https://www.taptap.cn/moment/879158134931719081) | 电表倒转 | 公开规则或图文整理、玩家攻略正文 | [operations.json/sources/tap](../../training/skills/operations.json)<br>[economy.md L26](../../training/notes/economy.md#L26) |
-| [V3_1_1 单人 · 本地模拟](../../runs/desktop/assessment056/reverse-opening/README.md) | 电表倒转 | 本地模拟 | [operations.json/sources/engine](../../training/skills/operations.json) |
+| [V3_1_1 单人 · 本地模拟](../../training/notes/reverse.md) | 电表倒转 | 本地模拟 | [operations.json/sources/engine](../../training/skills/operations.json) |
 
 ## 仅索引（85）
 

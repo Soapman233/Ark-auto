@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlsplit, urlunsplit
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / "training/skills"
 NOTES = ROOT / "training/notes"
+LOCAL_REPORTS = {"runs/desktop/assessment056/reverse-opening/README.md": "training/notes/reverse.md"}
 OPERATIONS = SKILLS / "operations.json"
 STYLES = ROOT / "client/data/styles.json"
 VIDEO = re.compile(r"BV1[A-Za-z0-9]{9}(?![A-Za-z0-9])")
@@ -135,6 +136,7 @@ def citations(styles, operations):
                        evidence="早期版本" if old else "流派目录")
     for key, source in operations["sources"].items():
         url = source.get("url") or source["detail"]
+        url = LOCAL_REPORTS.get(url, url)
         if not url.startswith("https://") and not (ROOT / url).is_file():
             raise ValueError(f"Missing reference {url}")
         evidence = source["type"]
@@ -144,7 +146,7 @@ def citations(styles, operations):
         skills = [s["id"] for s in operations["skills"] if key in s["sources"]]
         yield dict(file=relative(OPERATIONS), pointer=f"/sources/{key}", title=source["scope"] + " · " + evidence,
                    url=url, styleIds=["meter"], review=review, evidence=evidence, skillIds=skills)
-    for path in [*sorted((ROOT / "docs").rglob("*.md")), NOTES / "opening.md", NOTES / "economy.md"]:
+    for path in [*sorted((ROOT / "docs").rglob("*.md"), key=relative), NOTES / "opening.md", NOTES / "economy.md"]:
         heading = ""
         for n, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
             if line.startswith("#"):

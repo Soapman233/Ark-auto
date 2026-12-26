@@ -1472,7 +1472,7 @@
     },
     {
       "title": "V3_1_1 单人 · 本地模拟",
-      "url": "runs/desktop/assessment056/reverse-opening/README.md",
+      "url": "training/notes/reverse.md",
       "bvid": null,
       "part": null,
       "styleIds": [
@@ -1487,7 +1487,7 @@
           "file": "training/skills/operations.json",
           "pointer": "/sources/engine",
           "title": "V3_1_1 单人 · 本地模拟",
-          "url": "runs/desktop/assessment056/reverse-opening/README.md",
+          "url": "training/notes/reverse.md",
           "styleIds": [
             "meter"
           ],
