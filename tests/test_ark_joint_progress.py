@@ -2,6 +2,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 import sys
 import json
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
@@ -18,6 +19,40 @@ def match(n, **extras):
 
 
 class JointProgress(unittest.TestCase):
+    def test_hidden_result_uses_verified_round_count(self):
+        hidden=match(2,settlement="defeat",passedRounds=14,lastRound=15,acceptedRounds=15,readyReceipts=15)
+        hidden["rounds"].append(dict(readyTask=15,readyReceipt=True,marginSec=8))
+        report=series([match(1),hidden,dict(hidden,session="3",settlement="completed",passedRounds=15,
+                      startedAt=match(3)["startedAt"],endedAt=match(3)["endedAt"])])
+        self.assertEqual((report["verifiedWins"],report["hiddenAttempts"],report["hiddenWins"]),(3,2,1))
+        self.assertTrue(report["reviewCandidate"])
+
+    def test_malformed_reports_cannot_count_or_abort_a_batch(self):
+        for invalid in (dict(session=[]),dict(session={}),dict(device=[]),dict(modeId="unknown"),
+                        dict(startedAt=5),dict(rounds=None),dict(accepted=1),dict(flags=["operatorAssisted"])):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(series([match(1),match(2,**invalid),match(3)])["current"],1)
+        for bad in (dict(readyTask=2),dict(readyTask=[]),dict(marginSec=float("inf")),
+                    dict(marginSec=True),dict(readyReceipt=1)):
+            mid=match(2)
+            mid["rounds"][0].update(bad)
+            self.assertEqual(series([match(1),mid,match(3)])["current"],1)
+
+    def test_unreadable_request_splits_longest_series(self):
+        with TemporaryDirectory() as d:
+            p=Path(d)
+            for n in range(1,5):
+                path=p/f"20261226-0{n}0000-00000{n}"
+                path.mkdir()
+                req=dict(mode="joint",device="pc",session=path.name if n!=2 else [],
+                         clientVersion="v0.5.7",buildId="fresh")
+                (path/"request.json").write_text(json.dumps(req))
+            with patch("ark_joint_progress.audit_sessions",return_value={"sessions":[match(i) for i in (1,3,4)]}):
+                report=assess(p,"v0.5.7","fresh")
+            self.assertEqual(report["unreadable"],["20261226-020000-000002"])
+            self.assertEqual((report["attempts"],report["longest"],report["current"]),(4,2,0))
+            self.assertFalse(report["reviewCandidate"])
+
     def test_counts_series_separately_from_wins(self):
         report=series([match(1),match(2,settlement="defeat"),match(3)])
         self.assertEqual(report["current"],3)

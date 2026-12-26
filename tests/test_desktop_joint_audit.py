@@ -983,6 +983,42 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(result["passedSamples"], 2)
         self.assertEqual(result["unique"], 2)
 
+    def test_bad_session_ids_cannot_abort_or_disappear_from_batch(self):
+        before, after = self.example("before"), self.example("after", offset=3000)
+        before.run()
+        after.run()
+        invalid = []
+        for i, value in enumerate((["x"], [], {"x": 1}, {}, 23, True, None, " ")):
+            path = Path(self.tmp.name)/f"broken-{i}"
+            path.mkdir()
+            (path/"request.json").write_text(json.dumps(dict(
+                mode="joint", clientVersion="v0.5.7", session=value)), encoding="utf8")
+            invalid.append(path)
+        report = audit_sessions([before.path, *invalid, after.path])
+        self.assertEqual((report["inputs"], report["unique"]), (len(invalid)+2, len(invalid)+2))
+        self.assertEqual(report["passedSamples"], 2)
+        self.assertTrue(report["sessions"][0]["accepted"] and report["sessions"][-1]["accepted"])
+        for row in report["sessions"][1:-1]:
+            self.assertIsNone(row["session"])
+            self.assertFalse(row["accepted"])
+            self.assertIn("sessionMismatch", row["flags"])
+
+    def test_invalid_identity_or_worker_decision_is_excluded(self):
+        for field, flag in (("session", "sessionMismatch"), ("device", "sessionMismatch"),
+                            ("buildId", "buildMismatch"), ("clientVersion", "buildMismatch")):
+            s = self.example(field)
+            s.req[field] = s.status[field] = ["bad"]
+            result = s.run()
+            self.assertFalse(result["accepted"])
+            self.assertIn(flag, result["flags"])
+        s = self.example("worker")
+        s.run()
+        with (s.path/"worker.log").open("a", encoding="utf8") as stream:
+            stream.write('{"decision": {"kind": "operator observed roster"}}\n')
+        check = audit_session(s.path)
+        self.assertIn("workerLogMalformed", check["flags"])
+        self.assertFalse(check["accepted"])
+
     def test_one_real_game_after_pre_attach_warning_and_no_stitching(self):
         s = self.example()
         s.run()
@@ -1011,6 +1047,25 @@ class AuditTests(unittest.TestCase):
         self.assertTrue(result["operatorAssisted"])
         self.assertTrue(result["controlled"])
         self.assertFalse(result["accepted"])
+
+    def test_manual_roster_on_either_log_breaks_continuity(self):
+        for device in ("pc", "adb"):
+            for where in ("worker", "decisions", "both"):
+                with self.subTest(device=device, where=where):
+                    s = self.example(device+"-"+where, device=device)
+                    self.assertTrue(s.run()["accepted"])
+                    if where != "decisions":
+                        with (s.path/"worker.log").open("a", encoding="utf8") as stream:
+                            stream.write('{"decision": "operator observed roster"}\n')
+                    if where != "worker":
+                        with (s.base/"game00/decisions.jsonl").open("a", encoding="utf8") as stream:
+                            stream.write(json.dumps(dict(mode="auto", t=s.rows[-1]["t"],
+                                                        decision="operator observed roster"))+"\n")
+                    result = audit_session(s.path)
+                    self.assertTrue(result["operatorAssisted"])
+                    self.assertIn("operatorAssisted", result["flags"])
+                    self.assertEqual("workerMismatch" in result["flags"], where != "both")
+                    self.assertFalse(result["accepted"] or result["continuous"] or result["passedSamples"])
 
     def test_real_joint_034_mid_match_diagnostics(self):
         path = ROOT/"runs/desktop/joint034-live-01-c"

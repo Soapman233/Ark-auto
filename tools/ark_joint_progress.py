@@ -10,16 +10,35 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/"tools"))
-from desktop_joint_audit import audit_sessions
+from desktop_joint_audit import DEVICE, MODES, audit_sessions, number
 
 GOAL = 3
 ID = re.compile(r"\d{8}-\d{6}-[a-f0-9]{6}")
+
+
+def _receipts(r):
+    rounds = r.get("rounds")
+    counts = [r.get(k) for k in ("firstRound", "lastRound", "acceptedRounds", "readyReceipts")]
+    if (not isinstance(rounds, list) or not rounds or any(type(n) is not int for n in counts)
+            or counts != [1, len(rounds), len(rounds), len(rounds)]):
+        return False
+    tasks = set()
+    for row in rounds:
+        if not isinstance(row, dict):
+            return False
+        task, margin = row.get("readyTask"), row.get("marginSec")
+        if (type(task) is not int or task <= 0 or task in tasks or row.get("flags")
+                or row.get("readyReceipt") is not True or not number(margin) or margin <= 0):
+            return False
+        tasks.add(task)
+    return True
 
 
 def series(reports):
     """Every consecutive attempt counts. A new build or device starts at zero."""
     current, longest, wins = [], 0, 0
     seen = set()
+    hidden, hidden_wins = 0, 0
     until = None
     prior = None
     for r in reports:
@@ -29,30 +48,34 @@ def series(reports):
         if prior != identity:
             current.clear()
         prior = identity
-        ok = (r.get("source")=="desktop" and r.get("controlled") and r.get("accepted")
-              and r.get("continuous") and not r.get("duplicate") and not r.get("operatorAssisted")
+        known = isinstance(session, str) and bool(session.strip())
+        ok = (r.get("source")=="desktop" and r.get("controlled") is True and r.get("accepted") is True
+              and r.get("continuous") is True and not r.get("duplicate") and not r.get("operatorAssisted")
               and not r.get("midMatch") and r.get("settlement") in ("completed","defeat")
-              and all(identity) and session and session not in seen and start and end and start < end
-              and (until is None or start > until)
-              and r.get("firstRound")==1 and r.get("lastRound")==r.get("acceptedRounds")==r.get("readyReceipts")
-              and r.get("readyReceipts")==len(r.get("rounds",())) and r.get("readyReceipts")
-              and all(t.get("readyTask") and not t.get("flags") and t.get("readyReceipt")
-                      and t.get("marginSec") is not None and t["marginSec"]>0 for t in r["rounds"]))
-        seen.add(session)
-        if end:
+              and all(isinstance(v,str) and v.strip() for v in identity)
+              and identity[2] in DEVICE and identity[3] in MODES and not r.get("flags")
+              and known and session not in seen and isinstance(start,str) and isinstance(end,str)
+              and start and start < end and (until is None or start > until) and _receipts(r))
+        if known:
+            seen.add(session)
+        if isinstance(end,str) and end:
             until=max(until or end,end)
         if not ok:
             current.clear()
             continue
         current.append(session)
         longest=max(longest,len(current))
-        wins+=int(r["settlement"]=="completed")
+        passed=r.get("passedRounds")
+        wins+=int(passed>=14 if type(passed) is int else r["settlement"]=="completed")
+        hidden+=int(r["lastRound"]==15)
+        hidden_wins+=int(r["lastRound"]==15 and passed==15)
     return dict(attempts=len(reports), current=len(current), lastSessions=current[-GOAL:], longest=longest,
-                verifiedWins=wins, target=GOAL, reviewCandidate=len(current)>=GOAL)
+                verifiedWins=wins, hiddenAttempts=hidden, hiddenWins=hidden_wins,
+                target=GOAL, reviewCandidate=len(current)>=GOAL)
 
 
 def assess(folder, version, build=None):
-    runs, invalid = [], []
+    runs, invalid, order = [], [], []
     if folder.is_dir():
         for path in sorted(folder.iterdir()):
             if not path.is_dir() or not ID.fullmatch(path.name):
@@ -61,14 +84,20 @@ def assess(folder, version, build=None):
                 req = json.loads((path/"request.json").read_bytes())
                 if req.get("mode") in ("solo","training"):
                     continue
-                if req.get("mode")!="joint" or req.get("clientVersion")!=version or (
-                        build and req.get("buildId")!=build):
+                if (req.get("session")!=path.name or not isinstance(req.get("device"),str)
+                        or req["device"] not in DEVICE or req.get("mode")!="joint"
+                        or req.get("clientVersion")!=version or (
+                        build and req.get("buildId")!=build)):
                     raise ValueError("Cannot identify request")
                 runs.append(path)
+                order.append(True)
             except (OSError, ValueError, AttributeError):
                 invalid.append(path.name)
+                order.append(False)
     data = audit_sessions(runs)["sessions"]
-    status = series(data)
+    # Preserve chronological gaps without splitting duplicate detection into batches.
+    records = iter(data)
+    status = series([next(records) if ok else {} for ok in order])
     if invalid:
         status.update(current=0,lastSessions=[],reviewCandidate=False)
     return dict(version=version, build=build, unreadable=invalid, **status,
@@ -107,18 +136,27 @@ def collect():
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json",action="store_true")
+    parser.add_argument("--require-review", action="store_true",
+                        help="Exit 1 unless the verified single-file build qualifies for manual review.")
     args=parser.parse_args()
-    data=collect()
+    try:
+        data=collect()
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"本地构建或验收记录不完整，无法复核（{type(exc).__name__}）。", file=sys.stderr)
+        raise SystemExit(2)
     if args.json:
         print(json.dumps(data,indent=2,ensure_ascii=False))
     else:
         print("卫戍助手",data["release"]," 离线包已通过，实机证据须单独复核。")
         for key,r in data["locations"].items():
             print("单文件版" if key=="singleFile" else "解压版",
-                  f'记录 {r["attempts"]} 局，连续符合 {r["current"]}/{GOAL}，主线胜 {r["verifiedWins"]} 局。')
+                  f'记录 {r["attempts"]} 局，连续符合 {r["current"]}/{GOAL}，主线胜 {r["verifiedWins"]} 局，'
+                  f'隐藏战胜 {r["hiddenWins"]}/{r["hiddenAttempts"]}。')
             if r["unreadable"]:
                 print("存在未核实请求，暂停累计。",*r["unreadable"])
             if r["reviewCandidate"]:
                 print("等待人工复核原始记录。", *r["lastSessions"])
         print("项目内停止标记", *data["markers"])
         print("仅检查本机记录。无设备操作，公开匹配仍暂停。")
+    if args.require_review and not data["locations"].get("singleFile",{}).get("reviewCandidate"):
+        raise SystemExit(1)

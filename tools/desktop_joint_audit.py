@@ -31,6 +31,7 @@ from desktop_joint import scan_window
 MODES = {"mode_multi_" + key for key in ("funny", "normal", "hard", "abyss")}
 READY_SIGNALS = ("Battle.MultiReadyWaiting", "Battle.InProgress", "Battle.LeaderActive", "Battle.JointDefense")
 ENTRY = {"match start", "match attached"}
+MANUAL_ROSTER = "operator observed roster"
 FAILURES = {"stop", "prep cutoff", "ready unverified", "match resumed", "manual takeover",
             "prep interrupted", "reconnect", "match reattached", "interrupted action", "deployment unverified"}
 BREAK_SCREENS = {"disconnect", "leaveConfirm", "abandonConfirm"}
@@ -49,6 +50,11 @@ GESTURES = {"Board.ReleaseTarget": "move", "Withdraw.Click": "move", "Equip.Drop
 
 def obj(value):
     return value if isinstance(value, dict) else {}
+
+
+def _identity(value):
+    """Only nonempty text may identify a session, build, mode or device."""
+    return value if isinstance(value, str) and value.strip() else None
 
 
 def number(value):
@@ -99,7 +105,8 @@ def read_rows(path, errors, worker=False):
                 if line.strip():
                     try:
                         row = json.loads(line)
-                        if not isinstance(row, dict):
+                        if (not isinstance(row, dict) or
+                                ("decision" in row and not isinstance(row["decision"], str))):
                             raise ValueError
                         rows.append(row)
                     except ValueError:
@@ -987,7 +994,7 @@ def _clock_evidence(rows, ready_start, before, errors, require_budget, limit):
 def _worker_trace(rows):
     return [{k: row[k] for k in ("decision", "round", "action", "result", "screen") if k in row}
             for row in rows if row.get("decision") in ENTRY | FAILURES | {
-                "prep", "starting battle", "match end", "boss timing", "prep recovery",
+                MANUAL_ROSTER, "prep", "starting battle", "match end", "boss timing", "prep recovery",
                 "tactic draft", "tactic handoff"}]
 
 
@@ -1288,11 +1295,13 @@ def audit_session(directory):
     worker = read_rows(path / "worker.log", errors, True) if not raw else []
     if not raw and _worker_trace(rows) != _worker_trace(worker):
         errors.add("workerMismatch")
-    session, device = req.get("session"), req.get("device")
+    # A bad request is evidence of a failed attempt. Never propagate a list
+    # or object to the set used to deduplicate a batch of attempts.
+    session, device = _identity(req.get("session")), _identity(req.get("device"))
     if (not session or session != path.name or status.get("session") != session
             or device not in DEVICE or status.get("device") != device):
         errors.add("sessionMismatch")
-    if any(not req.get(k) or status.get(k) != req[k] for k in ("buildId", "clientVersion")):
+    if any(not _identity(req.get(k)) or status.get(k) != req[k] for k in ("buildId", "clientVersion")):
         errors.add("buildMismatch")
     replay = raw or any(item.get("replay") or item.get("offline") or item.get("dryRun")
                         or item.get("mode") in ("replay", "offline") for item in [req, status, *rows])
@@ -1303,7 +1312,7 @@ def audit_session(directory):
     opening = entries[0] if entries else {}
     fresh = opening.get("decision") == "match start"
     intro = obj(opening.get("action" if fresh else "result"))
-    mode_id, band = intro.get("mode"), intro.get("band")
+    mode_id, band = _identity(intro.get("mode")), _identity(intro.get("band"))
     joint = req.get("mode") == status.get("mode") == "joint" and mode_id in MODES
     if not joint:
         errors.add("notJoint")
@@ -1320,7 +1329,7 @@ def audit_session(directory):
     end_result = obj(terminal.get("result"))
     if len(ends) != 1 or status.get("state") != "done":
         errors.add("noSettlement")
-    if any(r.get("decision") == "operator observed roster" for r in rows):
+    if any(r.get("decision") == MANUAL_ROSTER for r in rows + worker):
         errors.add("operatorAssisted")
     if any(_interrupted(r) for r in rows + worker):
         errors.add("interruption")
@@ -1531,7 +1540,7 @@ def audit_session(directory):
     accepted = continuous and not errors
     return dict(session=session, gameLog=game, preAttachWarnings=prelude,
                 operatorAssisted="operatorAssisted" in errors,
-                device=device, version=req.get("clientVersion"), build=req.get("buildId"),
+                device=device, version=_identity(req.get("clientVersion")), build=_identity(req.get("buildId")),
                 source="archive" if raw else "replay" if replay else "desktop", mode=req.get("mode"), modeId=mode_id,
                 joint=joint, start=opening.get("decision"), midMatch=not fresh and bool(entries),
                 firstRound=min(ordered, default=None), lastRound=max(ordered, default=None),
