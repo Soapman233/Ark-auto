@@ -14,7 +14,6 @@ public partial class Shell
     async Task Smoke()
     {
         Directory.CreateDirectory(PreviewDir);
-        Recovery.SelfTest();
         static void Check(bool ok,string name) {if(!ok)throw new Exception("验收失败　"+name);}
         static IEnumerable<T> Elements<T>(DependencyObject parent) where T:DependencyObject{
             if(parent is T item)yield return item;
@@ -22,6 +21,39 @@ public partial class Shell
                 foreach(var child in Elements<T>(VisualTreeHelper.GetChild(parent,i)))yield return child;
         }
         static IEnumerable<string> PageText(DependencyObject parent)=>Elements<TextBlock>(parent).Select(t=>t.Text);
+        if(CatalogOnly){
+            await Dispatcher.InvokeAsync(UpdateLayout,DispatcherPriority.ApplicationIdle);
+            Check(control.CatalogOnly&&!Equipped&&!control.Squad10Ready&&!control.AllianceReady
+                  &&page=="library"&&Home.Visibility==Visibility.Collapsed&&!Home.IsEnabled
+                  &&ranking.Count==0&&Best==null&&Current==null&&!running,"只读流派库入口");
+            var catalog=Elements<ListBox>(Other).Single();
+            var search=Elements<TextBox>(Other).Single();
+            Check(catalog.Items.Count==styles.Count&&styles.Count>0,"目录完整");
+            for(var i=0;i<styles.Count;i++){
+                catalog.SelectedIndex=i;
+                UpdateLayout();
+                Check(PageText(Other).Contains(Val(styles[i],"name"))&&PageText(Other).Contains("攻略来源")
+                      &&!Elements<Button>(Other).Any(b=>b.Content?.ToString() is
+                          "前往一键接管" or "选用此流派" or "加入训练计划" or "移出训练计划"),"流派只读详情");
+            }
+            search.Text="电表倒转";
+            Check(catalog.Items.Count==1&&Id((JsonObject)((ListBoxItem)catalog.SelectedItem).Tag)=="meter","只读检索");
+            search.Text="";
+            Go("home");RefreshPlan();
+            Check(page=="library"&&ranking.Count==0&&catalog.Items.Count==styles.Count,"只读导航");
+            var blocked=0;
+            foreach(var op in new[]{"start","lesson","waitJoint","probe","image","list","launcher","candidate","audit","folder"}){
+                try{await Call(op);throw new Exception("只读操作未阻止 "+op);}
+                catch(InvalidOperationException ex) when(ex.Message.StartsWith("只读流派库")){blocked++;}
+            }
+            await Shot("library");
+            File.WriteAllText(Path.Combine(PreviewDir,"check.json"),JsonSerializer.Serialize(new {
+                passed=true,engine=false,catalogOnly=true,native=true,styles=styles.Count,ranked=ranking.Count,blocked
+            }));
+            Application.Current.Shutdown(0);
+            return;
+        }
+        Recovery.SelfTest();
         const string sample="""{"schema":1,"styles":{"court":{"batch":"test","samples":78,"n":48,"changed":10,"both":28,"formedBoth":1,"max":365,"pass":false}}}""";
         var example=CandidateStats.Parse(sample)["court"];
         Check(example.Summary=="训练样本 78 条　干预 10/48　双通 28/48　成型且双通 1/48　主盟约最高 365 层"&&

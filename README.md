@@ -32,10 +32,17 @@
 | 攻略里的结论能否用于高难？ | [运营知识库](training/skills/KNOWLEDGE.md)区分教程主张、离线实验和失败反例，原视频可按分集追溯 |
 
 <p align="center">
-  <img src="docs/assets/library-057.png" alt="卫戍助手本地完整构建的流派库，展示复奏四合院的核心干员和离线对照结果" width="848">
+  <img src="docs/assets/library-source.png" alt="从源码启动的只读流派库，展示复奏四合院的核心干员、分阶段打法与攻略来源" width="848">
 </p>
 
-上图来自本地完整构建。该构建以 AlphaArk 0.3.0 为底模，支持有条件地启用 squad-10。13 流派的 alliance-13 只记录经济候选评分。截图中的成绩来自离线模拟，各阵容的实机表现还需逐项验证。
+<details>
+<summary>查看本地完整构建的模型选项与离线成绩</summary>
+
+![完整构建中的流派试评和训练结果](docs/assets/library-057.png)
+
+完整构建以 AlphaArk 0.3.0 为底模，支持有条件地启用 squad-10。13 流派的 alliance-13 只记录经济候选评分。截图中的成绩来自离线模拟，各阵容的实机表现还需逐项验证。
+
+</details>
 
 ## 从源码启动
 
@@ -45,20 +52,20 @@
 python -B -X utf8 tools/ark_knowledge.py query 电表倒转
 ```
 
-**运行桌面界面**需要 Windows x64、Git、Python 3.12、Node.js 24 和 .NET 9 SDK。在 PowerShell 中依次执行以下命令。第一次准备卡池需要联网。
+**打开只读流派库**需要 Windows x64、Git 和 .NET 9 SDK。在 PowerShell 中运行以下命令。无需安装模拟器、下载模型或启动网页服务。
 
 ```powershell
 git clone https://github.com/Soapman233/Ark-auto.git
 cd Ark-auto
-python -B -X utf8 setup.py
-node client/build-data.mjs
 .\client\build.cmd
 .\启动卫戍助手.cmd --source
 ```
 
-`setup.py` 会下载并校验固定版本的上游压缩包。已有对应压缩包时可用 `python setup.py 文件路径` 从本地安装。构建成功后，开发版入口是 `.runtime\native-client\ArkAuto.exe`。无需启动网页服务。
+下次可直接双击 `.runtime\native-client\ArkAuto.exe`。新克隆默认打开只读流派库，支持搜索和查阅攻略来源，不生成本局推荐，也不接管游戏。
 
-源码可以编译桌面界面、查看流派和运行[离线测试](CONTRIBUTING.md)。本仓库不附带实机引擎、游戏资源、个人训练权重或原始对局记录。缺少完整引擎时，客户端会显示「设置引擎目录」。打开客户端不会自动接管设备。
+**可选的本地卡池**需要 Python 3.12 和 Node.js 24。按顺序运行 `python setup.py` 和 `node client/build-data.mjs`，然后重新打开客户端。前者会下载并校验固定版本的上游压缩包。已有对应压缩包时可用 `python setup.py 文件路径` 从本地安装。卡池生成后，若缺少实机引擎，客户端会显示「设置引擎目录」。
+
+本仓库不附带实机引擎、游戏资源、个人训练权重或原始对局记录。
 
 ## 开发与复核
 

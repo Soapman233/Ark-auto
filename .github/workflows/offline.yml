@@ -32,3 +32,28 @@ jobs:
         run: python -I -S -B -X utf8 tests/offline_joint.py
       - name: Test candidate guards and economy decisions
         run: node --test tests/joint-resolution.test.mjs tests/joint-recruit.test.mjs tests/alpha-bandit.test.mjs tests/bond-tempo.test.mjs
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: '9.0.x'
+      - name: Build the desktop shell and verify the read-only library
+        shell: pwsh
+        run: |
+          .\client\build.cmd
+          if ($LASTEXITCODE) { throw 'Build failed' }
+          $proc = Start-Process -FilePath '.\.runtime\native-client\ArkAuto.exe' -ArgumentList '--smoke' -PassThru -WindowStyle Hidden -Wait
+          if ($proc.ExitCode) {
+            Get-Content .runtime/native-preview/error.txt -ErrorAction SilentlyContinue
+            throw 'Desktop smoke test failed'
+          }
+          $check = Get-Content .runtime/native-preview/check.json -Raw | ConvertFrom-Json
+          if (!$check.passed -or !$check.catalogOnly -or $check.engine -or $check.ranked -ne 0 -or $check.blocked -lt 10) {
+            throw 'Unexpected controller access from the read-only catalog'
+          }

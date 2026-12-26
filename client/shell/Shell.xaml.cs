@@ -26,6 +26,7 @@ public partial class Shell : Window
     string? beforeReplay;
     string DeviceText=>Device=="pc"?"官方 PC":"MuMu";
     bool Equipped=>Flag(db,"equipped");
+    bool CatalogOnly=>Flag(db,"catalogOnly");
     bool Replay=>Flag(info,"replay");
     string Root="";
     string PreviewDir=>Path.Combine(packageRoot,".runtime/native-preview");
@@ -49,7 +50,7 @@ public partial class Shell : Window
         preferences=smoke?Path.Combine(PreviewDir,"preferences.json"):
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ArkAuto","preferences.json");
         prefs=new();
-        if(!preview&&File.Exists(preferences)){
+        if(!preview&&Controller.HasPool(root)&&File.Exists(preferences)){
             try {prefs=JsonNode.Parse(File.ReadAllText(preferences))?.AsObject()??new();}catch(Exception e) when(e is IOException or System.Text.Json.JsonException){}
         }
         InitializeComponent();
@@ -72,9 +73,20 @@ public partial class Shell : Window
         Loaded+=async (_,_)=>{
             try{
                 var linked=Val(prefs,"root");
-                Root=Program.HasEngine(root)||!Program.HasEngine(linked)||string.IsNullOrWhiteSpace(linked)?root:linked;
+                Root=!Controller.HasPool(root)||Program.HasEngine(root)||string.IsNullOrWhiteSpace(linked)||!Program.HasEngine(linked)?root:linked;
                 control=new Controller(Root,this,preview);
                 db=(await Call("init"))!.AsObject();pool=db["pool"]!.AsObject();styles=db["styles"]!.AsArray();
+                if(CatalogOnly){
+                    Title="卫戍助手 "+Program.Version+" · 只读流派库";
+                    Caption.Text="—   只读流派库";
+                    Home.IsEnabled=false;
+                    var notice=Label("当前缺少卡池和实机引擎，仅可查阅流派与攻略来源。",12,false,"Muted");
+                    notice.Margin=new Thickness(28,6,0,0);
+                    NavTop.Children.Add(notice);
+                    Go("library");
+                    if(preview)await Smoke();
+                    return;
+                }
                 port=ValidPort(Val(prefs,"port"))?Val(prefs,"port"):"16384";
                 selection=styles.Any(s=>Val(s,"id")==Val(prefs,"style")&&Val(s,"status")=="rules")?Val(prefs,"style"):"auto";
                 changing=true;Devices.SelectedIndex=Val(prefs,"device")=="pc"?1:0;changing=false;
@@ -100,7 +112,7 @@ public partial class Shell : Window
         else { MessageBox.Show(this,e.GetBaseException().Message,"卫戍助手");Close(); }
     }
     void Save(){
-        if(preview)return;
+        if(preview||CatalogOnly)return;
         prefs["device"]=Device;prefs["port"]=port;if(!Replay)prefs["style"]=selection;
         try {
             Directory.CreateDirectory(Path.GetDirectoryName(preferences)!);
@@ -116,7 +128,7 @@ public partial class Shell : Window
         button.Click+=(_,_)=>Go(id);navigation[id]=button;NavTop.Children.Add(button);
     }
     void Go(string id){
-        if(busy||running)return;
+        if(busy||running||(CatalogOnly&&id!="library"))return;
         foreach(var (key,but) in navigation){
             but.SetResourceReference(ForegroundProperty,key==id?"Accent":"Text");
             if(key==id)but.SetResourceReference(BorderBrushProperty,"Accent");
@@ -171,6 +183,7 @@ public partial class Shell : Window
         ResumeLive.Content=Replay?"退出回放":"重置本局";
     }
     void RefreshPlan(){
+        if(CatalogOnly)return;
         ranking=Strategy.Rank(pool,styles,info);
         changing=true;Plans.Items.Clear();
         AddPlan("auto","智能推荐","","根据当前盟约、指挥官和已有干员推荐");

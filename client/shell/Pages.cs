@@ -254,6 +254,10 @@ public partial class Shell
         details.Children.Add(Label("尚未通过实机验收。收益取决于来牌和盟约，不保证达到 99 金。",12,false,"Warning",7));
     }
     void Library(){
+        // Source checkouts without a pool show the authored order, never a ranking.
+        var rows=CatalogOnly
+            ?styles.OfType<JsonObject>().Select(s=>new JsonObject {["style"]=s.DeepClone()}).ToArray()
+            :ranking.OfType<JsonObject>().ToArray();
         var split=new Grid();
         split.ColumnDefinitions.Add(new(){Width=new GridLength(216)});split.ColumnDefinitions.Add(new());
         var side=new DockPanel{Margin=new Thickness(0,0,18,0)};
@@ -271,13 +275,14 @@ public partial class Shell
             if(list.SelectedItem is not ListBoxItem li){details.Children.Add(Label("未找到匹配流派。"));return;}
             var r=(JsonObject)li.Tag;var s=r["style"]!;string id=Id(r);
             details.Children.Add(Label(Val(s,"name"),19,true));
-            if(id=="meter")ReverseDetails(details);
+            if(id=="meter"&&!CatalogOnly)ReverseDetails(details);
             else{
             details.Children.Add(Label(Words([Val(s,"category"),Val(pool["bands"],Val(s,"commander")),
-                Val(pool["bonds"],Val(s,"main")),Val(s,"status")=="study"?"仅供研究":"同价购卡偏好"]),13,false,"Success",4));
+                Val(pool["bonds"],Val(s,"main")),Val(s,"status")=="study"?"仅供研究":CatalogOnly?"":"同价购卡偏好"]),13,false,"Success",4));
             details.Children.Add(Label(Val(s,"summary"),13,false,"Text",9));
             details.Children.Add(Label("核心　"+Words(Values(s["core"]),"、"),13,true,"Text",8));
             details.Children.Add(Label("替补　"+Words(Values(s["flex"]),"、"),13,false,"Muted",5));
+            if(!CatalogOnly){
             var buttons=Row();buttons.Margin=new Thickness(0,14,0,0);
             var use=Btn("选用此流派",()=>{selection=id;Save();Go("home");RefreshPlan();},"Primary");
             use.IsEnabled=Allowed(r);use.FontSize=13;use.Height=34;use.Margin=new Thickness(0,0,10,0);
@@ -286,6 +291,7 @@ public partial class Shell
             if(reason!="")details.Children.Add(Label(reason,12,false,"Warning",8));
             details.Children.Add(Divider(9));
             CandidateResult(details,s,true);
+            }
             details.Children.Add(Divider(9));
             var steps=Values(s["steps"]);
             for(int j=0;j<steps.Length;j++)details.Children.Add(Label(new[]{"开局","中期","关底"}[j]+"　"+steps[j],13,false,"Text",5));
@@ -300,11 +306,11 @@ public partial class Shell
         }
         void Filter(){
             list.Items.Clear();var q=query.Text.Trim();hint.Visibility=q==""?Visibility.Visible:Visibility.Hidden;
-            foreach(var r in ranking.OfType<JsonObject>()){
+            foreach(var r in rows){
                 var s=r["style"]!;
                 var text=Words([Val(s,"name"),Words(Values(s["aliases"])),Words(Values(s["core"])),Words(Values(s["flex"])),Val(pool["bands"],Val(s,"commander")),Val(pool["bonds"],Val(s,"main"))]);
                 if(!text.Contains(q,StringComparison.OrdinalIgnoreCase))continue;
-                var l=new ListBoxItem{Content=Val(s,"name")+(Id(r)=="meter"?"　单人试验":Val(s,"status")=="study"?"　研究":!Allowed(r)?"　受限":""),Tag=r,Padding=new Thickness(9,8,4,8)};
+                var l=new ListBoxItem{Content=Val(s,"name")+(Id(r)=="meter"?"　单人试验":Val(s,"status")=="study"?"　研究":!CatalogOnly&&!Allowed(r)?"　受限":""),Tag=r,Padding=new Thickness(9,8,4,8)};
                 list.Items.Add(l);if(Id(r)==Id(Current))list.SelectedItem=l;
             }
             if(list.SelectedIndex==-1&&list.Items.Count>0)list.SelectedIndex=0;

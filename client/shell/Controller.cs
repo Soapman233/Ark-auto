@@ -20,6 +20,8 @@ internal sealed class Controller
     Process? worker;
     string? session, lockFile;
     bool stopping, probing, launching, briefing;
+    internal bool CatalogOnly { get; }
+    internal static bool HasPool(string root)=>File.Exists(Path.Combine(root,"client/data/pool.json"));
     internal const string JointToken="127.0.0.1:16384";
     internal bool Squad10Ready { get; }
     internal bool AllianceReady { get; }
@@ -33,7 +35,10 @@ internal sealed class Controller
         runs=Path.Combine(root,smoke?".runtime/native-preview/runs":"runs/desktop");
         python=Path.Combine(root,".runtime/ark-full/ArkHarness/runtime/python.exe");
         styles=Data("styles").AsArray();
-        pool=Data("pool").AsObject();
+        CatalogOnly=!HasPool(root);
+        if(CatalogOnly&&Program.HasEngine(root))
+            throw new InvalidDataException("本地引擎缺少 client/data/pool.json。请恢复同版本的完整卡池后再启动。");
+        pool=CatalogOnly?new JsonObject():Data("pool").AsObject();
         Squad10Ready=Equipped&&SquadFiles();
         AllianceReady=Equipped&&AllianceFiles();
         if(AllianceReady){
@@ -44,7 +49,7 @@ internal sealed class Controller
                     AllianceRows=rows;
             }catch(Exception e) when(e is IOException or System.Text.Json.JsonException or InvalidOperationException or UnauthorizedAccessException){}
         }
-        if(!smoke)Recovery.Reconcile(root);
+        if(!smoke&&!CatalogOnly)Recovery.Reconcile(root);
     }
     bool AllianceFiles()
     {
@@ -125,7 +130,7 @@ internal sealed class Controller
         "adb"=>Regex.IsMatch(token,@"^127\.0\.0\.1:[1-9]\d{0,4}$")&&int.Parse(token.Split(':')[1])<=65535,
         _=>false
     };
-    bool Equipped=>Program.HasEngine(root);
+    bool Equipped=>!CatalogOnly&&HasPool(root)&&Program.HasEngine(root);
     static string Launcher(string device)=>device switch {
         "pc"=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Hypergryph Launcher","Launcher.exe"),
         "adb"=>@"C:\MuMu\nx_main\MuMuNxMain.exe",
@@ -133,6 +138,12 @@ internal sealed class Controller
     };
     public async Task<JsonNode?> Request(string action,JsonObject p)
     {
+        if(CatalogOnly){
+            if(action=="init")return new JsonObject {
+                ["catalogOnly"]=true,["equipped"]=false,["pool"]=new JsonObject(),["styles"]=styles.DeepClone()
+            };
+            if(action!="source")throw new InvalidOperationException("只读流派库不支持此操作。");
+        }
         string Get(string field)=>p[field]?.GetValue<string>()??"";
         switch(action)
         {
@@ -346,6 +357,7 @@ internal sealed class Controller
     }
     JsonObject StartWorker(JsonObject p,JsonObject req)
     {
+        if(smoke||!Equipped)throw new InvalidOperationException("当前无法启动接管。");
         var device=req["device"]!.GetValue<string>();
         if(!Recovery.Reconcile(root))throw new Exception("上一次任务尚未退出或停止标记仍在恢复，请稍后再试。");
         var marker=Marker(device);
