@@ -1,0 +1,103 @@
+using System.Diagnostics;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+
+namespace ArkAuto;
+
+internal sealed partial class Controller
+{
+    CancellationTokenSource? sampling;
+    internal void StopSampling()=>sampling?.Cancel();
+
+    internal async Task<JsonObject> SampleSupply(Action<int,int> progress)
+    {
+        if(smoke||!Equipped||CatalogOnly||worker!=null||probing||launching||sampling!=null)
+            throw new InvalidOperationException("请先结束当前任务。");
+        var id=Guid.NewGuid().ToString("N");
+        var info=new ProcessStartInfo(python){
+            WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,
+            RedirectStandardInput=true,RedirectStandardOutput=true,StandardOutputEncoding=Encoding.UTF8
+        };
+        foreach(var arg in new[]{"-B","-X","utf8","tools/desktop_supply_capture.py",id})info.ArgumentList.Add(arg);
+        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(55));
+        using var cancel=new CancellationTokenSource();
+        using var sample=new Process{StartInfo=info};
+        probing=true;verified=null;sampling=cancel;
+        try{
+            if(!sample.Start())throw new IOException("未能启动只读采样。");
+            try{
+                // The pipe remains open until stop, exit or parent shutdown.
+                sample.StandardInput.BaseStream.WriteByte((byte)'1');
+                sample.StandardInput.BaseStream.Flush();
+                using var signal=cancel.Token.Register(()=>{
+                    try {sample.StandardInput.Close();}
+                    catch(Exception ex) when(ex is IOException or InvalidOperationException){}
+                });
+                JsonObject? result=null;
+                while(await sample.StandardOutput.ReadLineAsync(limit.Token) is string line){
+                    if(JsonNode.Parse(line) is not JsonObject data)throw new IOException("无法核对采样进度。");
+                    if(data["finished"]?.GetValue<bool>()==true){result=data;break;}
+                    progress(data["saved"]!.GetValue<int>(),data["elapsedMs"]!.GetValue<int>());
+                }
+                await sample.WaitForExitAsync(limit.Token);
+                if(sample.ExitCode!=0||result==null)throw new IOException("采样中断，请在记录目录核对已保存的图片。");
+                result["folder"]=id;
+                return result;
+            }finally{
+                if(!sample.HasExited){
+                    sample.Kill(entireProcessTree:true);
+                    await sample.WaitForExitAsync();
+                }
+            }
+        }catch(OperationCanceledException){
+            throw new IOException("只读采样超时，已请求停止。");
+        }finally{probing=false;sampling=null;}
+    }
+}
+
+public partial class Shell
+{
+    void AddSampleButton(WrapPanel row)
+    {
+        var sample=new Button{Content="补给采样",Margin=new Thickness(10,0,0,0),
+            ToolTip="手动游玩时，短时只读记录 MuMu 0 号机的补给画面。需另行确认。"};
+        var active=false;
+        sample.Click+=async (_,_)=>{
+            if(active){
+                sample.Content="正在停止";sample.IsEnabled=false;
+                control.StopSampling();
+                return;
+            }
+            if(preview||busy||running||closing||Replay||!Equipped)return;
+            if(Device!="adb"||port!="16384"){
+                MessageBox.Show(this,"请先选择 MuMu 0 号机，端口 16384。","补给采样");
+                return;
+            }
+            if(MessageBox.Show(this,
+                "请在手动游玩的道具补给出现时开始。采样期间由你自己选择、确认并查看装备栏。\n\n"+
+                "仅从已连接的 MuMu 0 号机读取官服游戏画面，最多 45 秒、90 帧或 128 MB。完整截图可能包含昵称等信息，保存在本机记录目录的 supply-samples 中，不上传。切出游戏会停止，短暂弹窗仍可能被记录。\n\n"+
+                "不会点击、匹配或更改停止标记。现在开始采样？",
+                "补给采样",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+            if(busy||running||closing)return;
+            active=busy=true;live=null;target="";Buttons();sample.Content="停止采样";
+            LampState("只读采样");
+            try{
+                var result=await control.SampleSupply((n,ms)=>{
+                    sample.Content=$"停止采样 · {n} 张 · {Math.Max(0,45-ms/1000)} 秒";
+                });
+                if(closing)return;
+                var saved=result["saved"]?.GetValue<int>()??0;
+                var text=Val(result,"message")+(saved>0?
+                    $"\n已保存 {saved} 张。请点「打开记录目录」，进入 supply-samples\\{Val(result,"folder")}。":"\n未保存画面。");
+                Log(text);
+                MessageBox.Show(this,text,"补给采样");
+            }catch(Exception ex){if(!closing)Problem(ex);}
+            finally{
+                active=busy=false;sample.IsEnabled=true;sample.Content="补给采样";
+                if(!closing){LampState("待机");Buttons();}
+            }
+        };
+        row.Children.Add(sample);
+    }
+}

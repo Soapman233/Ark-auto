@@ -1,9 +1,9 @@
 # Validate the exact single-file release using an isolated offline extraction.
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$name='ArkAuto-Joint062-Alliance13-win-x64'
+$name='ArkAuto-Joint063-Alliance13-win-x64'
 $exe="$root/dist/$name.exe"
-$replaysDir="$root/runs/desktop/assessment062"
+$replaysDir="$root/runs/desktop/assessment063"
 $output="$replaysDir/bundle"
 $null=New-Item -ItemType Directory -Path $output -Force
 $check=New-Item -ItemType Directory -Path "$root/.runtime/verify-alliance-$([guid]::NewGuid().ToString('N'))"
@@ -40,8 +40,8 @@ try {
         $modules.Name -notcontains 'desktop_final_guard.py' -or
         $modules.Name -notcontains 'desktop_reverse.py' -or
         $modules.Name -notcontains 'desktop_tactic_clock.py' -or
-        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.6.2') {throw 'Wrong build or missing recovery module'}
-    foreach ($module in 'control','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
+        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.6.3') {throw 'Wrong build or missing recovery module'}
+    foreach ($module in 'control','supply_capture','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
                         'mumu_supply_view','mumu_supply_policy','phase_watch') {
         if ($modules.Name -notcontains "desktop_$module.py") {throw "Missing desktop_$module.py"}
     }
@@ -59,7 +59,7 @@ try {
     $startedAt=[DateTime]::UtcNow
     $tests=@(
         'lifecycle','elite_guard','reverse_funds','course_worker --native-deployment',
-        'hand_scan','hand_scan --replay','shop_recovery','shop_guard62',
+        'supply_capture','supply_capture --replay','hand_scan','hand_scan --replay','shop_recovery','shop_guard62',
         'ready_deadline','opening','opening --frames',
         'phase_watch','phase_watch --frames','mumu_supply_view','mumu_supply_view --frames',
         'mumu_supply_policy','mumu_supply_policy --policy',
@@ -102,6 +102,13 @@ try {
        $lesson.verifiedDeployment -ne $false -or $lesson.drag[-1][0] -ne 'up' -or $lesson.drag[-1][1] -ne 'foreignHeld'){
         throw 'Expected one cancelled offline deployment without a repeated request'
     }
+    $sampleFile="$replaysDir/supply-samples/bundle.json"
+    if ((Get-Item -LiteralPath $sampleFile).LastWriteTimeUtc -lt $startedAt) {throw 'Stale sample check'}
+    $sample=Get-Content -LiteralPath $sampleFile -Raw -Encoding utf8|ConvertFrom-Json
+    if ($sample.offline -ne $true -or $sample.deviceInputs -ne 0 -or $sample.verifiedLive -ne $false -or
+        $sample.rows.Count -ne 2 -or ($sample.rows.seconds -join ',') -ne '20,15' -or
+        $sample.rows[0].taken.Count -ne 0 -or ($sample.rows[1].taken -join ',') -ne '0,3' -or
+        @($sample.rows|Where-Object ready -ne $false).Count -ne 0) {throw 'Incorrect read-only samples'}
     $handFile="$replaysDir/hand-scan/bundle.json"
     if ((Get-Item -LiteralPath $handFile).LastWriteTimeUtc -lt $startedAt) {throw 'Stale hand scan'}
     $scanCheck=Get-Content -LiteralPath $handFile -Raw -Encoding utf8|ConvertFrom-Json
@@ -262,7 +269,7 @@ try {
     }
     $summary=[ordered]@{offline=$true;verifiedLive=$false;deviceInputs=0;version=(Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion
         exe=$name+'.exe';sha256=(Get-FileHash -LiteralPath $exe).Hash;zipSha256=(Get-FileHash -LiteralPath "$root/dist/$name.zip").Hash
-        guardedSupplyRoutes=$route.cases.Count;unsupportedSupplyAttempts=$route.attempts;handScanEqual=$scanCheck.equal
+        manualSampleFrames=$sample.rows.Count;guardedSupplyRoutes=$route.cases.Count;unsupportedSupplyAttempts=$route.attempts;handScanEqual=$scanCheck.equal
         soloSnapshots=$archive.decisions;reverseRequests=$info.reverseRequests;reverseReplays=$bridge.rows.Count;reverseCommands=($bridge.rows|Measure-Object actions -Sum).Sum
         modeSamples=$scan.samples.Count;rewardCases=$reward.rows.Count;rewardDuplicates=$reward.duplicates;lateTacticClicks=$tactics.delayed.taps.Count
         receiptFaults=$fault.rows.Count;invalidSuccessLogs=$fault.invalidSuccessLogs;repeatedPicks=$fault.repeatedPicks;retargetedPicks=$fault.retargetedPicks

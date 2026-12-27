@@ -26,6 +26,7 @@ import ladder_recovery as recovery
 from test_desktop_facing_session import worker_session
 from harness import live
 from harness.adapters.alpha import AlphaBackend
+from harness.core.actions import ACT
 from harness.core.checkpoint import restore_track, load_checkpoint
 from harness.screen.read import shop_reward_choices
 
@@ -271,22 +272,26 @@ class RecoveryTests(unittest.TestCase):
                 patch("desktop_shop.clear_paid_shop",return_value=True):
             self.assertTrue(recovery._recover(app,recovery._SelectedOnly(buy,False),app.guard.check))
         app.observed = latest
+        row = self.force_rescan(app, after or before)
+        app.ready_battle.assert_not_called()
+        app.model_state = deepcopy(latest)
+        return app,row,uid
+
+    def force_rescan(self, app, reserve):
         # Hold all eight deployed cards fixed. Only the reserve slot is disputed.
         scan = inventory(app)
         scan["remaining"] = 0
         scan["board"] = [dict(row=p["row"],col=p["col"],id=p["id"],candidateIds=[p["id"]],
                               facing=p["dir"],kind="chess") for p in app.track.to_screen()["self"]["board"]]
-        scan["hand"][8].update(id=after or before,candidateIds=[after or before])
+        scan["hand"][8].update(id=reserve,candidateIds=[reserve])
         with patch("harness.screen.holdings.scan_holdings",return_value=scan) as read:
-            row = app.refresh_holdings(latest,dict(stageId=app.state.stage_id))
+            row = app.refresh_holdings(app.observed,dict(stageId=app.state.stage_id))
         self.assertEqual(read.call_args.kwargs["areas"],{"board","hand","temp"})
         self.assertEqual(read.call_args.kwargs["saved_ids"],{})
         self.assertTrue(row["shopReconciled"])
         self.assertFalse(app.state.dirty_areas)
         self.assertIsNone(app._shop_rescan)
-        app.ready_battle.assert_not_called()
-        app.model_state = deepcopy(latest)
-        return app,row,uid
+        return row
 
     def test_paid_reselection_requires_an_independently_verified_copy(self):
         def move(original, model, first, latest):
@@ -340,6 +345,114 @@ class RecoveryTests(unittest.TestCase):
                 app.row = dict(decision="prep",command=app.command,state=app.track.to_screen())
                 with self.assertRaisesRegex(ValueError,"身份冲突.*折光"):
                     protect_core(app)
+
+    def test_paid_copy_consumed_once_even_on_stale_shop(self):
+        def triple(*views):
+            for slots in views:
+                slots[3] = dict(slots[1])
+
+        for sold in (False, True):
+            with self.subTest(sold=sold):
+                app, scan, _ = self.paid_rescan(triple)
+                rows = [app.log.call_args.args[0], dict(decision="holdings refresh", round=7, result=scan)]
+                self.assertEqual(set(app._shop_copies), {2,3})
+                first = dict(decision="prep", round=7, command=dict(name="buy", slot=2),
+                             state=deepcopy(app.model_state), action="buy")
+                receipt = dict(submitted=not sold, slot=2, round=7, fundsBefore=2)
+                if sold:
+                    receipt["reason"] = "sold"
+                with patch("harness.screen.shop.buy_slot", return_value=receipt) as send, \
+                        patch.object(app, "record_gain", return_value=True) as gain:
+                    first["result"] = app._buy(ACT["BUY"]+2, app.model_state)
+                    self.assertEqual(first["result"], receipt)
+                    self.assertEqual(set(app._shop_copies), {3})
+                    self.assertEqual(gain.call_count, int(not sold))
+                    # New observations can retain a stale listing before or
+                    # after recognition of the debit. Neither restores it.
+                    with patch.object(live.Live, "io_read"):
+                        for funds in (2, 0, 0):
+                            app.observed = deepcopy(first["state"])
+                            app.observed["self"]["funds"] = funds
+                            ShopRecovery.io_read(app, "Screen.ReadPreparation")
+                            self.assertTrue(repeats_paid(app, app.observed, 2))
+                            self.assertFalse(repeats_paid(app, app.observed, 3))
+                            with self.assertRaisesRegex(RuntimeError, "重复"):
+                                app._buy(ACT["BUY"]+2, app.observed, slot=2)
+                    send.assert_called_once()
+                    self.assertEqual(gain.call_count, int(not sold))
+                app.command = dict(name="buy", slot=2)
+                app.row = dict(first, command=app.command)
+                with patch.object(live.Live, "io_decide"):
+                    ShopRecovery.io_decide(app)
+                self.assertEqual(app.command, {"name":"ready"})
+                self.assertEqual(app.row["decisionSource"], "shop-guard")
+                self.assertTrue(_paid_guard_evidence([*rows, first, app.row]))
+                self.assertFalse(_paid_guard_evidence([*rows, first, deepcopy(first)]))
+                with patch("harness.screen.shop.buy_slot", return_value=dict(submitted=False)) as send:
+                    app._buy(ACT["BUY"]+3, app.model_state, slot=3)
+                    self.assertEqual(send.call_count, 1)
+                self.assertEqual(app._shop_copies, {})
+                app.state.round += 1
+                self.assertFalse(repeats_paid(app, app.model_state, 2))
+
+    def test_paid_copy_rescan_does_not_rearm_consumed_slot(self):
+        for unsent in (True, False):
+            with self.subTest(unsent=unsent):
+                app, _, _ = self.paid_rescan()
+                verified = app.log.call_args.args[0]["result"]["verifiedBoard"]
+                with patch("harness.screen.shop.buy_slot", return_value=dict(submitted=False, reason="sold"),
+                           side_effect=recovery._NoPurchaseInput() if unsent else None) as send:
+                    if unsent:
+                        with self.assertRaises(recovery._NoPurchaseInput):
+                            app._buy(ACT["BUY"]+2, app.model_state)
+                    else:
+                        app._buy(ACT["BUY"]+2, app.model_state)
+                    app._shop_rescan = ((app.state.game, app.state.round), verified, app.state.shop_level)
+                    app.mark_holdings_dirty("board", "hand", "temp")
+                    with self.assertRaisesRegex(RuntimeError, "重复"):
+                        app._buy(ACT["BUY"]+2, app.model_state)
+                    send.assert_called_once()
+                self.force_rescan(app, app.track.hand[8].id)
+                self.assertEqual(repeats_paid(app, app.observed, 2), not unsent)
+
+    def test_paid_copy_only_no_input_can_preserve_unchanged_quote(self):
+        for fault in ("unsent", "repriced", "rescan", "round", "selected", "uncertain", "gain"):
+            with self.subTest(fault=fault):
+                app, _, _ = self.paid_rescan()
+                quoted = dict(app._shop_copies)
+                self.assertEqual(set(quoted), {2})
+
+                def native(*args, **kwargs):
+                    # A re-entrant route cannot submit the same slot either.
+                    self.assertNotIn(2, app._shop_copies)
+                    with self.assertRaisesRegex(RuntimeError, "重复"):
+                        app._buy(ACT["BUY"]+2, app.model_state, slot=2)
+                    if fault == "gain":
+                        return dict(submitted=True, fundsBefore=2, slot=2, round=7)
+                    if fault == "selected":
+                        raise recovery._SelectedOnly(dict(slot=2), False)
+                    if fault == "uncertain":
+                        raise RuntimeError("unknown purchase result")
+                    if fault == "repriced":
+                        app.observed["self"]["shop"]["slots"][2]["price"] = 1
+                    if fault == "rescan":
+                        app._shop_copies = {}
+                    if fault == "round":
+                        app.state.round += 1
+                    raise recovery._NoPurchaseInput()
+
+                expected = (recovery._SelectedOnly if fault == "selected" else
+                            RuntimeError if fault in ("uncertain", "gain") else recovery._NoPurchaseInput)
+                with patch("harness.screen.shop.buy_slot", side_effect=native) as send, \
+                        patch.object(app, "record_gain", side_effect=RuntimeError("after submit")):
+                    with self.assertRaises(expected):
+                        app._buy(ACT["BUY"]+2, app.model_state, slot=2)
+                    send.assert_called_once()
+                self.assertEqual(app._shop_copies, quoted if fault == "unsent" else {})
+                if fault == "unsent":
+                    self.assertFalse(repeats_paid(app, app.model_state, 2))
+                elif fault != "round":
+                    self.assertTrue(repeats_paid(app, app.model_state, 2))
 
     def test_paid_target_rejected_at_inference_and_submission(self):
         app=self.make(deployed=8)

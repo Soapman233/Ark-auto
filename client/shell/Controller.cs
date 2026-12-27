@@ -8,7 +8,7 @@ using System.Text.RegularExpressions;
 
 namespace ArkAuto;
 
-internal sealed class Controller
+internal sealed partial class Controller
 {
     readonly string root, runs, python;
     readonly Window window;
@@ -424,6 +424,7 @@ internal sealed class Controller
     }
     public void Stop()
     {
+        StopSampling();
         if(worker==null)return;
         stopping=true;
         try { File.WriteAllText(Path.Combine(RunDir,"STOP"),""); }

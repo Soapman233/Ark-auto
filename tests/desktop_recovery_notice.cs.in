@@ -267,6 +267,193 @@ public partial class Shell {
         check("supply/restore",sequence.TaskbarItemInfo==null&&sequence.Desc.Text.Contains(unknownTurn));
     }
 
+    static bool Concealed(Shell ui,string raw)=>
+        !ui.Desc.Text.Contains(raw)&&!ui.Brief.Text.Contains(raw)&&!ui.CoreLine.Text.Contains(raw)&&
+        !ui.entries.Any(x=>x.Contains(raw));
+    static void CheckSupplySequences(Action<string,bool> check){
+        const string stopped="已收到停止请求";
+        // These are UI observations. A single stopped receipt cannot reconstruct an unseen error.
+        foreach(string device in new[]{"adb","pc"}){
+            foreach(bool peer in new[]{false,true}){
+                string cause=peer?teammate:unknownTurn;
+                string key="sequence/"+device+"/"+(peer?"peer":"unknown-turn");
+                var ui=SupplyWindow(device);
+                var first=SupplyRow("error",cause,true,device);
+                var finish=SupplyRow("stopped",stopped,false,device);
+                var initialJson=first.ToJsonString();
+                var finalJson=finish.ToJsonString();
+                ui.Tick(first);
+                var pending=(ui.lamp,ui.Brief.Text,ui.Desc.Text,ui.entries.Count);
+                for(int i=0;i<3;i++)ui.Tick(first);
+                check(key+"/waiting",ui.running&&ui.lamp=="等待退出"&&ui.poll.stops==0&&
+                    ui.TaskbarItemInfo==null&&Concealed(ui,cause)&&!ui.Desc.Text.Contains("请接手"));
+                check(key+"/stable",pending==(ui.lamp,ui.Brief.Text,ui.Desc.Text,ui.entries.Count)&&
+                    ui.calls.Count(x=>x=="history")==0&&ui.poll.starts==1);
+                ui.Tick(finish);
+                ui.Tick(finish);
+                string text=ui.Desc.Text;
+                check(key+"/record",ui.lamp=="已停止"&&text.Contains("停止前记录")&&
+                    text.Split(cause).Length==2&&text.IndexOf("停止前记录",StringComparison.Ordinal)<
+                    text.IndexOf(cause,StringComparison.Ordinal)&&text.Contains("勿重复操作")&&
+                    ui.entries.Count(x=>x.Contains(cause))==1);
+                check(key+"/no-retry",!text.Contains("请手动选择道具")&&!ui.entries.Any(x=>x.Contains("请手动选择道具"))&&
+                    !ui.running&&!ui.busy&&ui.closes==0&&ui.poll.stops==1&&
+                    ui.calls.Count(x=>x is "start" or "waitJoint")==1&&ui.calls.Count(x=>x=="history")==1&&
+                    !ui.calls.Contains("stop")&&first.ToJsonString()==initialJson&&finish.ToJsonString()==finalJson);
+            }
+            var early=SupplyWindow(device,early:SupplyRow("error",teammate,true,device));
+            check("sequence/first-"+device,early.running&&early.lamp=="等待退出"&&Concealed(early,teammate));
+            early.Tick(SupplyRow("stopped",stopped,false,device));
+            check("sequence/first-record-"+device,!early.running&&early.lamp=="已停止"&&
+                early.Desc.Text.Contains("停止前记录")&&early.Desc.Text.Contains(teammate)&&
+                !early.Desc.Text.Contains("请手动选择道具"));
+        }
+        var ordinary=SupplyWindow();
+        var wait=SupplyRow("running","等待队友选择",true);
+        for(int i=0;i<4;i++)ordinary.Tick(wait);
+        check("sequence/peer-wait",ordinary.running&&ordinary.lamp!="请接手"&&ordinary.TaskbarItemInfo==null&&
+            ordinary.entries.Count(x=>x.Contains("等待队友选择"))<=1&&
+            !ordinary.entries.Any(x=>x.Contains("请接手")||x.Contains("手动选择"))&&
+            ordinary.calls.SequenceEqual(new[]{"status","waitJoint","status","status","status","status"}));
+        ordinary.Tick(SupplyRow("stopped",stopped));
+        check("sequence/no-observed-error",ordinary.lamp=="已停止"&&!ordinary.Desc.Text.Contains("停止前记录")&&
+            !ordinary.Desc.Text.Contains("道具补给")&&!ordinary.Desc.Text.Contains("手动选择"));
+        var direct=SupplyWindow();
+        direct.Tick(SupplyRow("error",teammate,true));
+        direct.Tick(SupplyRow("error",teammate));
+        string advice=direct.Desc.Text;
+        int prior=advice.IndexOf("上次画面为队友决策",StringComparison.Ordinal);
+        check("sequence/peer-exit",prior>=0&&prior<advice.IndexOf("请手动选择道具",StringComparison.Ordinal)&&
+            advice.Contains("轮到自己")&&advice.Contains("勿补点")&&advice.Split(teammate).Length==2&&
+            direct.lamp=="请接手"&&!direct.running&&direct.closes==0);
+        var clicked=SupplyWindow();
+        clicked.Tick(SupplyRow(active:true));
+        clicked.StartClick(clicked,new RoutedEventArgs());
+        clicked.Tick(SupplyRow("stopped",stopped));
+        check("sequence/stop-button",clicked.lamp=="已停止"&&clicked.Desc.Text.Contains("停止前记录")&&
+            clicked.Desc.Text.Contains(unknownTurn)&&!clicked.Desc.Text.Contains("请手动选择道具")&&
+            clicked.calls.SequenceEqual(new[]{"status","waitJoint","status","stop","status","history"}));
+    }
+
+    static void CheckSupplyIsolation(Action<string,bool> check){
+        const string stopped="已收到停止请求";
+        foreach(var (device,reason) in new[]{("pc","游戏窗口已失焦或变更，已停止"),
+                                             ("adb","模拟器当前前台不是官服明日方舟，已停止")}){
+            var ui=SupplyWindow(device);
+            ui.StartClick(ui,new RoutedEventArgs());
+            ui.Tick(SupplyRow("stopped",reason,false,device));
+            check("sequence/stop-and-focus-"+device,ui.lamp=="已停止"&&!ui.running&&ui.closes==0&&
+                ui.Desc.Text.Contains(reason)&&ui.calls.Count(x=>x=="stop")==1&&ui.poll.stops==1);
+        }
+        var transitional=SupplyWindow();
+        transitional.Tick(SupplyRow(active:true));
+        transitional.Tick(SupplyRow("stopped",stopped,true));
+        bool concealed=transitional.running&&transitional.lamp=="等待退出"&&Concealed(transitional,unknownTurn);
+        transitional.Tick(SupplyRow("stopped",stopped));
+        check("sequence/stop-active-before-exit",concealed&&!transitional.running&&transitional.lamp=="已停止"&&
+            transitional.closes==0&&transitional.Desc.Text.Contains("停止前记录")&&
+            transitional.Desc.Text.Split(unknownTurn).Length==2&&!transitional.Desc.Text.Contains("请手动选择道具"));
+        foreach(string state in new[]{"unknown","interrupted","stopped"}){
+            var ui=SupplyWindow();
+            ui.Tick(SupplyRow(active:true));
+            ui.StartClick(ui,new RoutedEventArgs());
+            var final=SupplyRow(state,stopped);
+            if(state=="stopped")final["session"]="foreign";
+            ui.Tick(final);
+            check("sequence/stop-unverified-"+state,!ui.running&&ui.lamp=="待核对"&&ui.closes==0&&
+                !ui.Desc.Text.Contains("已停止接管")&&Concealed(ui,unknownTurn)&&ui.poll.stops==1);
+        }
+        foreach(string variant in new[]{"button","message","reason"}){
+            var ui=SupplyWindow();
+            var row=SupplyRow();
+            if(variant=="button")ui.StartClick(ui,new RoutedEventArgs());
+            else{
+                row["state"]="stopped";
+                row["message"]=variant=="message"?unknownTurn:stopped;
+                row["stopReason"]=variant=="message"?stopped:unknownTurn;
+            }
+            ui.Tick(row);
+            string text=ui.Desc.Text;
+            check("sequence/combined-"+variant,ui.lamp=="已停止"&&ui.closes==0&&text.Contains("停止前记录")&&
+                text.Contains("勿重复操作")&&text.Split(unknownTurn).Length==2&&!text.Contains("请手动选择道具")&&
+                (variant=="button"||text.Split(stopped).Length==2)&&ui.entries.Count(x=>x.Contains(unknownTurn))==1);
+        }
+        const string mask="已请求停止，等待进程退出…";
+        foreach(string variant in new[]{"requested","not-requested","different-message"}){
+            var ui=SupplyWindow();
+            ui.Tick(SupplyRow(active:true));
+            if(variant!="not-requested")ui.StartClick(ui,new RoutedEventArgs());
+            ui.Tick(SupplyRow("error",variant=="different-message"?"等待进程退出":mask,true));
+            bool pendingSafe=Concealed(ui,unknownTurn)&&ui.running;
+            ui.Tick(SupplyRow("stopped",stopped));
+            check("sequence/mask-"+variant,pendingSafe&&!ui.running&&ui.closes==0&&
+                (variant=="requested"?ui.Desc.Text.Contains("停止前记录")&&ui.Desc.Text.Contains(unknownTurn):
+                Concealed(ui,unknownTurn)));
+        }
+        foreach(string variant in new[]{"session","clientVersion","mode","device","buildId","unverified","absent"}){
+            foreach(bool firstInvalid in new[]{true,false}){
+                var ui=SupplyWindow();
+                var first=SupplyRow(active:true);
+                var last=SupplyRow("stopped",stopped);
+                var bad=firstInvalid?first:last;
+                if(variant=="absent")bad.Remove("session");
+                else if(variant=="unverified")bad["unverified"]=true;
+                else bad[variant]="different";
+                ui.Tick(first);
+                ui.Tick(last);
+                check("sequence/invalid-"+(firstInvalid?"first-":"last-")+variant,
+                    !ui.running&&ui.closes==0&&Concealed(ui,unknownTurn)&&!ui.Desc.Text.Contains("停止前记录"));
+            }
+        }
+        foreach(string variant in new[]{"foreign","unverified","running","new-round","other-error","settlement"}){
+            var ui=SupplyWindow();
+            ui.Tick(SupplyRow(active:true));
+            var final=SupplyRow("stopped",stopped);
+            if(variant=="foreign"||variant=="unverified"){
+                var stale=SupplyRow("error",teammate,true);
+                if(variant=="foreign")stale["session"]="elsewhere";
+                else stale["unverified"]=true;
+                ui.Tick(stale);
+            }
+            if(variant=="running")ui.Tick(SupplyRow("running","正在战斗",true));
+            if(variant=="new-round")final["round"]=6;
+            if(variant=="other-error")final=SupplyRow("error","等待开局超时，未提交匹配");
+            if(variant=="settlement")final=SupplyRow("done","本局已完成");
+            ui.Tick(final);
+            check("sequence/discard-"+variant,Concealed(ui,unknownTurn)&&Concealed(ui,teammate)&&
+                ui.closes==(variant=="settlement"?1:0)&&!ui.running&&!ui.Desc.Text.Contains("停止前记录"));
+        }
+        var next=SupplyWindow();
+        next.Tick(SupplyRow(active:true));
+        next.Tick(SupplyRow("interrupted","控制进程已退出，未收到结算回执。"));
+        next.startResult=new JsonObject{["active"]=true,["session"]="next-run"};
+        next.StartFixture(true);
+        var second=SupplyRow("stopped",stopped);
+        second["session"]="next-run";
+        next.Tick(second);
+        check("sequence/new-run",next.poll.starts==2&&next.poll.stops==2&&next.closes==0&&
+            next.lamp=="已停止"&&Concealed(next,unknownTurn)&&!next.Desc.Text.Contains("停止前记录"));
+
+        foreach(string variant in new[]{"current","absent","invalid","foreign","unverified","other-build"}){
+            var ui=SupplyWindow();
+            var battle=SupplyRow("running","正在战斗",true);
+            if(variant!="absent")battle["updatedAt"]="2026-12-27T10:00:11+08:00";
+            if(variant=="invalid")battle["updatedAt"]="bad 10:00:11";
+            if(variant=="foreign")battle["session"]="different";
+            if(variant=="other-build")battle["buildId"]="older";
+            if(variant=="unverified")battle["unverified"]=true;
+            ui.Tick(battle);
+            var screen=(ui.CoreLine.Text,ui.entries.Count);
+            ui.Tick(battle);
+            bool timeShown=ui.CoreLine.Text.Contains("上次回执")&&ui.CoreLine.Text.Contains("10:00:11");
+            check("sequence/clock-"+variant,ui.running&&ui.closes==0&&ui.TaskbarItemInfo==null&&
+                (variant=="current"?timeShown:!ui.CoreLine.Text.Contains("10:00:11"))&&
+                !(ui.Desc.Text+ui.CoreLine.Text+string.Join("",ui.entries)).Contains("卡死")&&
+                screen==(ui.CoreLine.Text,ui.entries.Count)&&
+                ui.calls.SequenceEqual(new[]{"status","waitJoint","status","status"}));
+        }
+    }
+
     public static string[] RunTests() {
         var cases=new List<string>();
         var failures=new List<string>();
@@ -556,6 +743,8 @@ public partial class Shell {
         Check("history/unverified",notice.Contains("无法核实")&&!notice.Contains("已完成")&&
             !notice.Contains("untrusted")&&uncertain.ToJsonString()==snapshot);
         CheckSupply(Check);
+        CheckSupplySequences(Check);
+        CheckSupplyIsolation(Check);
         if(failures.Count>0)throw new Exception("Recovery checks failed: "+string.Join(", ",failures));
         return cases.ToArray();
     }

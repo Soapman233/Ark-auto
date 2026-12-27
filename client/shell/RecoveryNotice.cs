@@ -8,6 +8,7 @@ public partial class Shell
     string runSession="",runMode="",runDevice="";
     bool stopRequested,updatingStatus;
     TaskbarItemInfo? handoffBadge;
+    (string Text,JsonNode? Round)? pendingSupply;
 
     static bool Exited(JsonObject row)=>row["active"] is JsonValue active&&active.TryGetValue<bool>(out var value)&&!value;
     static bool ReportFlag(JsonNode row,string key)=>row[key] is JsonValue item&&item.TryGetValue<bool>(out var value)&&value;
@@ -23,6 +24,10 @@ public partial class Shell
         runDevice=Device;runMode=mode;
         stopRequested=false;lastReport="";
         running=!Exited(result);
+        if(handoffBadge!=null&&TaskbarItemInfo==handoffBadge)TaskbarItemInfo=null;
+        handoffBadge=null;
+        pendingSupply=null;
+        if(running)ObserveSupplyExit(result);
     }
 
     // Status identifies the worker. History also checks the request directory.
@@ -33,7 +38,13 @@ public partial class Shell
         ReportText(row,"device")==device&&ReportText(row,"mode")==mode&&ReportText(row,"clientVersion")==version&&
         ReportText(row,"buildId")==buildId&&!Unverified(row);
 
-    const string SupplyAdvice="助手已停止接管。请查看游戏画面。\n队友选择时请等待。轮到自己且确认尚未提交时，请手动选择道具并确认到账。\n已提交或无法确定时请勿补点，勿重复提交。";
+    const string SupplyAdvice="队友选择时请等待。轮到自己且确认尚未提交时，请手动选择道具并确认到账。\n已提交或无法确定时请勿补点，勿重复提交。";
+    const string StoppedAdvice="已停止接管，不会自动恢复。请核对游戏画面和最后一次操作，勿重复操作。";
+    const string PreviousSupply="\n停止前记录（仅供核对）　";
+    static bool RequestedStop(string text)=>text is "已收到停止请求" or "已按请求停止。";
+    static bool PlainStop(JsonObject row)=>ReportText(row,"state")=="stopped"&&
+        RequestedStop(ReportText(row,"message"))&&row["stopReason"]==null;
+    bool CurrentRun(JsonObject row)=>MatchesRun(row,runSession,runDevice,runMode,Program.Version,Program.BuildId(packageRoot));
     // These older errors name the screen, but establish neither turn nor submission.
     static bool LegacySupply(string text)=>text is "Timed out waiting for the next screen after equipmentSelection"
         or "No equipment offer could be identified" or "机密商店无法核实本人选择，请接手"
@@ -52,21 +63,40 @@ public partial class Shell
 
     static bool PendingExit(JsonObject row)=>ReportText(row,"state") is "done" or "stopped" or "error" or "interrupted" or "unknown";
 
+    // Never promote an earlier error to a live instruction. Controller.Status
+    // temporarily masks the message while a user stop is in progress.
+    void ObserveSupplyExit(JsonObject row)
+    {
+        if(!ReportFlag(row,"active")||ReportText(row,"state") is not ("error" or "stopped")||!CurrentRun(row)){
+            pendingSupply=null;
+            return;
+        }
+        var cause=SupplyCause(row);
+        if(cause.Length>0){
+            pendingSupply=(cause,row["round"]?.DeepClone());
+            return;
+        }
+        var masked=stopRequested&&ReportText(row,"message")=="已请求停止，等待进程退出…"&&row["stopReason"]==null;
+        if(!(masked||PlainStop(row))||!SameSupplyRound(row))pendingSupply=null;
+    }
+
+    bool SameSupplyRound(JsonObject row)=>pendingSupply?.Round==null||row["round"]==null||
+        JsonNode.DeepEquals(pendingSupply.Value.Round,row["round"]);
+
     // Prewarm may invite matching. A supply error must never invite input
     // before the controller explicitly confirms that the worker has exited.
     bool CanShowProgress(JsonObject row)
     {
+        ObserveSupplyExit(row);
         var supply=SupplyText(ReportText(row,"message"))||SupplyText(ReportText(row,"stopReason"));
-        if(Unverified(row)||supply&&(SupplyCause(row)==""||
-            !MatchesRun(row,runSession,runDevice,runMode,Program.Version,Program.BuildId(packageRoot)))){
+        if(Unverified(row)||supply&&(SupplyCause(row)==""||!CurrentRun(row))){
             Brief.Text="回执待核对";
             Desc.Text="尚未确认控制进程退出，请勿重复操作。";CoreLine.Text="";
             return false;
         }
         // RenderJoint can consume a terminal receipt before UpdateStatus renders details.
         if(jointPlan!=null&&PendingExit(row))RenderRunDetails(row,true);
-        return !ReportFlag(row,"waitingBriefing")||jointPlan!=null&&runMode=="joint"&&
-            MatchesRun(row,runSession,runDevice,runMode,Program.Version,Program.BuildId(packageRoot));
+        return !ReportFlag(row,"waitingBriefing")||jointPlan!=null&&runMode=="joint"&&CurrentRun(row);
     }
 
     bool HistoryConfirms(JsonArray records)
@@ -97,12 +127,23 @@ public partial class Shell
                 return ("已停止","已收到结算回执，请在「运行记录」核对结果，勿重复操作。\n退出前记录　"+stop,false);
             var detail=reason.Length>0?reason:supply;
             if(stop.Length>0&&!detail.Contains(stop,StringComparison.Ordinal))detail+="\n"+stop;
-            var warning=LegacySupply(supply)?"无法核实道具补给的选择轮次和提交结果。\n":"";
-            return (stopping||state=="stopped"||s["stopReason"]!=null?"已停止":"请接手",
-                warning+SupplyAdvice+"\n退出前记录　"+detail,false);
+            if(stopping||RequestedStop(reason)||RequestedStop(stop))
+                return ("已停止",StoppedAdvice+PreviousSupply+detail,false);
+            var context=supply.StartsWith("道具补给由队友决策中，",StringComparison.Ordinal)
+                ?"上次画面为队友决策，请核对当前回合。"
+                :LegacySupply(supply)?"无法核实道具补给的选择轮次和提交结果。":"请查看游戏画面。";
+            return (state=="stopped"||s["stopReason"]!=null?"已停止":"请接手",
+                "助手已停止接管。"+context+"\n"+SupplyAdvice+"\n退出前记录　"+detail,false);
         }
         if(state=="done"&&!MatchesRun(s,session,device,mode,version,buildId))
             return ("待核对","结算回执与本次任务无法核对。"+review,false);
+        if((state=="stopped"||s["stopReason"]!=null)&&!MatchesRun(s,session,device,mode,version,buildId))
+            return ("待核对","无法核实本次任务的停止回执。"+review,false);
+        if(PlainStop(s))return ("已停止",StoppedAdvice,false);
+        if(stopping&&state=="stopped"&&reason.Length>0&&s["stopReason"]==null)
+            return ("已停止",StoppedAdvice+"\n停止原因　"+reason,false);
+        if(state is not ("done" or "stopped" or "error"))
+            return ("待核对","任务已退出，未能核实结束回执。"+review,false);
         if(stopping||s["stopReason"]!=null){
             var cause=ReportText(s,"stopReason").Trim().TrimEnd('。');
             return ("已停止",(cause.Length>0?cause+"。":"已停止接管。")+
@@ -116,15 +157,13 @@ public partial class Shell
             };
         }
         return (state,reason) switch {
-            ("stopped","已收到停止请求" or "已按请求停止。")=>("已停止","已停止接管，不会自动恢复。请手动核对本局。",false),
             ("stopped","游戏窗口已失焦或变更，已停止")=>("请接手","游戏已失焦或窗口已变更。请核对原窗口和最后一次操作，勿重复点击。"+read,false),
             ("stopped" or "error","模拟器当前前台不是官服明日方舟，已停止")=>("请接手","模拟器前台已变化。请先核对原窗口和本局画面，勿重复操作。"+read,false),
             ("error","等待开局超时，未提交匹配")=>("等待超时","助手已停止等待。请核对是否已手动匹配，勿重复匹配。",false),
             ("error","Ready round changed or unreadable")=>("请接手","未核实本回合就绪。请查看倒计时和就绪状态，勿重复点击。",false),
             ("error",_) when reason.StartsWith("Purchase confirmation did not open",StringComparison.Ordinal)=>
                 ("请接手","购卡结果待核对。请先检查资金、手牌和确认框，勿重复购买。",false),
-            ("error" or "stopped",_)=>("请接手","接管已结束。"+review+read,false),
-            _=>("待核对","未能核实结束回执。"+review,false)
+            _=>("请接手","接管已结束。"+review+read,false)
         };
     }
 
@@ -143,6 +182,7 @@ public partial class Shell
         if(!running){
             Brief.Text=supply?"道具补给 · "+label:label;
             Desc.Text=advice;
+            Desc.ToolTip=null;
             CoreLine.Text="";
         }
         if(!running&&!preview&&!closing&&(Device=="pc"||supply)&&WindowState==WindowState.Minimized&&TaskbarItemInfo==null)
@@ -168,7 +208,13 @@ public partial class Shell
         var finalStyle=Val(s,"style")==""?plan??Id(Current):Val(s,"style");
         Brief.Text=Val(ReportStyle(finalStyle),"name")+"   ·   "+(active?"运行中":"已结束");
         Desc.Text="操作回执 "+(s["actions"]??0)+"　流派改购 "+(s["biases"]??0)+"　最近推理 "+(s["inferMs"]?.ToString()??"—")+" ms";
-        CoreLine.Text=Words([ReverseMetrics(s),Val(s,"squad10Summary"),Val(s,"alliance13Summary"),SessionMetrics(s),Val(s,"styleSummary"),preferReward?"免费招募改选 "+(s["rewardBiases"]??0):""],"\n");
+        // The time of a receipt is not evidence that the worker is stuck.
+        var last="";
+        if(active&&runMode=="joint"&&ReportText(s,"state")=="running"&&ReportText(s,"message")=="正在战斗"&&
+           CurrentRun(s)&&DateTimeOffset.TryParseExact(ReportText(s,"updatedAt"),"yyyy-MM-dd'T'HH:mm:sszzz",
+               System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.None,out var stamp))
+            last=$"上次回执 {stamp:HH:mm:ss} · 正在战斗\n若画面长时间不变，请先停止接管，确认退出后再操作。";
+        CoreLine.Text=Words([last,ReverseMetrics(s),Val(s,"squad10Summary"),Val(s,"alliance13Summary"),SessionMetrics(s),Val(s,"styleSummary"),preferReward?"免费招募改选 "+(s["rewardBiases"]??0):""],"\n");
     }
 
     async Task FinishRun(JsonObject status)
@@ -177,6 +223,11 @@ public partial class Shell
         var notice=RecoveryNotice(status,stopping||stopRequested,runSession,runDevice,runMode,
             Program.Version,Program.BuildId(packageRoot));
         var supply=notice.Label!="待核对"&&SupplyCause(status)!="";
+        if(pendingSupply is {} previous&&PlainStop(status)&&CurrentRun(status)&&SameSupplyRound(status)){
+            notice=("已停止",StoppedAdvice+PreviousSupply+previous.Text,false);
+            supply=true;
+        }
+        pendingSupply=null;
         var wasRunning=running;
         poll.Stop();running=stopping=awaitingJoint=false;
         var wasBusy=busy;busy=true;

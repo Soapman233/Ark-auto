@@ -22,6 +22,29 @@ REQUEST = dict(device="adb", token="127.0.0.1:16384", mode="solo", modeId="mode_
 
 
 class LifecycleTests(unittest.TestCase):
+    def test_supply_stop_race_preserves_original_handoff_without_credit(self):
+        peer = "道具补给由队友决策中，已占 2 格，余 15 秒。尚未验证本人确认页，请接手"
+        unknown = "道具补给未核实本人回合，未点击，请手动接手选择并确认到账"
+        stop = "已收到停止请求"
+        for device,mode,reason,logged in (("adb","joint",peer,True), ("adb","joint",unknown,False),
+                                          ("adb","joint","",False), ("adb","solo",peer,True),
+                                          ("pc","joint",peer,True)):
+            def replay(req, report, guard):
+                guard.reason = stop
+                if logged:
+                    report.observe(dict(screen="equipmentSelection",decision="stop",error=reason))
+                raise RuntimeError(stop if logged or not reason else reason)
+            with self.subTest(device=device,mode=mode,reason=reason), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(worker.Guard, "check"), patch.object(worker.Guard, "watch_owner"), \
+                    patch.object(worker.desktop_control,"claim"), patch.object(worker,"launch",side_effect=replay):
+                self.assertEqual(worker.run(dict(REQUEST,device=device,mode=mode),Path(tmp)),0)
+                row=json.loads((Path(tmp)/"status.json").read_bytes())
+                preserve = device=="adb" and mode=="joint" and reason
+                self.assertEqual(row["state"],"stopped")
+                self.assertEqual(row["message"],reason if preserve else stop)
+                self.assertEqual(row.get("stopReason"),stop if preserve else None)
+                self.assertFalse(row.get("supplyHandoffs"))
+
     def test_portrait_gate(self):
         for band in (None, "", "band_bonus"):
             result = dict(ready=True, message="整备")

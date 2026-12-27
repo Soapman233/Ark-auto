@@ -61,6 +61,20 @@ class Frame:
         return [NS(text="标准模拟", score=.999)]
 
 
+class Recognition(list):
+    """Nested MAA callbacks expose a node ID and its recognition rows."""
+    def __init__(self, index, detail):
+        super().__init__([detail])
+        self.reco_id = 10 + index
+
+
+def resource(name):
+    if name != "Battle.ClickReady":
+        return dict(next=[])
+    return dict(next=[], repeat=1, pre_delay=0,
+                action=dict(type="Click", param=dict(target="Battle.ReadyOnce", target_offset=[0]*4)))
+
+
 class Bridge(live.Live):
     """Inject the job at the Maa boundary. Keep run_navigation and receipt intact."""
     def __init__(self, clock, hud, terminal, rnd, task, completed):
@@ -73,13 +87,14 @@ class Bridge(live.Live):
         self.report = worker.Report(None, dict(self.req, session="SYNTHETIC"))
         self.report.write = Mock()
         self.clock, self.track = Mock(), NS(deployed_chess_count=lambda: 1)
-        self.calls, self.clicks, self.events = 0, 0, []
+        self.calls, self.clicks, self.confirms, self.events = 0, 0, 0, []
+        self.fault = None
         self.now, self.hud, self.terminal = clock, hud, terminal
         self.end_round, self.end_task, self.completed = rnd, task, completed
         self.slots, self.catalog_dir = {"buttons": {}}, None
         self.nav = NS(active=None)
         self.tasker = NS(screen_recognizers=NS(_recognizers={"ArkNavigation": self.nav},
-                         bind=self.bind, resource=NS(get_node_data=lambda key: {"next": []})))
+                         bind=self.bind, resource=NS(get_node_data=resource)))
 
     @contextmanager
     def bind(self, key, recognition):
@@ -103,23 +118,66 @@ class Bridge(live.Live):
     def job(self, tasker, entry, options):
         assert entry == "Battle.ReadyBattle" and tasker is self.tasker
         self.calls += 1
+        nodes = []
+        nested = isinstance(tasker, session._NestedTasks)
+        context = NS(get_hit_count=lambda name:sum(n.name==name for n in nodes), get_node_data=resource,
+                     tasker=NS(get_latest_node=lambda name:next(n for n in reversed(nodes) if n.name==name)))
 
         def invoke(kind, frame, ms, task=77):
             self.now.ms = ms
-            argv = NS(custom_recognition_param=json.dumps(kind), image=frame, task_detail=NS(task_id=task))
-            return self.nav.active.analyze(None, argv)
+            detail = NS(task_id=task, nodes=[] if nested else list(nodes))
+            argv = NS(custom_recognition_param=json.dumps(kind), image=frame, task_detail=detail)
+            return self.nav.active.analyze(context, argv)
 
-        nodes = []
         for i, name in enumerate(("Battle.ReadyOnce", "Battle.ClickReady")):
             frame = Frame(3, self.hud[i])
             invoke("preparation", frame, i*250)
-            observed = invoke("rememberRound", frame, 125 if not i else 500)
+            if i and self.fault == "disconnect":
+                watch.interrupt(self, dict(decision="disconnect"))
+            if i and self.fault == "changeClock":
+                self.state.clock_round = 4
+            if i and self.fault == "shorten":
+                self.state._deadline = self.now.perf_counter()+.2
+            if i and self.fault == "stop":
+                self.guard.check.side_effect = RuntimeError("stop")
+            press = 1125 if self.fault == "expiredClick" else 500
+            observed = invoke("rememberRound", frame, press if i else 125)
             if not observed:
                 return None
-            nodes.append(NS(name=name, completed=True, recognition=[observed.detail],
-                            action=NS(action="Click" if i else "DoNothing", success=True)))
+            nodes.append(NS(name=name, completed=True, node_id=i+1, recognition=Recognition(i, observed.detail),
+                            action=NS(name=name, action_id=20+i, action="Click" if i else "DoNothing", success=True)))
         self.clicks += 1
         assert options["Battle.ClickReady"]["timeout"] == 5500
+        if self.fault and self.fault.startswith("prompt"):
+            class Prompt(Frame):
+                hits = 0
+
+                def hit(frame, name):
+                    frame.hits += 1
+                    if self.fault == "promptDimSlow" and frame.hits == 2:
+                        self.now.ms += 330
+                    return name == "Battle.ReadyPrompt"
+
+                def text(frame, name, **kwargs):
+                    return "" if "Dim" in self.fault else super().text(name, **kwargs)
+
+                def rows(frame, name, **kwargs):
+                    if self.fault == "promptSlow":
+                        self.now.ms += 330
+                    if self.fault == "promptStop":
+                        self.guard.check.side_effect = RuntimeError("stop")
+                    if self.fault == "promptShorten":
+                        self.state._deadline = self.now.perf_counter()+.2
+                    return super().rows(name, **kwargs)
+
+            times = (1300, 1800) if self.fault=="promptRepeat" else (2500 if self.fault=="promptBoundary" else 2400,)
+            for ms in times:
+                answer = invoke("rememberRound", Prompt(3), ms)
+                if not answer:
+                    return None
+                self.confirms += 1
+                nodes.append(NS(name="Battle.ConfirmReady", completed=True, recognition=[],
+                                action=NS(action="Click", success=True)))
         # Explicitly permit a delayed callback in the fake port. The worker must
         # enforce its own time bound even if Maa reports the terminal as complete.
         after = Frame(self.end_round)
@@ -139,7 +197,7 @@ class Worker(worker.DesktopLive, desktop_draft.JointDraftMixin, desktop_supply.J
 
 class ReadyDeadline(unittest.TestCase):
     def run_case(self, *, before=4, hud=(4, 4), terminal=1250, rnd=3, task=77, completed=None,
-                 accepted=False, clicks=1, attached=False):
+                 accepted=False, clicks=1, attached=False, nested=False, fault=None, confirms=0):
         clock = Clock()
         with ExitStack() as stack:
             for mod in (worker, live, checkpoint, end_turn, desktop_clock):
@@ -147,6 +205,9 @@ class ReadyDeadline(unittest.TestCase):
             for mod in (watch, recovery):
                 stack.enter_context(patch.object(mod, "perf_counter", clock.perf_counter))
             w = Worker(clock, hud, terminal, rnd, task, completed)
+            w.fault = fault
+            if nested:
+                w.tasker = session._NestedTasks(NS(), w.tasker.screen_recognizers)
             if attached:
                 # Mid-round attach with no trusted observation yet. The nominal
                 # clock has already run down while obtaining the first view.
@@ -179,6 +240,10 @@ class ReadyDeadline(unittest.TestCase):
             self.assertEqual(w._ready_attempt, (7, 3))
             self.assertIsNone(w.tasker.screen_recognizers.desktop_ready_proof)
             self.assertIsNone(w.tasker.screen_recognizers.desktop_ready_limit)
+            self.assertIsNone(w.tasker.screen_recognizers.desktop_ready_check)
+            self.assertEqual(w.confirms, confirms)
+            # A cleared stop must not re-arm the original request.
+            w.guard.check.side_effect = None
             with self.assertRaisesRegex(RuntimeError, "不重复"):
                 w.flow("ready-battle", expected_round=3)
             self.assertEqual((w.calls, w.clicks), (1, clicks))
@@ -201,6 +266,21 @@ class ReadyDeadline(unittest.TestCase):
                     self.assertIsNone(w._desktop_first_prep)
             self.assertEqual(w.state.round, 3)
             return w
+
+    def test_ready_063_click_rechecks_after_recognition(self):
+        for nested in (False, True):
+            for fault in ("expiredClick", "changeClock", "shorten", "disconnect", "stop"):
+                with self.subTest(nested=nested, fault=fault):
+                    self.run_case(before=21, hud=(21, 21), clicks=0, nested=nested, fault=fault)
+
+    def test_ready_063_prompt_ocr_and_reentry(self):
+        for nested in (False, True):
+            for fault in ("promptBoundary", "promptDim", "promptSlow", "promptDimSlow",
+                          "promptRepeat", "promptStop", "promptShorten"):
+                with self.subTest(nested=nested, fault=fault):
+                    ok = fault in ("promptBoundary", "promptDim")
+                    self.run_case(before=21, hud=(21, 21), terminal=3200, accepted=ok,
+                                  confirms=int(ok or fault=="promptRepeat"), nested=nested, fault=fault)
 
     def test_attached_ready_keeps_original_ceiling(self):
         # R3's two fresh reads cannot revive the older 4.5 s deadline.

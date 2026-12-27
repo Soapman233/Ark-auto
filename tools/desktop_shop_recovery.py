@@ -413,11 +413,31 @@ class ShopRecovery:
         return result
 
     def _buy(self, a, st, *, slot=None):
-        if self._shop_rescan is not None or getattr(self, "_unconfirmed_card", None):
-            from harness.core.actions import ACT
-            if self._shop_rescan is not None or repeats_paid(self, st, a - ACT["BUY"] if slot is None else slot):
-                raise RuntimeError("已阻止重复点选未确认的商店卡牌")
-        return super()._buy(a, st, slot=slot)
+        if self._shop_rescan is not None:
+            raise RuntimeError("已阻止重复点选未确认的商店卡牌")
+        prior = getattr(self, "_unconfirmed_card", None)
+        if not prior or prior[:2] != (self.state.game, self.state.round):
+            return super()._buy(a, st, slot=slot)
+        from harness.core.actions import ACT
+        from ladder_recovery import _NoPurchaseInput
+        index = a - ACT["BUY"] if slot is None else slot
+        if type(index) is not int or index < 0 or repeats_paid(self, st, index):
+            raise RuntimeError("已阻止重复点选未确认的商店卡牌")
+        # Reserve this specific listing before entering native input. Submitted,
+        # sold and ambiguous failures all consume it, even on a stale re-read.
+        copies = getattr(self, "_shop_copies", {})
+        quote = copies.pop(index, None)
+        try:
+            return super()._buy(a, st, slot=slot)
+        except _NoPurchaseInput:
+            # Only the native no-click trace permits a fresh decision. Never
+            # restore a quote invalidated by a rescan or a different turn.
+            if (quote and self._shop_copies is copies and self._unconfirmed_card == prior
+                    and self._shop_rescan is None and prior[:2] == (self.state.game, self.state.round)
+                    and _original_present(prior, st) and _original_present(prior, self.observed)
+                    and _quote(st, index) == quote == _quote(self.observed, index)):
+                copies[index] = quote
+            raise
 
     def io_battle(self):
         # A verified emergency Ready leaves all three areas dirty for the next round.

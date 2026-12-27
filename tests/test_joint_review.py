@@ -75,6 +75,9 @@ class JointReview(unittest.TestCase):
     def test_062_manual_supply_cannot_pass_an_otherwise_clean_session(self):
         self.check_current_review("v0.6.2")
 
+    def test_063_breaks_the_streak_on_a_single_conflicting_receipt(self):
+        self.check_current_review("v0.6.3")
+
     def check_current_review(self, version):
         with TemporaryDirectory() as tmp, patch.object(fixture, "MULTI", "mode_multi_funny"):
             root = Path(tmp)
@@ -106,6 +109,20 @@ class JointReview(unittest.TestCase):
             clean = progress.assess(root, version, build, check_entry=True)
             self.assertTrue(clean["reviewCandidate"], clean)
             self.assertEqual(clean["readySummary"]["leastMargin"]["marginSec"], 2.5)
+            if version == "v0.6.3":
+                folder = root/NAMES[1]
+                worker = folder/"worker.log"
+                original = worker.read_bytes()
+                rows = list(map(json.loads, original.splitlines()))
+                ready = next(r for r in rows if r.get("round") == 3 and r.get("action") == "ready")
+                rows.insert(rows.index(ready)+1, dict(ready, decision="move cycle"))
+                for evidence in (b"".join(json.dumps(r).encode()+b"\n" for r in rows),
+                                 "已在任务边界停止\n".encode()+original):
+                    worker.write_bytes(evidence)
+                    failed = progress.assess(root, version, build, check_entry=True)
+                    self.assertFalse(failed["reviewCandidate"])
+                    self.assertEqual(failed["lastSessions"], NAMES[2:])
+                worker.write_bytes(original)
             if version == "v0.6.2":
                 folder = root/NAMES[1]
                 paths = (folder/"live/alpha-ark/game00/decisions.jsonl",folder/"worker.log")

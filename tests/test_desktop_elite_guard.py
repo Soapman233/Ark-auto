@@ -13,10 +13,12 @@ from desktop_core_guard import STYLES, observe_core_guard, protect_core, reconne
 from desktop_facing import FacingGuard
 from desktop_joint_audit import _core_evidence
 from desktop_move_guard import _request
-from desktop_recovery import _before_scan, _record_conflicts
+from desktop_recovery import _before_scan, _eligible, _reason, _record_conflicts
 from desktop_resolution import JointClock
-from desktop_shop_recovery import ShopRecovery
-from harness.core.actions import Ctx
+from desktop_shop_recovery import ShopRecovery, _rescan_conflicts
+from harness.core.actions import ACT, Ctx
+from harness.core.execution import SaleNotSent
+from harness.core.modes import MULTI_MODES
 from harness.screen.holdings import reconcile_holdings
 
 
@@ -69,15 +71,20 @@ class JointSelection(Fixture, ShopRecovery, FacingGuard, _OfflinePrediction):
         return self.command
 
 
-def rescan(style, prior_elite, current_elite, *, slot=3, other=False, field_elite=False, move_board=False):
-    live = roster(MODES[1], style, field_elite, [prior_elite], fixture=JointSelection)
-    state, own = live.state, live.model_state["self"]
+def prepare_joint(live):
+    state = live.state
     state.holdings_round, state.sold_bases = state.round, []
     state.shop_level_uncertain = state.reconnecting = False
     state.pending_action = state.end_round = None
     live.req.update(modeId=state.mode_id, commander=state.band_id)
     live.reader = SimpleNamespace(mode_id_hint=state.mode_id)
     live.clock, live._shop_open, live.backend.turn = JointClock(pc=True), True, None
+
+
+def rescan(style, prior_elite, current_elite, *, slot=3, other=False, field_elite=False, move_board=False):
+    live = roster(MODES[1], style, field_elite, [prior_elite], fixture=JointSelection)
+    prepare_joint(live)
+    state, own = live.state, live.model_state["self"]
     old = _before_scan(live)
     name = "霜叶" if other else live.style["core"][0]
     cid = card(name, 0, current_elite)["id"]
@@ -102,6 +109,101 @@ def rescan(style, prior_elite, current_elite, *, slot=3, other=False, field_elit
     if move_board:
         return live, report, old["track"]["board"]["9,2"]["uid"], live.track.board["9,7"].uid
     return live, report, old["track"]["hand"][0]["uid"], own["hand"][slot]["uid"]
+
+
+class JointCopyTests(unittest.TestCase):
+    def copies(self, count, *, unrelated=False, deployed=4):
+        live = roster(MODES[1], "leithanien", False, [], fixture=JointSelection)
+        prepare_joint(live)
+        live.multi_modes = MULTI_MODES
+        live.a.start, live.guard.pc = "attach", True
+        live.facts["start"], live.req["device"] = "current", "pc"
+        live.state.pending_opening = live.state.pending_upgrade_round = None
+        live.state.pending_equipment_reward = live.state.pending_mimic_recruit = None
+        own = live.model_state["self"]
+        own["board"][0].update(card("霜叶", own["board"][0]["uid"]))
+        own["board"] = own["board"][:deployed]
+        own["deployCount"] = deployed
+        own["deployTiles"].update({f'{p["row"]},{p["col"]}': CHESS[p["id"]]["position"].lower()
+                                   for p in own["board"]})
+        live.track = Track(live.gd)
+        live.track.calibrate(live.model_state)
+        # Separate simulated acquisitions. The real ledger consumes three copies per elite.
+        for name in ["折光"] * count + (["蓝毒"] if unrelated else []):
+            cid = card(name, 0)["id"]
+            offer = dict(kind="chess", id=cid, sold=False, price=CHESS[cid]["price"])
+            self.assertTrue(live.track.apply(ACT["BUY"], dict(self=dict(shop=dict(slots=[offer])))))
+        ranks = [live.gd.is_golden(p.id) for p in live.track.hand if p and CHESS[p.id]["name"] == "折光"]
+        self.assertEqual(ranks, {2: [False, False], 3: [True], 4: [False, True], 6: [True, True]}[count])
+        return live
+
+    def read_copies(self, live, slots, *, shop=False):
+        state, own = live.state, live.model_state["self"]
+        old = _before_scan(live)
+        hand = [dict(screenSlot=i, status="empty") for i in range(10)]
+        for i in slots:
+            cid = card("蓝毒" if i == 7 else "折光", 0)["id"]
+            hand[i].update(status="occupied", id=cid, candidateIds=[cid])
+        board = [dict(p, facing=p["dir"], candidateIds=[p["id"]]) for p in own["board"]]
+        scan = dict(round=state.round, board=board, hand=hand, remaining=own["deployCap"]-len(board), unreadTiles=[],
+                    temp=[dict(screenSlot=i, status="empty") for i in range(5)])
+        result = reconcile_holdings(live.track, scan, deploy_cap=own["deployCap"])
+        self.assertTrue(result["applied"])
+        live.facts["holdingsApplied"] = True
+        own.update(live.track.to_screen(include_overflow=True)["self"])
+        own["bonds"] = [dict(b, layers=87) for b in derive_bonds(own["board"], live.gd, own["hand"])]
+        live.observed = deepcopy(live.model_state)
+        (_rescan_conflicts if shop else _record_conflicts)(live, old, live.observed, result)
+        return result
+
+    def test_two_reassigned_copies_only_dispute_lost_elites(self):
+        for count in (2, 4, 6):
+            for target in (3, 4):
+                with self.subTest(count=count, target=target):
+                    live = self.copies(count)
+                    report = self.read_copies(live, (3, 4))
+                    self.assertEqual(set(report["newPiecesAt"]), {"hand:3", "hand:4"})
+                    uid = live.track.hand[target].uid
+                    if count == 2:
+                        self.assertNotIn("coreConflicts", report)
+                        self.assertEqual(live.choose("sell", uid), dict(name="sell", uid=uid))
+                    else:
+                        with self.assertRaisesRegex(ValueError, "身份冲突.*折光"):
+                            live.choose("sell", uid)
+                        self.assertEqual(report["coreConflicts"], {live.track.hand[i].uid: "折光" for i in (3, 4)})
+
+    def test_unresolved_copy_survives_reassignment_after_unrelated_sale_mismatch(self):
+        for target in (3, 4):
+            with self.subTest(target=target):
+                live = self.copies(4, unrelated=True)
+                first = self.read_copies(live, (7, 8, 9), shop=True)
+                self.assertEqual(first["coreConflicts"], {live.track.hand[9].uid: "折光"})
+                piece, state = live.track.hand[7], live.state
+                self.assertEqual(live.choose("sell", piece.uid), dict(name="sell", uid=piece.uid))
+                live._removal = SimpleNamespace(rnd=state.round, stage=state.stage_id, piece=piece,
+                                                loc=live.track._loc_by_uid(piece.uid))
+                state.layout_step = state.layout_before = None
+                state.dirty_areas.add("hand")
+                error = SaleNotSent("offline mismatch", stale_area="hand")
+                self.assertEqual(_reason(live, error, ValueError, SaleNotSent), "hand_sale_mismatch")
+                self.assertTrue(_eligible(live))
+                live._desktop_recovery = (state.game, state.round)
+                second = self.read_copies(live, (3, 4, 7))
+                state.dirty_areas.clear()
+                live.backend.counts["sells"] -= 1
+                self.assertEqual(set(second["newPiecesAt"]), {"hand:3", "hand:4"})
+                uid = live.track.hand[target].uid
+                with self.assertRaisesRegex(ValueError, "身份冲突.*折光"):
+                    live.choose("sell", uid)
+                self.assertEqual(live.core_conflicts[uid], "折光")
+
+    def test_single_deployed_joint_reserve_downgrade(self):
+        live = self.copies(3, deployed=1)
+        report = self.read_copies(live, (9,), shop=True)
+        uid = live.track.hand[9].uid
+        with self.assertRaisesRegex(ValueError, "身份冲突.*折光"):
+            live.choose("sell", uid)
+        self.assertEqual(report["coreConflicts"], {uid: "折光"})
 
 
 class JointReselectionTests(unittest.TestCase):

@@ -1,0 +1,186 @@
+"""Opt-in 45 s MuMu 0 sample for manual review. No tap, launch or attach commands."""
+from contextlib import ExitStack
+from hashlib import sha256
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from threading import Event, Thread
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from desktop_probe import ROOT, existing_adb, find_adb
+
+SERIAL = "127.0.0.1:16384"
+DURATION = 45
+INTERVAL = .5
+MAX_BYTES = 128 * 1024 * 1024
+FOCUS = ("shell", "dumpsys", "window")
+FRAME = ("exec-out", "screencap", "-p")
+APP = b"com.hypergryph.arknights/"
+
+
+def foreground(data):
+    lines = [line.strip() for line in data.splitlines() if line.strip().startswith(b"mCurrentFocus=")]
+    if len(lines) != 1 or not lines[0].startswith(b"mCurrentFocus=Window{"):
+        return None
+    match = re.fullmatch(rb"mCurrentFocus=Window\{([a-fA-F0-9]+)\s+u0\s+([^ }\r\n]+)\}", lines[0])
+    return match.group(1) if match and match.group(2).startswith(APP) else None
+
+
+class LocalReader:
+    def __init__(self):
+        self.path = find_adb()
+        self.env = {k: v for k, v in os.environ.items() if k not in
+                    ("ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_PORT", "ANDROID_ADB_SERVER_ADDRESS")}
+
+    def __call__(self, args):
+        if args not in (FOCUS, FRAME):
+            raise ValueError("只读采样不支持此命令。")
+        if SERIAL not in existing_adb():
+            raise RuntimeError("未找到已连接的 MuMu 0 号机。采样不会启动或连接模拟器。")
+        try:
+            job = subprocess.run([str(self.path), "-s", SERIAL, *args], env=self.env, capture_output=True,
+                                 timeout=3, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RuntimeError("读取模拟器失败，采样已停止。") from exc
+        if job.returncode:
+            raise RuntimeError("读取模拟器失败，采样已停止。")
+        return job.stdout
+
+
+def stamp(marker):
+    try:
+        st = marker.stat()
+        return st.st_ino, st.st_mtime_ns, st.st_size
+    except FileNotFoundError:
+        return None
+
+
+def validated_size(data):
+    from PIL import Image
+    if not 0 < len(data) <= 12 * 1024 * 1024 or not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("截图格式异常，已停止。")
+    with Image.open(io.BytesIO(data), formats=("PNG",)) as image:
+        w,h = image.size
+        if w * 9 != h * 16 or not 640 <= w <= 3840 or image.is_animated:
+            raise ValueError("仅采集横屏 16:9 的静态游戏画面。")
+        image.verify()
+    return (w,h)
+
+
+def collect(folder, marker, source, cancelled, report, *, clock=time.monotonic):
+    """Persist only after a second foreground check. Incomplete samples never count as games."""
+    original = stamp(marker)
+    started = clock()
+    saved = total = reads = 0
+    window = size = previous = name = None
+
+    def check():
+        if cancelled.is_set() or stamp(marker) != original:
+            raise InterruptedError("采样已停止。")
+        if clock() >= started + DURATION:
+            raise TimeoutError
+
+    def focus():
+        check()
+        current = foreground(source(FOCUS))
+        if not current or window is not None and current != window:
+            raise RuntimeError("无法确认原明日方舟官服窗口仍在前台，采样已停止。")
+        return current
+
+    def status(finished, message):
+        return dict(finished=finished, message=message, readOnly=True, verifiedLive=False, deviceInputs=0,
+                    elapsedMs=int(1000 * (clock()-started)), saved=saved, bytes=total, reads=reads)
+
+    message = "采样时间已到。"
+    with (folder / "frames.jsonl").open("x", encoding="utf8") as log:
+        try:
+            while reads < int(DURATION / INTERVAL):
+                tick = clock()
+                window = focus()
+                check()
+                data = source(FRAME)
+                received = clock()
+                reads += 1
+                focus()
+                shape = validated_size(data)
+                if size and size != shape:
+                    raise RuntimeError("游戏分辨率已变化，采样已停止。")
+                size = shape
+                digest = sha256(data).hexdigest()
+                if previous != digest:
+                    if total + len(data) > MAX_BYTES:
+                        message = "已达到本次采样容量上限。"
+                        break
+                    check()
+                    name = f"frame-{saved:03d}.png"
+                    with (folder / name).open("xb") as image:
+                        image.write(data)
+                    total += len(data)
+                    saved += 1
+                    previous = digest
+                row = dict(index=reads, file=name, startMs=int(1000*(tick-started)),
+                           readMs=int(1000*(received-started)), sha256=digest, size=size)
+                log.write(json.dumps(row)+"\n")
+                log.flush()
+                report(status(False, "只读采样中"))
+                cancelled.wait(max(0,min(started+DURATION,tick+INTERVAL)-clock()))
+        except TimeoutError:
+            pass
+        except (OSError, RuntimeError, ValueError) as exc:
+            message = str(exc) if isinstance(exc, (InterruptedError, RuntimeError, ValueError)) else "采样读写失败，已停止。"
+    result = status(True, message)
+    with (folder / "sample.json").open("x", encoding="utf8") as output:
+        json.dump(result, output, ensure_ascii=False, indent=2)
+    return result
+
+
+def emit(row):
+    # A parent that exits closes both pipes. Buffered stdout would then
+    # flush again during interpreter shutdown, obscuring the clean stop.
+    pending = (json.dumps(row, ensure_ascii=False)+"\n").encode("utf8")
+    while pending:
+        try:
+            count = os.write(sys.stdout.fileno(), pending)
+        except OSError:
+            count = 0
+        if not count:
+            if row.get("finished"):
+                return
+            raise InterruptedError("控制窗口已退出，采样已停止。")
+        pending = pending[count:]
+
+
+def main():
+    from desktop_control import claim
+    if len(sys.argv) != 2 or not re.fullmatch(r"[a-f0-9]{32}", sys.argv[1]):
+        raise ValueError("本次采样标识无效。")
+    # The controller owns stdin. A closed window or parent process ends the session.
+    if os.read(sys.stdin.fileno(), 1) != b"1":
+        raise ValueError("未确认手动采样。")
+    cancelled = Event()
+    def listen():
+        try:
+            os.read(sys.stdin.fileno(), 1)
+        finally:
+            cancelled.set()
+    Thread(target=listen, daemon=True).start()
+    runs = ROOT / "runs/desktop"
+    runs.mkdir(exist_ok=True, parents=True)
+    with ExitStack() as stack:
+        claim(stack, runs, ROOT)
+        folder = runs / "supply-samples" / sys.argv[1]
+        folder.mkdir(parents=True, exist_ok=False)
+        emit(collect(folder, ROOT / ".runtime/STOP-MUMU", LocalReader(), cancelled, emit))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (RuntimeError, ValueError, OSError) as exc:
+        emit(dict(finished=True, saved=0, message=str(exc) if not isinstance(exc, OSError)
+                  else "无法启动采样，请检查目录权限。"))

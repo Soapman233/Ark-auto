@@ -417,13 +417,14 @@ def _own_ready_prompt(flow, context, argv, verified, expected, session, pc, *, n
     Reuse only this task's very recent ReadyOnce + ClickReady evidence. Never
     authorize a detached dialog or a retry on the basis of the previous HUD.
     """
+    from desktop_ready import PROMPT_MAX_SEC
     if not verified:
         return False
     task_id, at = verified
-    if not task_id or argv.task_detail.task_id != task_id or not 0 <= perf_counter() - at <= 2.0:
+    if not task_id or argv.task_detail.task_id != task_id:
         return False
     if nested_marker is not None:
-        if argv.task_detail.nodes:
+        if argv.task_detail.nodes or not 0 <= perf_counter() - at <= PROMPT_MAX_SEC:
             return False
         nodes = _nested_ready_nodes(flow, context, expected, nested_marker)
     else:
@@ -441,7 +442,7 @@ def _own_ready_prompt(flow, context, argv, verified, expected, session, pc, *, n
     # Native ReadyPrompt requires both “确认准备吗” and the unique confirmation button.
     if not flow.Frame(context, argv.image).hit("Battle.ReadyPrompt"):
         return False
-    return nested_marker is None or 0 <= perf_counter() - at <= 2.0
+    return 0 <= perf_counter() - at <= PROMPT_MAX_SEC
 
 
 def _ready_window(deadline, floor):
@@ -514,8 +515,9 @@ def _ready_navigation(session, options, *, waiting=False):
         options[name] = current
     if not waiting:
         # Native ReadyOnce defaults to 20 seconds if the button disappears.
+        from desktop_ready import CLICK_TIMEOUT_MS
         ready = options["Battle.ReadyOnce"]
-        ready["timeout"] = min(1000, ready.get("timeout", 1000))
+        ready["timeout"] = min(CLICK_TIMEOUT_MS, ready.get("timeout", CLICK_TIMEOUT_MS))
 
 
 def _close_ready_panel(flow, context, argv, expected, guard, deadline, *, mode, waiting=False, limit=215):
@@ -657,6 +659,8 @@ def _install_ready(flow, guard):
                 else getattr(session, "desktop_ready_mode", None))
         deadline = getattr(session, "desktop_ready_deadline", None) if joint else None
         limit = getattr(session, "desktop_ready_limit", 215) if joint else 215
+        recheck = getattr(session, "desktop_ready_check", None) if joint else None
+        prompt_used = False
         nested_marker = None
         if joint:
             import desktop_ready
@@ -673,6 +677,29 @@ def _install_ready(flow, guard):
             if (deadline is None or terminal_deadline is None
                     or not perf_counter() + .001 <= min(deadline, terminal_deadline)):
                 raise RuntimeError("多人就绪回执超时，未能核实本轮就绪，不重复提交")
+
+        def before_input(floor):
+            nonlocal deadline
+            guard()
+            if recheck is not None:
+                current = recheck()
+                if current is not None:
+                    deadline = current if deadline is None else min(current, deadline)
+            _ready_window(deadline, floor)
+
+        def confirm(task_id):
+            # OCR and the same-task lookup can finish well after a fresh
+            # prompt was first seen. Consume it once, at the input boundary.
+            nonlocal prompt_used, terminal_deadline
+            before_input(3)
+            check_terminal()
+            now = perf_counter()
+            if (prompt_used or not verified or click_task != task_id or verified[0] != task_id
+                    or not 0 <= now - verified[1] <= desktop_ready.PROMPT_MAX_SEC
+                    or click_budget is None or click_budget - round((now-verified[1])*1000) <= 3000):
+                raise RuntimeError("本次就绪确认框已过期或已处理，不重复提交")
+            prompt_used = True
+            terminal_deadline = now + desktop_ready.TERMINAL_TIMEOUT_MS / 1000
 
         def check(context, argv):
             nonlocal rejected, verified, proof, closed_at, deadline, click_budget, prep_started, next_prep
@@ -704,6 +731,8 @@ def _install_ready(flow, guard):
                         raise RuntimeError("多人面板状态异常，未重复关闭")
                     deadline = _close_ready_panel(flow, context, argv, expected, guard, deadline,
                                                   mode=mode, waiting=waiting, limit=limit)
+                    if joint:
+                        before_input(_MIN_READY)
                     closed.add(name)
                     closed_at = perf_counter()
                     return (0, 0, 1, 1)
@@ -774,12 +803,11 @@ def _install_ready(flow, guard):
                     if hud_seconds and (not verified or verified[0] != argv.task_detail.task_id):
                         raise RuntimeError("多人就绪任务已变化，已停止输入")
                     if len(hud_seconds) == 2:
-                        if (prep_started is not None or not 0 <= perf_counter()-verified[1] <= 2
+                        if (prompt_used or prep_started is not None
+                                or not 0 <= perf_counter()-verified[1] <= desktop_ready.PROMPT_MAX_SEC
                                 or not flow.Frame(context, argv.image).hit("Battle.ReadyPrompt")):
                             raise RuntimeError("未核实本次就绪确认框，已停止输入")
                         _joint_mode(flow.Frame(context, argv.image), mode)
-                        guard()
-                        _ready_window(deadline, 3)
                     else:
                         if (not result or result.detail.get("readyRound") != expected
                                 or prep_started is None):
@@ -807,29 +835,32 @@ def _install_ready(flow, guard):
                             result.detail["desktopReadyOrigin"] = f"{nested_marker}/{index}"
                         prep_started = None
                         hud_seconds.append(seconds)
-                        guard()
-                        _ready_window(deadline, 3)
+                        before_input(3)
                         if len(hud_seconds) == 2:
-                            click_budget = int((deadline - perf_counter()) * 1000)
+                            now = perf_counter()
+                            if not 0 <= (now - verified[1])*1000 < options["Battle.ReadyOnce"]["timeout"]:
+                                raise RuntimeError("就绪按钮复核已超时，已停止输入")
+                            click_budget = int((deadline - now) * 1000)
                             if click_budget <= 3000:
                                 raise RuntimeError("多人就绪前剩余时间不足，已停止输入")
                 if result is None and _own_ready_prompt(flow, context, argv, verified, expected, session,
                                                         getattr(getattr(guard, "__self__", None), "pc", False),
                                                         nested_marker=nested_marker):
-                    guard()
-                    _ready_window(deadline, 3)
                     if joint:
-                        terminal_deadline = perf_counter() + desktop_ready.TERMINAL_TIMEOUT_MS / 1000
+                        confirm(argv.task_detail.task_id)
+                    else:
+                        before_input(3)
                     verified = None
                     # Keep the actual readyRound from ClickReady in the native
                     # receipt. This callback attests only to prompt continuity.
                     return (0, 0, 1, 1)
                 if not result or result.detail.get("readyRound") != expected:
                     raise RuntimeError("Ready round changed or unreadable")
+                if joint and confirming:
+                    confirm(argv.task_detail.task_id)
                 verified = argv.task_detail.task_id, perf_counter()
-                if joint and len(hud_seconds) == 2:
-                    if not confirming:
-                        click_task = verified[0]
+                if joint and len(hud_seconds) == 2 and not confirming:
+                    click_task = verified[0]
                     terminal_deadline = verified[1] + desktop_ready.TERMINAL_TIMEOUT_MS / 1000
                 return result
             except Exception as exc:

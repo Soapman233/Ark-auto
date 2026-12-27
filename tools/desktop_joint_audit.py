@@ -41,6 +41,13 @@ BREAK_INPUTS = {"Recovery.Acknowledge", "Recovery.Resume", "Recovery.ResumeAgain
 # LIVE.json invokes ArkLive ["recover"] on these nodes. Recovery.Returned
 # can finish without an input. Live.Reconnect itself only selects a branch.
 LIVE_RECOVERY_ACTIONS = {"Live.Disconnected", "Live.ResumeSaved", "Live.Interrupted"}
+# These are selected terminal actions, not recognizer attempts. In particular
+# ReadyAborted and ResumeReady finish without clicking on the desktop path.
+JOINT_ABORT_ACTIONS = {
+    "Battle.WaitExpired": "StopTask", "Live.WaitExpired": "StopTask",
+    "Recovery.TimedOut": "DoNothing", "Live.StopRequested": "DoNothing",
+    "Desktop.ReadyAborted": "DoNothing", "Battle.ResumeReady": "DoNothing",
+}
 # BOUNTY.json uses these two input nodes for equipment only. ConfirmSlot
 # just recognizes a panel, and Draft.Submitted is shared by other drafts.
 MUMU_SUPPLY_INPUTS = {"Supply.ClickSlot": "Click", "Supply.SendConfirm": "LongPress"}
@@ -106,8 +113,12 @@ def read_rows(path, errors, worker=False):
         with path.open(encoding="utf-8-sig") as stream:
             for line in stream:
                 if worker and not line.lstrip().startswith("{"):
-                    if "Traceback (most recent call last)" in line or line.startswith("STOP:"):
+                    # Live.run can return on stop_event without a JSON stop row.
+                    text = line.strip()
+                    if (text in ("已在任务边界停止", "已停止") or text.startswith("STOP:")
+                            or "Traceback (most recent call last)" in text):
                         errors.add("workerError")
+                        errors.add("interruption")
                     continue
                 if line.strip():
                     try:
@@ -160,7 +171,8 @@ TACTIC_NODES = ("Desktop.TacticRead", "Desktop.TacticSubmit", "Desktop.TacticPic
 _READY_STEPS = ("Battle.ReadyOnce", "Battle.ClickReady", "Battle.ConfirmReady", "Battle.ReadySubmitted")
 
 
-def _native_ready(actions, done, starts, device, first, last, click, proof, *, deadline=None):
+def _native_ready(actions, done, starts, device, first, last, click, proof, *, deadline=None,
+                  strict_timeline=False, check_click_window=False):
     """Pair Maa actions with completed nodes of a single task in this Ready interval."""
     steps = sorted((event for event in actions if first-.05 <= event[0] <= last+.05),
                    key=lambda event: (event[0], event[1]["action_id"]))
@@ -196,18 +208,28 @@ def _native_ready(actions, done, starts, device, first, last, click, proof, *, d
         began_at[name] = began
         prior_id, prior_end, task = index, finished, owner
     if deadline is not None:
-        from desktop_ready import TERMINAL_TIMEOUT_MS
+        from desktop_ready import CLICK_TIMEOUT_MS, PROMPT_MAX_SEC, TERMINAL_TIMEOUT_MS
         # Native lifecycle timestamps share the same millisecond clock. A
         # prompt may restart the node timeout, never the original HUD budget.
         pressed = began_at["Battle.ClickReady"]
+        # Both action timestamps are in the native millisecond log. From
+        # 0.6.3 a stale second HUD check cannot authorize the Ready input.
+        if check_click_window and round((pressed-began_at["Battle.ReadyOnce"])*1000) >= CLICK_TIMEOUT_MS:
+            return None
         latest_input = began_at.get("Battle.ConfirmReady", pressed)
         budget = proof["clickBudgetMs"]
         if proof["confirmedPrompt"]:
             delay = round((latest_input - pressed)*1000)
-            if delay > 2000 or budget - delay <= 3000:
+            if delay > PROMPT_MAX_SEC*1000 or budget - delay <= 3000:
                 return None
         if (round((prior_end - latest_input)*1000) >= TERMINAL_TIMEOUT_MS
                 or round((prior_end - pressed)*1000) >= budget):
+            return None
+        # Live.log writes starting battle after the native task returns. Allow
+        # millisecond precision for that ordering, and the existing 50 ms
+        # clock tolerance only for the worker's wall-time upper bound.
+        if strict_timeline and (prior_end > last + .001
+                or round((last - latest_input)*1000) >= TERMINAL_TIMEOUT_MS + 50):
             return None
         # The worker records a monotonic interval against wall-clock log time.
         # Both pre-click observations precede their native action starts. Even
@@ -280,16 +302,18 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
                             when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone).timestamp()
                             tactics.append((when, details))
                             continue
-                        recovery = name in LIVE_RECOVERY_ACTIONS
-                        if recovery or (reject_mumu_supply and name in MUMU_SUPPLY_INPUTS):
+                        abort = JOINT_ABORT_ACTIONS.get(name)
+                        if name in LIVE_RECOVERY_ACTIONS:
+                            abort = "Custom"
+                        if abort or (reject_mumu_supply and name in MUMU_SUPPLY_INPUTS):
                             # Require this process's actual action result. Polling,
                             # recognition and node notifications are not submissions.
-                            expected = "Custom" if recovery else MUMU_SUPPLY_INPUTS[name]
+                            expected = abort or MUMU_SUPPLY_INPUTS[name]
                             if (window and details["action"] == expected and details.get("success") is True
                                     and marker in line.partition(b"::run_action]")[0]):
                                 when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone).timestamp()
                                 if window[0] <= when <= window[1]:
-                                    errors.add("interruption" if recovery else "supplyChain")
+                                    errors.add("interruption" if abort else "supplyChain")
                             continue
                         if name != "Battle.ClickReady" and name not in GESTURES and name not in BREAK_INPUTS:
                             continue
@@ -410,6 +434,47 @@ def _is_ready(row):
 def _recovery_request(row):
     result = obj(row.get("result"))
     return row.get("decision") == "prep recovery" and ("ready" in result or result.get("continuation") == "ready")
+
+
+def _extra_ready(row):
+    """Use only fields shared by Live.log's decision and stdout projections."""
+    kind, action = row.get("decision"), row.get("action")
+    result = obj(row.get("result"))
+    # A move cycle also invokes ready_battle. It cannot accompany the
+    # required prep/recovery receipt as an uncounted second Ready.
+    if kind == "move cycle" and action == "ready":
+        return True
+    # A wait-battle result can carry startedRound too. Within preparation
+    # it belongs exclusively to Ready, even if the receipt was truncated.
+    direct = ("readyProof" in result or
+              "startedRound" in result and (kind == "prep" or "submitted" in result))
+    nested = isinstance(result.get("ready"), dict)
+    return ((direct and (kind != "prep" or action != "ready"))
+            or (nested and kind != "prep recovery" and (kind != "prep" or action != "end"))
+            or nested and "ready" in result["ready"])
+
+
+def _stopped_status(status, mumu_supply):
+    """Only treat known worker messages as evidence. Legacy reports may omit them."""
+    message = status.get("message")
+    if status.get("unverifiedDeployments") or message in (
+            "已收到停止请求", "桌面助手已退出，已停止接管", "无法核对桌面助手状态，已停止接管",
+            "游戏窗口已失焦或变更，已停止", "模拟器当前前台不是官服明日方舟，已停止"):
+        return True
+    if status.get("state") != "done" or not isinstance(message, str):
+        return False
+    if message == "正在整备":
+        return True
+    if mumu_supply:
+        from desktop_mumu_supply_view import HANDOFF
+        if message == HANDOFF or re.fullmatch(
+                r"道具补给由队友决策中，已占 [0-9]+ 格，余 [0-9]+ 秒。尚未验证本人确认页，请接手", message):
+            return True
+    result = re.fullmatch(r"(本局已完成|本局中断)，通过 ([0-9]+) 回合，未开启下一局", message)
+    if not result:
+        return False
+    outcome = "completed" if result[1] == "本局已完成" else "interrupted"
+    return status.get("outcome") != outcome or str(status.get("passedRounds")) != result[2]
 
 
 def _deployment_fallback(row):
@@ -1245,7 +1310,7 @@ def _interrupted(row):
                    for s in (row.get("screen"), obj(row.get("result")).get("screen"))))
 
 
-def _settlement(terminal, status, rows, mode_id, errors):
+def _settlement(terminal, status, rows, mode_id, errors, *, strict_timeline=False):
     """Separate a verified defeat from an unclassified interrupted results screen.
 
     BossTiming.finish can infer 'failed' solely from passedRounds. Only the
@@ -1266,6 +1331,9 @@ def _settlement(terminal, status, rows, mode_id, errors):
         return "interrupted"
     ready_at = next((r.get("t") for r in rows if r.get("round") == rnd and
                      r.get("decision") == "starting battle"), None)
+    if strict_timeline:
+        ready_at = next((r.get("t") for r in rows if r.get("round") == rnd
+                         and (_is_ready(r) or _recovery_request(r))), None)
     zero_life = False
     for row in rows:
         if row.get("decision") != "boss timing" or row.get("round") != rnd:
@@ -1371,7 +1439,8 @@ def _prep_intervals(rows, ready_start):
 
 
 def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures=(), require_candidates=False,
-           require_identity=False, style_id=None, native_ready=None, strict_ready=False, strict_shop=False):
+           require_identity=False, style_id=None, native_ready=None, strict_ready=False, strict_shop=False,
+           strict_timeline=False, check_click_window=False):
     errors = set()
     rows = [r for r in records if r.get("round") == rnd]
     if not _facing_evidence(rows):
@@ -1535,7 +1604,8 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
                 and not (strict_ready and errors.intersection({"clockMismatch", "lateReady",
                                                                "roundInterrupted", "recoveryBoard"}))):
             task = _native_ready(*native_ready, ready_start, at, matched[0], proof,
-                                 deadline=ready_start+before if strict_ready else None)
+                                 deadline=ready_start+before if strict_ready else None,
+                                 strict_timeline=strict_timeline, check_click_window=check_click_window)
         if task is None:
             errors.add("readySequence")
             success = False
@@ -1650,11 +1720,17 @@ def audit_session(directory):
     version = str(req.get("clientVersion", "")).lstrip("v").split(".")
     release = tuple(map(int, version[:3])) if len(version) >= 3 and all(p.isdigit() for p in version[:3]) else ()
     native_ready = ([], {}, {}, device) if eligible and release >= (0, 5, 7) else None
-    reject_mumu_supply = release >= (0, 6, 2) and device == "adb" and mode_id == "mode_multi_funny"
+    strict_timeline = release >= (0, 6, 2)
+    reject_mumu_supply = strict_timeline and device == "adb" and mode_id == "mode_multi_funny"
+    if strict_timeline:
+        if any(_extra_ready(row) for row in rows + worker):
+            errors.add("readySequence")
+        if _stopped_status(status, reject_mumu_supply):
+            errors.add("interruption")
     clicks, other = native_events(root / "maa", status.get("pid"), zone, device, errors, window,
                                   tactic_nodes, native_ready, supply_nodes,
                                   reject_mumu_supply=reject_mumu_supply) if eligible else ([], [])
-    settlement = (_settlement(terminal, status, rows, mode_id, errors)
+    settlement = (_settlement(terminal, status, rows, mode_id, errors, strict_timeline=strict_timeline)
                   if "noSettlement" not in errors else "missing")
     ordered, ids, start_rounds = [], [], []
     stages, bosses, disabled = set(), set(), set()
@@ -1760,7 +1836,8 @@ def audit_session(directory):
     require_candidates = (joint and release >= (0, 4, 2)) or "candidateChanges" in status
     rounds = [_round(n, rows, clicks, gestures, required, mode_id, other, require_candidates,
                      require_identity=release >= (0, 4, 8), style_id=req.get("style"), native_ready=native_ready,
-                     strict_ready=release >= (0, 6, 1), strict_shop=release >= (0, 6, 2))
+                     strict_ready=release >= (0, 6, 1), strict_shop=release >= (0, 6, 2),
+                     strict_timeline=strict_timeline, check_click_window=release >= (0, 6, 3))
               for n in sorted(set(ordered))]
     if native_ready is not None:
         total = 3*len(rounds) + sum(r["confirmedPrompt"] is True for r in rounds)
@@ -1774,6 +1851,8 @@ def audit_session(directory):
         errors.add("roundChecks")
     for r in rounds:
         errors.update({"recoveryOrder", "receiptOrder", "recoveryBoard"}.intersection(r["flags"]))
+        if strict_timeline and {"readyCount", "battleStartCount"}.intersection(r["flags"]):
+            errors.add("readySequence")
     counts = Counter(r.get("decision") for r in rows)
     # A 062 MuMu standard supply can only be observed. A partial three-slot
     # row or handoff in either log must not turn into unattended evidence.
@@ -1854,6 +1933,8 @@ def audit_session(directory):
                   "outsideMatch", "eventTime", "duration", "roundSequence", "invalidRound", "incompleteRounds",
                   "recoveryOrder", "receiptOrder", "deploymentRecovery", "recoveryBoard", "tacticChain","tacticCounts",
                   "readySequence","supplyChain"}
+    if strict_timeline:
+        structural.add("settlementMismatch")
     continuous = bool(eligible and not errors.intersection(structural))
     accepted = continuous and not errors
     return dict(session=session, gameLog=game, preAttachWarnings=prelude,

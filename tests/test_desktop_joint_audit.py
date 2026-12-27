@@ -313,7 +313,8 @@ class AuditTests(unittest.TestCase):
         self.assertFalse(report["accepted"])
 
     def ready_061(self, *, before=21, elapsed=1250, hud=(21, 21), budget=20500,
-                  initial=None, confirm=None, wrong_task=None, strict=True, preceding=(), rank=False):
+                  initial=None, confirm=None, wrong_task=None, strict=True, preceding=(), rank=False,
+                  pressed=500, check_click_window=False):
         """Millisecond lifecycle events, including the click origin at 500 ms."""
         mode = "mode_multi_funny"
         view = dict(config=dict(modeId=mode), match=dict(stageId="map", round=3),
@@ -335,7 +336,7 @@ class AuditTests(unittest.TestCase):
                            decision="prep recovery",
                            result=dict(reason="rank_unverified", continuation="ready", inputReplayed=False,
                                        deployed=1, ready=rows[1]["result"], verifiedBoard=board))
-        steps = [("ReadyOnce", 125, None), ("ClickReady", 500, [1192, 121])]
+        steps = [("ReadyOnce", 125, None), ("ClickReady", pressed, [1192, 121])]
         if confirm is not None:
             steps.append(("ConfirmReady", confirm, [960, 483]))
         steps.append(("ReadySubmitted", elapsed, None))
@@ -347,8 +348,17 @@ class AuditTests(unittest.TestCase):
                                     detail={"point": point} if point else {})))
             starts[idx] = [(t, dict(node, task_id=task, reco_id=idx, parent=dict(kind="node", id=idx)))]
             done[idx] = [(t, dict(node, completed=True, node_id=idx, reco_id=idx), task)]
-        return _round(3, [*preceding, *rows], [START+.5], Counter(), require_proof=True, mode=mode, require_identity=True,
-                      require_candidates=True, native_ready=(actions, done, starts, "adb"), strict_ready=strict)
+        return _round(3, [*preceding, *rows], [START+pressed/1000], Counter(), require_proof=True, mode=mode, require_identity=True,
+                      require_candidates=True, native_ready=(actions, done, starts, "adb"), strict_ready=strict,
+                      check_click_window=check_click_window)
+
+    def test_ready_063_second_check_keeps_native_click_deadline(self):
+        for ms, allowed in ((999, True), (1000, False), (1001, False)):
+            kwargs = dict(pressed=125+ms, elapsed=1750, budget=21000-125-ms)
+            self.assertTrue(self.ready_061(**kwargs)["readyReceipt"])
+            current = self.ready_061(**kwargs, check_click_window=True)
+            self.assertEqual(current["readyReceipt"], allowed)
+            self.assertEqual("readySequence" in current["flags"], not allowed)
 
     def test_ready_061_rank_needs_current_calibration(self):
         # Same fields as an unapplied board scan. The dirty path logs a summary too.
@@ -1072,6 +1082,33 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(read(15000, span=None), set())
         for event in ("Node.Action.Starting", "Recognizer::recognize", "PipelineTask::run_next"):
             self.assertEqual(read(15000, event=event), set())
+
+    def test_joint_native_abort_requires_a_selected_terminal(self):
+        for i, (node, action) in enumerate((
+                ("Live.WaitExpired", "StopTask"), ("Battle.WaitExpired", "StopTask"),
+                ("Recovery.TimedOut", "DoNothing"), ("Live.StopRequested", "DoNothing"),
+                ("Desktop.ReadyAborted", "DoNothing"), ("Battle.ResumeReady", "DoNothing"))):
+            with self.subTest(node=node):
+                s = self.example("abort"+str(i), scan=False)
+                s.native.extend([(START+40, "Battle.WaitingForTeam", "DoNothing"),
+                                 (START+45, node, action, False), (START-2, node, action)])
+                self.assertTrue(s.run()["accepted"])
+                s.native.append((START+41, node, action))
+                result = s.run()
+                self.assertFalse(result["continuous"])
+                self.assertIn("interruption", result["flags"])
+                self.assertEqual(result["readyReceipts"], 14)
+
+    def test_worker_stop_without_a_json_row_breaks_the_match(self):
+        s = self.example("workerStop", scan=False)
+        self.assertTrue(s.run()["accepted"])
+        path = s.path/"worker.log"
+        text = path.read_text(encoding="utf8")
+        for line in ("已停止", "已在任务边界停止", "  STOP: 请手动接手"):
+            path.write_text(line+"\n"+text, encoding="utf8")
+            report = audit_session(s.path)
+            self.assertFalse(report["continuous"])
+            self.assertIn("interruption", report["flags"])
 
     def test_062_mumu_supply_input_without_text_rows(self):
         from unittest.mock import patch

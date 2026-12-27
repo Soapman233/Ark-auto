@@ -14,6 +14,7 @@ SUITES = {
     "sequence57": ["SequenceTests"],
     "supply_model": ["SupplyTests"],
     "supply": ["GuardTests"],
+    "supply_capture": ["CaptureTests"],
     "supply_route": ["SupplyRouteTests"],
     "hand_scan": ["ScopedHandScanTests"],
     "shop_guard62": ["ShopGuard62"],
@@ -52,6 +53,9 @@ SUITES = {
         "test_changed_binding_stops_before_next_page",
     ],
     "joint_audit.AuditTests": [
+        "test_ready_063_second_check_keeps_native_click_deadline",
+        "test_joint_native_abort_requires_a_selected_terminal",
+        "test_worker_stop_without_a_json_row_breaks_the_match",
         "test_invalid_identity_or_worker_decision_is_excluded",
         "test_manual_roster_on_either_log_breaks_continuity",
         "test_clock_and_recovery_counts_must_agree_with_worker",
@@ -95,10 +99,11 @@ def main():
     os.environ.pop("ARK_DESKTOP_REPLAY_ROOT", None)
     sys.path.insert(0, str(Path.cwd() / "tests"))
     names = [f"test_desktop_{module}.{case}" for module, cases in SUITES.items() for case in cases]
-    names += ["test_ark_joint_progress", "test_joint_review", "test_ark_branch_rank.RecordTests"]
+    names += ["test_ark_joint_progress", "test_joint_review", "test_ark_branch_rank.RecordTests",
+              "test_ark_branch_audit.BranchAuditTests", "test_ark_split_rank.SplitTests"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 165)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 190)
 
 
 if __name__ == "__main__":

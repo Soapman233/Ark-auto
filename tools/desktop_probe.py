@@ -186,6 +186,18 @@ def inspect_frame(frame, reader):
         return guidance
     snapshot = screen_snapshot(frame)
     scene = snapshot["screen"]
+    if scene == "equipmentSelection":
+        # Diagnostics are intentionally disjoint from the control path.
+        from desktop_mumu_supply_view import observe
+        peer = observe(frame, reader)
+        if peer:
+            taken = [c["idx"]+1 for c in peer["cards"] if c["soldOut"]]
+            slots = "、".join(map(str, taken))
+            desc = f"第 {slots} 格已占用" if taken else "暂无已占用格"
+            return dict(ok=True, scene=scene, ready=False, mode="joint", modeId=None, round=None,
+                        stageId=None, commander=None, disabled=[], static=[], scope="none", known=False,
+                        owned=[], supply=peer,
+                        message=f"道具补给 · 队友决策中，余 {peer['seconds']} 秒。{desc}。请等轮到本人再手动选择。")
     mode = reader.read_mode(frame)
     if mode.get("modeId") == TRAINING:
         # read_mode can return a fuzzy match. Do not invent a guide or run

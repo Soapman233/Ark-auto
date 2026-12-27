@@ -374,6 +374,7 @@ public partial class Shell
             var local=new Button{Content="导入截图",ToolTip="用本地引擎分析 16:9 的 PNG 或 JPG 图片，不连接设备"};
             local.Click+=ImportScreenshot;
             row.Children.Add(local);
+            AddSampleButton(row);
         }
         panel.Children.Add(row);panel.Children.Add(Divider(18));panel.Children.Add(Label("近期接管",15,true));
         if(db["records"]!.AsArray().Count==0)panel.Children.Add(Label("还没有通过桌面助手启动的单局记录。",13,false,"Muted",10));

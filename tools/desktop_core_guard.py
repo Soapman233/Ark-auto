@@ -47,6 +47,24 @@ def _unique_uid(piece, board, hand):
             and sum(p.get("uid") == uid for p in [*board.values(), *hand] if p) == 1)
 
 
+def _pair_downgrades(changed, board, hand, chess, style):
+    """Two relocated namesakes can lose their rank and both tracker IDs."""
+    lost = [a for a, _ in changed if a]
+    found = [b for _, b in changed if b]
+    if len(lost) != 2 or len(found) != 2 or any(p.get("items") for p in lost + found):
+        return {}
+    name = _name(chess, lost[0])
+    variant = _variant(chess, found[0])
+    if (not variant or variant[1] or name not in style["core"]
+            or any(_name(chess, p) != name for p in lost + found)
+            or any(_variant(chess, p) not in (variant, (variant[0], True)) for p in lost)
+            or not any(_downgraded(chess, p, found[0]) for p in lost)
+            or any(_variant(chess, p) != variant or not _unique_uid(p, board, hand) for p in found)):
+        return {}
+    # Neither candidate can be ruled out. An unchanged copy is not in changed.
+    return {p["uid"]: name for p in found}
+
+
 def _joint_rescan_conflict(old, now, board, chess, style, mode):
     """Resolve a single disputed reserve slot or a uniquely relocated downgrade."""
     from harness.core.modes import MULTI_MODES
@@ -63,6 +81,8 @@ def _joint_rescan_conflict(old, now, board, chess, style, mode):
     reserve = [(a, b) for a, b in zip(prior, current) if identity(a) != identity(b)]
     if field and reserve:
         return {}
+    if len(reserve) >= 2 and sum(bool(a) for a, _ in reserve) == 2:
+        return _pair_downgrades(reserve, board, current, chess, style)
     changed = field or reserve
     if len(reserve) == 1:
         a, b = reserve[0]
@@ -115,8 +135,14 @@ def reconnect_conflicts(checkpoint, view, chess, style):
     def hand(cards):
         return Counter(p["id"] for p in cards if p)
     board = {f"{p['row']},{p['col']}": p for p in now["board"] if p}
-    if len(board) < 2 or len(board) != len(now["board"]) or len(board) != len(old["board"]):
+    if not board or len(board) != len(now["board"]) or len(board) != len(old["board"]):
         return {}
+    if len(board) == 1:
+        # Joint confirmation recovery accepts one deployed operator. Keep
+        # the old two-tile minimum for field inference and solo reconnects.
+        if board.keys() != old["board"].keys() or hand(old["hand"]) == hand(now["hand"]):
+            return {}
+        return _joint_rescan_conflict(old, now, board, chess, style, state.get("mode_id"))
     if board.keys() != old["board"].keys() or hand(old["hand"]) != hand(now["hand"]):
         return _joint_rescan_conflict(old, now, board, chess, style, state.get("mode_id"))
     changed = [(old["board"][key], p) for key, p in board.items()
@@ -366,6 +392,63 @@ def _checked_roster(live, view):
     return tiles, cap, summons, set(ids)
 
 
+def _follow_reserve_sale(live):
+    """A failed sale can trigger a second scan after shop reconciliation.
+
+    Bind the old reserve to that one unsubmitted request. Reconciliation
+    assigns fresh IDs when two matching pieces move at once.
+    """
+    pending = getattr(live, "_core_sale_scan", None)
+    if pending:
+        live._core_sale_scan = None
+    origins = getattr(live, "_reserve_origins", None)
+    if (not origins or not getattr(live, "core_conflicts", None)
+            or live.req.get("mode") != "joint" or not live.a.multi
+            or live.row.get("decision") != "prep" or "result" in live.row):
+        return
+    state = live.state
+    turn = state.game, state.round
+    key = (*turn, state.stage_id, state.mode_id, state.band_id, getattr(state, "actions", None))
+    recovered = getattr(live, "_desktop_recovery", None) == turn
+    if not pending and (recovered or live.command.get("name") != "sell"):
+        return
+    own = live.track.to_screen(include_overflow=True)["self"]
+    hand = own["hand"]
+    if len(hand) != 10:
+        return
+    held = {p["uid"] for p in own["board"] + hand if p}
+    if pending and recovered:
+        tracker, previous, uid, before, known = pending
+        request = getattr(live, "_removal", None)
+        if (tracker is not live.track or key != previous or not request or hasattr(request, "receipt")
+                or request.rnd != state.round or request.stage != state.stage_id or request.piece.uid != uid
+                or request.loc.get("area") != "hand" or request.loc.get("piece") is not request.piece
+                or live.facts.get("holdingsApplied") is not True or state.dirty_areas
+                or state.holdings_round != state.round):
+            return
+        for i, old in enumerate(before):
+            if not old or old["uid"] in held:
+                continue
+            name = live.core_conflicts.get(old["uid"])
+            origin = (tracker, state.game, state.mode_id, state.band_id, name)
+            if name not in live.style["core"] or origins.get(old["uid"]) != origin:
+                continue
+            for j, piece in enumerate(hand):
+                if (not piece or piece["kind"] != "chess" or piece["uid"] in known
+                        or piece["uid"] in live.core_conflicts):
+                    continue
+                # A new identity in the disputed slot remains disputed.
+                # For a move, only consider new namesakes in formerly empty slots.
+                if i != j and (hand[i] or before[j] or _name(live.gd.raw["chess"], piece) != name):
+                    continue
+                live.core_conflicts[piece["uid"]] = name
+                origins[piece["uid"]] = origin
+    elif not recovered and live.command.get("name") == "sell":
+        uid = live.command.get("uid")
+        if any(p and p["uid"] == uid for p in hand):
+            live._core_sale_scan = (live.track, key, uid, hand, held)
+
+
 def _current_conflicts(live, view, conflicts):
     """A vanished UID cannot veto protection of an unrelated, newly verified formation."""
     state = live.state
@@ -468,6 +551,8 @@ def protect_core(live, *, conflicts=None):
     to resubmit a protected action in the same round stop before input.
     """
     row, cmd = live.row, live.command
+    if conflicts is None:
+        _follow_reserve_sale(live)
     bench = cmd.get("name") == "move" and isinstance(cmd.get("to"), dict) and cmd["to"].get("area") == "hand"
     if ((cmd.get("name") != "sell" and not bench) or row.get("decision") != "prep" or "result" in row
             or row.get("decisionSource") or getattr(live, "pending_trial", None)

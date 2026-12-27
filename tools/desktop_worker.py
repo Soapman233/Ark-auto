@@ -98,6 +98,7 @@ class Report:
         self.directory = directory
         self.done = False
         self.error = None
+        self.supply_stop = None
         self.protected_ids = set()
         self.doc = dict(session=req["session"], style=req.get("style"), device=req.get("device"),
                         clientVersion=req.get("clientVersion"), buildId=req.get("buildId"),
@@ -209,6 +210,9 @@ class Report:
             self.doc["decisionLeftSec"] = row["timeLeftSec"]
         if kind == "stop":
             self.error = row.get("error")
+            if (row.get("screen") == "equipmentSelection" and isinstance(self.error, str)
+                    and self.error.startswith("道具补给")):
+                self.supply_stop = self.error
             return
         if kind == "match end":
             result = row.get("result")
@@ -703,7 +707,8 @@ class DesktopLive(PrepLink):
         origin = desktop_phase_watch.segment(self)
         # A standalone navigation probe can have HUDs but no game catalog.
         # Every live Ready, including a nested one, has an armed round clock.
-        if self._ready_started or getattr(self, "gd", None) is not None:
+        bound = self._ready_started is not None or getattr(self, "gd", None) is not None
+        if bound:
             deadline, limit = self._joint_ready_bounds()
             if self._ready_started:
                 start, initial = self._ready_started
@@ -711,8 +716,26 @@ class DesktopLive(PrepLink):
         else:
             limit = 215
             deadline = self.prep_deadline() if self.clock is not None else None
+        mode = getattr(self.state, "mode_id", None) or (getattr(self, "req", None) or {}).get("modeId")
+
+        def current_deadline():
+            # Recognition can outlive a reconnect or a shorter preparation
+            # budget. Recheck the issuing worker before granting an input.
+            if (session.desktop_ready_check is not current_deadline
+                    or session.desktop_expected_ready != expected or session.desktop_ready_mode != mode
+                    or self._ready_attempt != key or desktop_phase_watch.segment(self) != origin
+                    or getattr(self.state, "reconnecting", False)):
+                raise RuntimeError("多人就绪任务或回合已变化，已停止输入")
+            if bound:
+                current, cap = self._joint_ready_bounds()
+                if cap != limit or session.desktop_ready_limit != limit:
+                    raise RuntimeError("多人整备时限已变化，已停止输入")
+                return min(deadline, current)
+            return deadline
+
+        session.desktop_ready_check = current_deadline
         session.desktop_expected_ready = expected
-        session.desktop_ready_mode = getattr(self.state, "mode_id", None) or (getattr(self, "req", None) or {}).get("modeId")
+        session.desktop_ready_mode = mode
         session.desktop_ready_limit = limit
         session.desktop_ready_deadline = deadline
         session.desktop_ready_proof = None
@@ -727,8 +750,8 @@ class DesktopLive(PrepLink):
                 raise RuntimeError("本轮多人就绪回执无效")
             # Use the same timestamp for accepting a receipt and logging it.
             # A shorter HUD budget must also reach the report and offline audit.
-            if self._ready_started and self.clock is not None:
-                current, _ = self._joint_ready_bounds()
+            if bound:
+                current = current_deadline()
                 tighter = session.desktop_ready_deadline
                 if type(tighter) not in (int, float) or not isfinite(tighter) or tighter > deadline:
                     raise RuntimeError("多人就绪回执时限不一致，未能核实本轮就绪")
@@ -754,6 +777,7 @@ class DesktopLive(PrepLink):
             self._desktop_verified_ready = (self.state.game, self.state.mode_id, expected)
             return dict(result, readyProof=proof)
         finally:
+            session.desktop_ready_check = None
             session.desktop_expected_ready = session.desktop_ready_proof = None
             session.desktop_ready_deadline = session.desktop_ready_mode = session.desktop_ready_limit = None
 
@@ -1136,7 +1160,14 @@ def _run_locked(req, directory, locks):
             report.doc["stopReason"] = guard.reason
         report.finish()
     elif guard.reason:
-        report.write("stopped", guard.reason)
+        # The stop signal can follow a verified supply interruption by a
+        # single callback. Keep both messages; neither proves a purchase.
+        supply = report.supply_stop or report.error
+        if (req.get("mode") == "joint" and req.get("device") == "adb"
+                and isinstance(supply, str) and supply.startswith("道具补给")):
+            report.write("stopped", supply, stopReason=guard.reason)
+        else:
+            report.write("stopped", guard.reason)
     else:
         report.write("error", report.error or "未检测到本局结算，已停止")
         return 2
