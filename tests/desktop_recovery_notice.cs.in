@@ -9,6 +9,7 @@ using System.Windows.Shell;
 
 namespace System.Windows {
     public enum WindowState { Normal, Minimized }
+    public enum Visibility { Visible, Collapsed }
     public sealed class RoutedEventArgs {}
 }
 namespace System.Windows.Shell {
@@ -38,7 +39,27 @@ public partial class Shell {
     sealed class Widget {
         public string Text="";
         public int SelectedIndex=2;
+        public object? ToolTip, Content, Background;
+        public bool IsEnabled;
+        public Visibility Visibility;
+        public void SetResourceReference(object property,string key){}
     }
+    sealed class ListBoxItem {
+        public string Tag="";
+    }
+    sealed class FakePlans {
+        public List<ListBoxItem> Items=new();
+        public ListBoxItem? SelectedItem;
+        public void ScrollIntoView(ListBoxItem item){}
+    }
+    static class TextBlock {public static object ForegroundProperty=new();}
+    readonly FakePlans Plans=new();
+    readonly Widget JointHint=new(), MatchMode=new(), Commander=new(), BondStatus=new(), Pacts=new();
+    readonly Widget Options=new(), MatchOptions=new(), Launch=new(), Observe=new(), Devices=new(), WaitJoint=new();
+    readonly Widget Start=new(), ThemeButton=new(), StartText=new(), StartIcon=new(), ResumeLive=new();
+    readonly Dictionary<string,Widget> navigation=new();
+    readonly JsonObject pool=new();
+    bool changing;
     readonly Timer poll=new();
     readonly Widget After=new(), Brief=new(), Desc=new(), CoreLine=new();
     readonly List<string> calls=new(), entries=new();
@@ -58,7 +79,7 @@ public partial class Shell {
     JsonArray? historyOverride;
     int closes;
     void Close()=>closes++;
-    void Buttons(){}
+    static string BrushOf(string value)=>value;
     void RefreshPlan(){if(failRefresh)throw new InvalidOperationException("fixture refresh");}
     void LampState(string text,bool on=false)=>lamp=text;
     void Log(string text,string tone="")=>entries.Add(text);
@@ -66,7 +87,6 @@ public partial class Shell {
     void Go(string page)=>calls.Add(page);
     string Confirm(bool unlock)=>"test";
     string ConfirmJoint(bool unlock)=>"test";
-    bool RenderJoint(JsonObject s)=>false;
     void RenderLessonStatus(JsonObject s,bool active)=>calls.Add("lesson");
     Task StartLesson()=>throw new InvalidOperationException();
     Task<bool> ReadMatch(){calls.Add("read");return Task.FromResult(false);}
@@ -108,6 +128,144 @@ public partial class Shell {
         else StartClick(this,new RoutedEventArgs());
     }
     void Tick(JsonObject row){status=row;UpdateStatus().GetAwaiter().GetResult();}
+
+    const string teammate="道具补给由队友决策中，已占 2 格，余 15 秒。尚未验证本人确认页，请接手";
+    const string unknownTurn="道具补给未核实本人回合，未点击，请手动接手选择并确认到账";
+    static JsonObject SupplyRow(string state="error",string message=unknownTurn,bool active=false,string device="adb"){
+        var row=Receipt(state,message);
+        if(state!="done")row.Remove("outcome");
+        row["mode"]="joint";row["device"]=device;row["active"]=active;
+        row["modeId"]="mode_multi_funny";row["round"]=5;
+        return row;
+    }
+    static Shell SupplyWindow(string device="adb",bool minimized=true,JsonObject? early=null){
+        var ui=new Shell{WindowState=minimized?WindowState.Minimized:WindowState.Normal};
+        if(early!=null)ui.startResult=early;
+        ui.live!["mode"]="joint";
+        ui.StartFixture(device=="adb");
+        return ui;
+    }
+    static void CheckSupply(Action<string,bool> check){
+        foreach(string device in new[]{"adb","pc"}){
+            foreach(string state in new[]{"error","stopped"}){
+                var row=SupplyRow(state,state=="error"?teammate:unknownTurn,device:device);
+                string cause=Val(row,"message");
+                var ui=SupplyWindow(device);
+                ui.Tick(row);
+                ui.Tick(row);
+                var trace=string.Join("\n",ui.entries);
+                string key="supply/"+device+"/"+state;
+                check(key+"/exit",!ui.running&&!ui.busy&&ui.closes==0&&ui.poll.stops==1&&
+                    ui.lamp==(state=="error"?"请接手":"已停止")&&ui.calls.Count(x=>x=="history")==1&&
+                    ui.JointHint.Visibility==Visibility.Collapsed&&ui.StartText.Text=="开始任务"&&ui.Start.IsEnabled);
+                check(key+"/visible",ui.Desc.Text.Contains(cause)&&!ui.Brief.Text.Contains("接管中")&&
+                    !ui.Brief.Text.Contains("运行中")&&ui.WindowState==WindowState.Minimized&&
+                    ui.TaskbarItemInfo?.ProgressState==(state=="error"?TaskbarItemProgressState.Error:TaskbarItemProgressState.Paused));
+                check(key+"/dedup",trace.Split(cause).Length==2&&ui.Desc.Text.Split(cause).Length==2);
+                check(key+"/manual",trace.Contains("队友")&&trace.Contains("轮到自己")&&trace.Contains("手动")&&
+                    trace.Contains("到账")&&trace.Contains("勿重复")&&!trace.Contains("开始任务"));
+            }
+        }
+        foreach(bool active in new[]{false,true}){
+            var ui=SupplyWindow();
+            var row=SupplyRow(active?"running":"error",active:active);
+            row["session"]="not-this-run";
+            ui.Tick(row);
+            check("supply/foreign-"+active,ui.lamp=="待核对"&&ui.running==active&&ui.closes==0&&
+                !ui.entries.Any(x=>x.Contains(unknownTurn))&&!ui.Desc.Text.Contains(unknownTurn));
+        }
+        foreach(string state in new[]{"running","error"}){
+            var ui=SupplyWindow();
+            ui.Tick(SupplyRow(state,active:true));
+            check("supply/active-"+state,ui.running&&ui.TaskbarItemInfo==null&&ui.closes==0&&
+                !ui.entries.Any(x=>x.Contains(unknownTurn))&&!ui.Desc.Text.Contains(unknownTurn)&&
+                ui.lamp is "等待退出" or "待核对");
+        }
+        var history=HistoryNotice(SupplyRow());
+        check("supply/history",history.Contains("历史")&&history.Contains("停止")&&history.Split(unknownTurn).Length==2);
+        foreach(string variant in new[]{"unverified","unknown","solo","buildId","device","clientVersion","missing"}){
+            var row=SupplyRow();
+            if(variant=="unverified")row[variant]=true;
+            else if(variant=="unknown")row["state"]="unknown";
+            else if(variant=="solo")row["mode"]="solo";
+            else if(variant=="missing")row.Remove("session");
+            else row[variant]="wrong";
+            var s=SupplyWindow();
+            s.Tick(row);
+            check("supply/reject-"+variant,s.closes==0&&!s.running&&s.lamp=="待核对"&&s.TaskbarItemInfo==null&&
+                !s.entries.Any(x=>x.Contains(unknownTurn))&&!s.Desc.Text.Contains(unknownTurn));
+            if(variant is "unverified" or "unknown" or "solo")
+                check("supply/history-reject-"+variant,!HistoryNotice(row).Contains(unknownTurn));
+        }
+        var quick=SupplyWindow(early:SupplyRow(),minimized:false);
+        check("supply/quick-exit",!quick.running&&quick.Desc.Text.Contains(unknownTurn)&&
+            quick.TaskbarItemInfo==null&&quick.poll.starts==0&&quick.lamp=="请接手");
+        var user=SupplyWindow();
+        user.StartClick(user,new RoutedEventArgs());
+        user.Tick(SupplyRow());
+        check("supply/user-stop",user.lamp=="已停止"&&user.closes==0&&user.Desc.Text.Contains(unknownTurn)&&
+            user.calls.SequenceEqual(new[]{"status","waitJoint","stop","status","history"}));
+        var duplicate=SupplyRow("stopped");
+        duplicate["stopReason"]=unknownTurn;
+        var held=SupplyWindow(early:duplicate);
+        check("supply/repeated-reason",held.Desc.Text.Split(unknownTurn).Length==2&&
+            HistoryNotice(duplicate).Split(unknownTurn).Length==2);
+        var done=SupplyRow("done","本局已完成");
+        done["stopReason"]=teammate;
+        var halted=SupplyWindow(early:done);
+        check("supply/late-result",halted.closes==0&&halted.lamp=="已停止"&&
+            halted.Desc.Text.Contains(teammate)&&!halted.Desc.Text.Contains("请手动选择道具"));
+        done["stopReason"]=unknownTurn;
+        var settled=SupplyWindow(early:done);
+        check("supply/late-instruction",settled.closes==0&&settled.lamp=="已停止"&&
+            settled.Desc.Text.StartsWith("已收到结算回执")&&settled.Desc.Text.Contains("退出前记录　"+unknownTurn)&&
+            !settled.Desc.Text.Contains("请手动选择道具")&&HistoryNotice(done).Contains("历史提示"));
+        foreach(var invalid in new[]{SupplyRow(active:true),SupplyRow()}){
+            if(Exited(invalid))invalid.Remove("session");
+            check("supply/history-"+(invalid["session"]==null?"missing-session":"active"),
+                !HistoryNotice(invalid).Contains(unknownTurn));
+        }
+        var valid=SupplyWindow(early:SupplyRow("done","本局已完成"));
+        check("supply/normal-result",valid.closes==1&&valid.lamp=="已结算"&&valid.TaskbarItemInfo==null);
+        foreach(string message in new[]{"机密商店无法核实本人选择，请接手","未核实本人回合和六张装备，未点击",
+            "No equipment offer could be identified",
+            "Timed out waiting for the next screen after equipmentSelection"}){
+            var ui=SupplyWindow(early:SupplyRow("error",message));
+            check("supply/legacy-"+message,ui.closes==0&&!ui.running&&ui.Desc.Text.Contains(message)&&
+                ui.Desc.Text.Contains("无法核实")&&ui.Desc.Text.Contains("勿补点")&&
+                ui.TaskbarItemInfo?.ProgressState==TaskbarItemProgressState.Error);
+            var foreign=SupplyRow("error",message);
+            foreign["session"]="old";
+            var blocked=SupplyWindow();
+            blocked.Tick(foreign);
+            check("supply/legacy-foreign-"+message,blocked.lamp=="待核对"&&!blocked.entries.Any(x=>x.Contains(message))&&
+                !blocked.Desc.Text.Contains("请手动选择道具")&&blocked.closes==0);
+        }
+        foreach(string message in new[]{"未识别的新错误","No equipment offer could be identified (other)"}){
+            var ui=SupplyWindow(early:SupplyRow("error",message));
+            check("supply/other-"+message,ui.closes==0&&!ui.running&&ui.entries.Any(x=>x.Contains(message))&&
+                !ui.Desc.Text.Contains("请手动选择道具")&&ui.TaskbarItemInfo==null);
+        }
+        var failing=SupplyWindow();
+        failing.failRefresh=true;
+        failing.Tick(SupplyRow());
+        check("supply/render-failed",!failing.running&&failing.closes==0&&failing.poll.stops==1&&
+            failing.Desc.Text.Contains(unknownTurn)&&failing.Desc.Text.Contains("勿补点"));
+        var sequence=SupplyWindow();
+        sequence.Tick(SupplyRow("running","等待队友选择",true));
+        check("supply/ordinary-wait",sequence.running&&!sequence.Desc.Text.Contains("请手动选择道具")&&
+            sequence.TaskbarItemInfo==null);
+        sequence.Tick(SupplyRow(active:true));
+        check("supply/pending-exit",sequence.running&&sequence.lamp=="等待退出"&&
+            !sequence.entries.Any(x=>x.Contains(unknownTurn))&&sequence.TaskbarItemInfo==null);
+        sequence.Tick(SupplyRow());
+        check("supply/inactive",!sequence.running&&sequence.lamp=="请接手"&&sequence.closes==0&&
+            sequence.Desc.Text.Contains(unknownTurn)&&sequence.entries.Count(x=>x.Contains(unknownTurn))==1&&
+            sequence.TaskbarItemInfo?.Description.Contains("道具补给")==true);
+        sequence.WindowState=WindowState.Normal;
+        sequence.ClearHandoffBadge();
+        check("supply/restore",sequence.TaskbarItemInfo==null&&sequence.Desc.Text.Contains(unknownTurn));
+    }
 
     public static string[] RunTests() {
         var cases=new List<string>();
@@ -397,6 +555,7 @@ public partial class Shell {
         var notice=HistoryNotice(uncertain);
         Check("history/unverified",notice.Contains("无法核实")&&!notice.Contains("已完成")&&
             !notice.Contains("untrusted")&&uncertain.ToJsonString()==snapshot);
+        CheckSupply(Check);
         if(failures.Count>0)throw new Exception("Recovery checks failed: "+string.Join(", ",failures));
         return cases.ToArray();
     }

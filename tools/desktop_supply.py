@@ -7,10 +7,26 @@ from desktop_supply_clock import READ, PICK, CONFIRM, FLOORS, MAX_FRAME_MS, Wind
 from desktop_supply_confirm import observe
 from desktop_supply_view import read_seconds, wait_for_teammate
 import desktop_supply_rack as rack
+import desktop_mumu_supply_view as mumu
 
 
 WAIT, SUBMIT, DONE = "Desktop.SupplyWait", "Desktop.SupplySubmit", "Draft.Submitted"
 SCREEN = "equipmentSelection"
+
+
+def _mumu_handoff_needed(live):
+    """Do not let a lost multi flag or changed mode enable a solo gesture."""
+    req = getattr(live, "req", {})
+    if not live.a.multi and req.get("mode") != "joint" and getattr(live,"facts",{}).get("multi") is not True:
+        return False
+    if live.guard.pc and req.get("device", "pc") == "pc":
+        return False
+    mode = getattr(getattr(live, "state", None), "mode_id", None)
+    # Other established modes keep their existing handling. Conflicting
+    # identifiers cannot downgrade a standard draft to a three-column one.
+    return (not live.a.multi or live.guard.pc or req.get("device") != "adb"
+            or req.get("mode") != "joint" or req.get("modeId") not in (None, "", mode)
+            or mode not in ("mode_multi_normal","mode_multi_hard","mode_multi_abyss"))
 
 
 def _identity(live):
@@ -212,6 +228,10 @@ class JointSupply:
     def io_supply_encode(self):
         if self._supply_selection or self._supply_pending:
             raise RuntimeError("上一笔装备选择未核实，不重发")
+        if _mumu_handoff_needed(self):
+            # Even a non-empty native offer does not establish the local turn.
+            mumu.handoff(self)
+            raise RuntimeError(mumu.HANDOFF)
         if not (self.a.multi and self.guard.pc):
             return super().io_supply_encode()
         self._supply_selection = step = Selection(self)
@@ -230,6 +250,8 @@ class JointSupply:
 
     def io_supply_submit(self, entry):
         step = self._supply_selection
+        if _mumu_handoff_needed(self):
+            raise RuntimeError(mumu.HANDOFF)
         if step is None and self._supply_pending is None and not (self.a.multi and self.guard.pc):
             return super().io_supply_submit(entry)
         if (step is None or entry!="Supply.Submit" or step.next!=PICK or not step.source
@@ -242,6 +264,8 @@ class JointSupply:
         return result
 
     def flow(self, action, *, screen_tasks=None, **kw):
+        if (action == "select-equipment" or kw.get("draft_entry") == "Supply.Submit") and _mumu_handoff_needed(self):
+            raise RuntimeError(mumu.HANDOFF)
         if action == "ready-battle" and (self._supply_pending or self._supply_selection):
             raise RuntimeError("机密商店选择尚未核实，禁止跳过盘点就绪")
         if action != "select-equipment":
@@ -254,6 +278,10 @@ class JointSupply:
 
     def io_draft_phase(self, entry):
         step = self._supply_pending
+        binding = getattr(self, "_draft_binding", None)
+        if (binding and (binding[0]=="Supply.Submit" or "select-equipment" in binding[:2])
+                and _mumu_handoff_needed(self)):
+            raise RuntimeError(mumu.HANDOFF)
         if step is None:
             if self._supply_selection or (self.a.multi and self.guard.pc and
                     (getattr(self,"_draft_binding",None) or (None,))[0]=="Supply.Submit"):

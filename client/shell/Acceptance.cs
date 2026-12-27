@@ -542,6 +542,11 @@ public partial class Shell
             new JsonObject{["round"]=3,["prepIntervals"]=new JsonObject{["longestMs"]=840L}})});
         Check(intervalReport.Contains("第 2 回合整备记录间隔最长 5100 毫秒")&&
               intervalReport.Contains("已测 2/3 回合"),"整备记录间隔");
+        foreach(var (device,title) in new[]{("adb","道具补给"),("pc","机密商店"),("","装备选择")}){
+            var supplyReport=AuditSummary(new(){["device"]=device,["flags"]=new JsonArray("supplyChain")});
+            Check(supplyReport.Contains(title+"的选择、确认或到账记录未通过核验")&&
+                  !supplyReport.Contains("已核实入库"),"分端补给复核 "+device);
+        }
         var handReport=AuditSummary(new(){["flags"]=new JsonArray("handGuardCount","statusCounts","recoveryBoard")});
         Check(handReport.Contains("满手牌保护未核实")&&handReport.Contains("恢复后棋盘未核实")&&
               handReport.Contains("就绪或重读次数不一致"),"满手牌与恢复复核原因");

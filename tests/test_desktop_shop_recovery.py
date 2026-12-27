@@ -18,6 +18,7 @@ sys.path[:0] = [str(APP / "tools"), str(KIT), str(ROOT / "tests")]
 sys.path.append(str(ROOT / "tools"))
 import desktop_reward_trace as archive
 import desktop_joint
+from desktop_core_guard import protect_core
 from desktop_joint_audit import _paid_guard_evidence, _scan_evidence
 from desktop_shop_recovery import ShopRecovery, repeats_paid
 from desktop_worker import JointClock
@@ -246,6 +247,99 @@ class RecoveryTests(unittest.TestCase):
             self.assertFalse(self.recover(app))
             app.ready_battle.assert_called_once()
             app.io_battle.assert_not_called()
+
+    def paid_rescan(self, change=None, before="chess_char_2_02_a", after=None, prior=None):
+        app = self.make(deployed=8)
+        app.observed = paid_observation(app)
+        cards = app.observed["self"]["shop"]["slots"]
+        cards[2] = dict(cards[1])
+        cards[3] = dict(cards[1], id="chess_char_1_16_a")
+        app.model_state, first, latest = (deepcopy(app.observed) for _ in range(3))
+        if change:
+            change(*(v["self"]["shop"]["slots"] for v in (app.observed, app.model_state, first, latest)))
+        app.facts.update(rewardVisible=False,rewardPending=False,command="buy")
+        app.command = dict(name="buy",slot=1)
+        app.track.hand[8] = app.track._new("chess",before)
+        uid = app.track.hand[8].uid
+        if prior:
+            app.core_conflicts = {uid:"折光"}
+            state = app.state
+            game = state.game if prior=="same" else state.game+1
+            app._reserve_origins = {uid:(app.track,game,state.mode_id,state.band_id,"折光")}
+        buy = dict(self.case["selected"],slot=1,screenSlot=2,price=2,id=cards[1]["id"])
+        with patch("desktop_recovery._frame",return_value=first), \
+                patch("desktop_shop.clear_paid_shop",return_value=True):
+            self.assertTrue(recovery._recover(app,recovery._SelectedOnly(buy,False),app.guard.check))
+        app.observed = latest
+        # Hold all eight deployed cards fixed. Only the reserve slot is disputed.
+        scan = inventory(app)
+        scan["remaining"] = 0
+        scan["board"] = [dict(row=p["row"],col=p["col"],id=p["id"],candidateIds=[p["id"]],
+                              facing=p["dir"],kind="chess") for p in app.track.to_screen()["self"]["board"]]
+        scan["hand"][8].update(id=after or before,candidateIds=[after or before])
+        with patch("harness.screen.holdings.scan_holdings",return_value=scan) as read:
+            row = app.refresh_holdings(latest,dict(stageId=app.state.stage_id))
+        self.assertEqual(read.call_args.kwargs["areas"],{"board","hand","temp"})
+        self.assertEqual(read.call_args.kwargs["saved_ids"],{})
+        self.assertTrue(row["shopReconciled"])
+        self.assertFalse(app.state.dirty_areas)
+        self.assertIsNone(app._shop_rescan)
+        app.ready_battle.assert_not_called()
+        app.model_state = deepcopy(latest)
+        return app,row,uid
+
+    def test_paid_reselection_requires_an_independently_verified_copy(self):
+        def move(original, model, first, latest):
+            latest[3], latest[1] = latest[1], None
+
+        for case, change, slot, blocked in (
+                ("repriced", lambda *views: views[3][1].update(price=1), 1, True),
+                ("moved", move, 3, True),
+                ("missing original", lambda *views: views[0][2].update(sold=True), 2, True),
+                ("model mismatch", lambda *views: views[1][2].update(price=1), 2, True),
+                ("first mismatch", lambda *views: views[2][2].update(price=1), 2, True),
+                ("model omits target", lambda *views: views[1][1].update(sold=True), 2, True),
+                ("first omits target", lambda *views: views[2][1].update(sold=True), 2, True),
+                ("rescan mismatch", lambda *views: views[3][2].update(price=1), 2, True),
+                ("verified copy", None, 2, False),
+                ("unrelated", None, 3, False)):
+            with self.subTest(case=case):
+                app,row,_ = self.paid_rescan(change)
+                self.assertFalse(row.get("coreConflicts"))
+                buy = dict(name="buy",slot=slot)
+                app.command = buy.copy()
+                app.row = dict(decision="prep",action="buy",command=app.command,state=app.model_state)
+                with patch.object(live.Live,"io_decide"):
+                    ShopRecovery.io_decide(app)
+                self.assertEqual(app.command,{"name":"ready"} if blocked else buy)
+                with patch.object(live.Live,"_buy") as submit:
+                    if blocked:
+                        with self.assertRaisesRegex(RuntimeError,"重复"):
+                            ShopRecovery._buy(app,1,app.observed,slot=slot)
+                        submit.assert_not_called()
+                    else:
+                        ShopRecovery._buy(app,1,app.observed,slot=slot)
+                        submit.assert_called_once_with(1,app.observed,slot=slot)
+
+    def test_forced_scan_preserves_core_conflict_on_reassignment(self):
+        for prior in (None,"same","other"):
+            with self.subTest(prior=prior):
+                before = "chess_char_2_02_a" if prior else "chess_char_2_01_b"
+                after = "chess_char_1_13_a" if prior else "chess_char_2_01_a"
+                app,row,old = self.paid_rescan(before=before,after=after,prior=prior)
+                piece = app.track.hand[8]
+                self.assertEqual(piece.id,after)
+                self.assertNotEqual(piece.uid,old)
+                if prior=="other":
+                    self.assertNotIn(piece.uid,app.core_conflicts)
+                    self.assertFalse(row.get("coreConflicts"))
+                    continue
+                self.assertEqual(row.get("coreConflicts"),{piece.uid:"折光"})
+                self.assertEqual(app.core_conflicts[piece.uid],"折光")
+                app.command = dict(name="sell",uid=piece.uid)
+                app.row = dict(decision="prep",command=app.command,state=app.track.to_screen())
+                with self.assertRaisesRegex(ValueError,"身份冲突.*折光"):
+                    protect_core(app)
 
     def test_paid_target_rejected_at_inference_and_submission(self):
         app=self.make(deployed=8)

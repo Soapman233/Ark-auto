@@ -47,8 +47,8 @@ def _unique_uid(piece, board, hand):
             and sum(p.get("uid") == uid for p in [*board.values(), *hand] if p) == 1)
 
 
-def _reserve_conflict(old, now, board, chess, style, mode):
-    """Only a single occupied reserve slot changed during a joint rescan."""
+def _joint_rescan_conflict(old, now, board, chess, style, mode):
+    """Resolve a single disputed reserve slot or a uniquely relocated downgrade."""
     from harness.core.modes import MULTI_MODES
     prior, current = old["hand"], now["hand"]
     if (mode not in MULTI_MODES or style.get("status") != "rules"
@@ -58,12 +58,24 @@ def _reserve_conflict(old, now, board, chess, style, mode):
     def identity(p):
         return (p.get("kind"), p.get("id"), p.get("items")) if p else None
 
-    if any(identity(old["board"][k]) != identity(p) for k, p in board.items()):
+    field = [(old["board"].get(k), board.get(k)) for k in old["board"].keys() | board.keys()
+             if identity(old["board"].get(k)) != identity(board.get(k))]
+    reserve = [(a, b) for a, b in zip(prior, current) if identity(a) != identity(b)]
+    if field and reserve:
         return {}
-    changed = [(a, b) for a, b in zip(prior, current) if identity(a) != identity(b)]
-    if len(changed) != 1:
+    changed = field or reserve
+    if len(reserve) == 1:
+        a, b = reserve[0]
+    elif len(changed) == 2:
+        # One vacated slot and one previously empty destination in the same
+        # area. Never pair a swap, an unrelated move or a change of operator.
+        left = [p for p, q in changed if p and q is None]
+        arrived = [q for p, q in changed if p is None and q]
+        if len(left) != 1 or len(arrived) != 1 or not _downgraded(chess, left[0], arrived[0]):
+            return {}
+        a, b = left[0], arrived[0]
+    else:
         return {}
-    a, b = changed[0]
     name, observed = _name(chess, a), _name(chess, b)
     if (not name or name not in style["core"] or not observed or a.get("items") != b.get("items")
             or not _unique_uid(b, board, current)):
@@ -72,7 +84,8 @@ def _reserve_conflict(old, now, board, chess, style, mode):
     # can be the target of the next sale. Do not infer the true identity.
     if observed == name:
         return {b["uid"]: name} if _downgraded(chess, a, b) else {}
-    if any(_name(chess, p) == name for p in [*board.values(), *current]):
+    # An ordinary namesake cannot account for the missing elite copy.
+    if any(_name(chess, p) == name and not _downgraded(chess, a, p) for p in [*board.values(), *current]):
         return {}
     return {b["uid"]: name}
 
@@ -81,8 +94,8 @@ def reconnect_conflicts(checkpoint, view, chess, style):
     """Map new UIDs to possibly lost cores after a verified same-game attach.
 
     The caller owns match provenance. Numeric UIDs are local to each tracker.
-    Compare unchanged tiles at the same round. Accept only one disputed
-    board identity or, in joint games, one disputed reserve identity.
+    Compare the same round. Joint rescans may also isolate a single elite
+    read back as its normal variant in a previously empty slot.
     Never rewrite a piece or a command.
     """
     state, old = checkpoint["state"], checkpoint["track"]
@@ -102,10 +115,10 @@ def reconnect_conflicts(checkpoint, view, chess, style):
     def hand(cards):
         return Counter(p["id"] for p in cards if p)
     board = {f"{p['row']},{p['col']}": p for p in now["board"] if p}
-    if len(board) < 2 or len(board) != len(now["board"]) or board.keys() != old["board"].keys():
+    if len(board) < 2 or len(board) != len(now["board"]) or len(board) != len(old["board"]):
         return {}
-    if hand(old["hand"]) != hand(now["hand"]):
-        return _reserve_conflict(old, now, board, chess, style, state.get("mode_id"))
+    if board.keys() != old["board"].keys() or hand(old["hand"]) != hand(now["hand"]):
+        return _joint_rescan_conflict(old, now, board, chess, style, state.get("mode_id"))
     changed = [(old["board"][key], p) for key, p in board.items()
                if old["board"][key]["id"] != p["id"]]
     if len(changed) != 1:

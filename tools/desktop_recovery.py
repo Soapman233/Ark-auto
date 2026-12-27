@@ -467,11 +467,11 @@ def _joint_mode(frame, expected):
         raise RuntimeError("未核实本局多人模式，已停止接管")
 
 
-def _joint_ready_clock(flow, frame, mode, started, deadline, previous):
+def _joint_ready_clock(flow, frame, mode, started, deadline, previous, *, limit=215):
     """Each Ready HUD can only shorten the remaining window."""
     _joint_mode(frame, mode)
     seconds = flow.integer(frame.text("Screen.PrepSeconds", min_score=.95))
-    if type(seconds) is not int or not 0 <= seconds <= 215:
+    if type(limit) is not int or not 0 < limit <= 215 or type(seconds) is not int or not 0 <= seconds <= limit:
         raise RuntimeError("无法核实当前整备倒计时，未提交就绪")
     if previous is not None and seconds > previous:
         raise RuntimeError("整备倒计时回退，未提交就绪")
@@ -518,7 +518,7 @@ def _ready_navigation(session, options, *, waiting=False):
         ready["timeout"] = min(1000, ready.get("timeout", 1000))
 
 
-def _close_ready_panel(flow, context, argv, expected, guard, deadline, *, mode, waiting=False):
+def _close_ready_panel(flow, context, argv, expected, guard, deadline, *, mode, waiting=False, limit=215):
     guard()
     _ready_window(deadline, _MIN_READY)
     start = perf_counter()
@@ -531,7 +531,7 @@ def _close_ready_panel(flow, context, argv, expected, guard, deadline, *, mode, 
     active = (waiting and rnd == expected and seconds is None
               and any(frame.hit(k) for k in ("Battle.MultiReadyWaiting", "Battle.InProgress", "Battle.LeaderActive")))
     if (rnd not in rounds or any(frame.hit(k) for k in ("Recovery.Notice", "Battle.ReadyPrompt", "Board.FacingCancelIcon"))
-            or (not active and (type(seconds) is not int or not _MIN_READY < seconds <= 215
+            or (not active and (type(seconds) is not int or not _MIN_READY < seconds <= limit
                                 or seconds - (perf_counter()-start) <= _MIN_READY))):
         raise RuntimeError("未核实多人回合或倒计时，未关闭面板")
     _ready_window(deadline, _MIN_READY)
@@ -656,6 +656,7 @@ def _install_ready(flow, guard):
         mode = (getattr(owner.state, "mode_id", None) if waiting
                 else getattr(session, "desktop_ready_mode", None))
         deadline = getattr(session, "desktop_ready_deadline", None) if joint else None
+        limit = getattr(session, "desktop_ready_limit", 215) if joint else 215
         nested_marker = None
         if joint:
             import desktop_ready
@@ -702,7 +703,7 @@ def _install_ready(flow, guard):
                     if name not in (_WAIT_PANELS if waiting else _READY_PANELS) or name in closed or verified:
                         raise RuntimeError("多人面板状态异常，未重复关闭")
                     deadline = _close_ready_panel(flow, context, argv, expected, guard, deadline,
-                                                  mode=mode, waiting=waiting)
+                                                  mode=mode, waiting=waiting, limit=limit)
                     closed.add(name)
                     closed_at = perf_counter()
                     return (0, 0, 1, 1)
@@ -798,7 +799,7 @@ def _install_ready(flow, guard):
                             if previous is None:
                                 previous=anchor["seconds"]
                         seconds, deadline = _joint_ready_clock(flow, hud, mode,
-                            prep_started, deadline, previous)
+                            prep_started, deadline, previous, limit=limit)
                         if nested_marker is not None:
                             index = len(hud_seconds)
                             if tuple(context.get_hit_count(n) for n in _READY_STEPS) != (index, 0):

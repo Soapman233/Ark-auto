@@ -8,6 +8,9 @@ _PATTERNS = ("1111110","0110000","1101101","1111001","0110011",
              "1011011","1011111","1110000","1111111","1111011")
 STEPS = ("Desktop.TacticRead", "Desktop.TacticPick", "Desktop.TacticConfirm")
 FLOORS = (3000, 3000, 2000)
+# A whole-second display and a delayed refresh may straddle two ticks.
+# This is a consistency tolerance, never extra time to submit an action.
+DISPLAY_DRIFT_MS = 2000
 
 
 def digits(image):
@@ -72,10 +75,13 @@ class Window:
             last = self.checks[-1]
             if value > last["seconds"] or started < self.checked_at:
                 raise RuntimeError("战术倒计时回退，已停止选牌")
-            self.deadline = min(self.deadline, started + value)
-        left = int((self.deadline-now)*1000)
+        deadline = min(self.deadline, started + value)
+        left = int((deadline-now)*1000)
         if left <= FLOORS[i]:
             raise RuntimeError("战术选择余时不足，未继续点击")
+        if (started + value - deadline)*1000 > DISPLAY_DRIFT_MS:
+            raise RuntimeError("战术读秒疑似停滞，未继续点击，请检查当前画面")
+        self.deadline = deadline
         self.checked_at = now
         self.checks.append(dict(seconds=value, observedMs=int((started-self.first)*1000),
                                 checkedMs=int((now-self.first)*1000), leftMs=left))
@@ -101,6 +107,8 @@ def valid_clock(proof, mode, rnd):
         if not all(type(n) is int for n in fields):
             return False
         value, start, checked, left = fields
+        if start + value*1000 > end + DISPLAY_DRIFT_MS:
+            return False
         end = min(end, start + value*1000)
         if (not 0 < value <= latest or not prev <= start <= checked or (not i and start)
                 or not FLOORS[i] < left <= value*1000 or abs(end-checked-left)>1):

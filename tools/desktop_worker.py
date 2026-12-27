@@ -7,6 +7,7 @@ import argparse
 import contextlib
 import datetime
 import json
+from math import isfinite
 import os
 from pathlib import Path
 import re
@@ -601,6 +602,25 @@ class DesktopLive(PrepLink):
             return None
         return self.state._deadline
 
+    def _joint_ready_bounds(self):
+        """Keep the current round's ceiling even before an attached HUD is trusted.
+
+        The ceiling alone cannot authorize an input. Both Ready captures still
+        need their own countdown and may only shorten this bound. In particular
+        it must never become an economy budget on a mid-round attach.
+        """
+        state = self.state
+        deadline = getattr(state, "_deadline", None)
+        if (self.clock is None or type(state.round) is not int or type(getattr(state, "clock_round", None)) is not int
+                or state.clock_round != state.round or type(deadline) not in (int, float)
+                or not isfinite(deadline)):
+            raise RuntimeError("多人整备未绑定本回合时限，未提交多人就绪")
+        mode = getattr(getattr(self, "gd", None), "mode", {})
+        limit = mode.get("rounds", {}).get(str(state.round), {}).get("prepTime")
+        if type(limit) is not int or not 0 < limit <= 215 or deadline - time.perf_counter() > limit:
+            raise RuntimeError("多人整备时限超出本回合范围，未提交多人就绪")
+        return deadline, limit
+
     def no_opening(self, *args, **kwargs):
         raise ValueError("仅接管当前局，禁止另开、匹配或放弃")
 
@@ -681,9 +701,20 @@ class DesktopLive(PrepLink):
         session = (self.tasker if screen_tasks is None else screen_tasks).screen_recognizers
         self._ready_attempt = key
         origin = desktop_phase_watch.segment(self)
+        # A standalone navigation probe can have HUDs but no game catalog.
+        # Every live Ready, including a nested one, has an armed round clock.
+        if self._ready_started or getattr(self, "gd", None) is not None:
+            deadline, limit = self._joint_ready_bounds()
+            if self._ready_started:
+                start, initial = self._ready_started
+                deadline = min(deadline, start + initial)
+        else:
+            limit = 215
+            deadline = self.prep_deadline() if self.clock is not None else None
         session.desktop_expected_ready = expected
         session.desktop_ready_mode = getattr(self.state, "mode_id", None) or (getattr(self, "req", None) or {}).get("modeId")
-        session.desktop_ready_deadline = self.prep_deadline() if getattr(self, "clock", None) is not None else None
+        session.desktop_ready_limit = limit
+        session.desktop_ready_deadline = deadline
         session.desktop_ready_proof = None
         try:
             result = super().flow(action, screen_tasks=screen_tasks, **kw)
@@ -696,7 +727,14 @@ class DesktopLive(PrepLink):
                 raise RuntimeError("本轮多人就绪回执无效")
             # Use the same timestamp for accepting a receipt and logging it.
             # A shorter HUD budget must also reach the report and offline audit.
-            deadline = session.desktop_ready_deadline
+            if self._ready_started and self.clock is not None:
+                current, _ = self._joint_ready_bounds()
+                tighter = session.desktop_ready_deadline
+                if type(tighter) not in (int, float) or not isfinite(tighter) or tighter > deadline:
+                    raise RuntimeError("多人就绪回执时限不一致，未能核实本轮就绪")
+                deadline = min(current, tighter)
+            else:
+                deadline = session.desktop_ready_deadline
             now = time.perf_counter()
             if deadline is not None and not now + .001 <= deadline:
                 raise RuntimeError("多人就绪回执超时，未能核实本轮就绪，不重复提交")
@@ -717,7 +755,7 @@ class DesktopLive(PrepLink):
             return dict(result, readyProof=proof)
         finally:
             session.desktop_expected_ready = session.desktop_ready_proof = None
-            session.desktop_ready_deadline = session.desktop_ready_mode = None
+            session.desktop_ready_deadline = session.desktop_ready_mode = session.desktop_ready_limit = None
 
     def ready_battle(self, replay_state, *, screen_tasks=None):
         self.guard.check()
@@ -745,8 +783,12 @@ class DesktopLive(PrepLink):
                     and self.facts.get("holdingsApplied") is False and "board" in state.dirty_areas)
             if (model_view or not (scan or rank)) and not self.track.deployed_chess_count():
                 raise RuntimeError("部署记录中没有在场干员，未提交多人就绪，请手动接管")
-        left = remaining_seconds(self.prep_deadline())
-        self._ready_started = (time.perf_counter(), round(left, 3) if left is not None else None)
+        if self.a.multi and (self.clock is not None or getattr(self, "gd", None) is not None):
+            deadline, _ = self._joint_ready_bounds()
+        else:
+            deadline = self.prep_deadline()
+        start = time.perf_counter()
+        self._ready_started = (start, round(deadline-start, 3) if deadline is not None else None)
         try:
             return super().ready_battle(replay_state, screen_tasks=screen_tasks)
         finally:
@@ -1006,7 +1048,7 @@ def launch(req, report, guard):
     report.write("starting", "正在加载 AlphaArk 和画面识别")
     from harness import live
     from harness.core.modes import MULTI_MODES
-    from desktop_fastview import FastView
+    from desktop_fastview import FastView, joint_hand_scan
     from desktop_facing import FacingGuard
     from desktop_move_guard import MoveGuard
     from desktop_shop_recovery import ShopRecovery
@@ -1049,7 +1091,8 @@ def launch(req, report, guard):
         if req["mode"]=="joint":
             from desktop_text import joint_observations
             samples=joint_observations()
-        with samples:
+        with samples, joint_hand_scan(req["mode"]=="joint" and not guard.pc) as fast_hand:
+            report.doc["fastHandScan"] = fast_hand
             live.main(live_type=Session, launch=options, stop_event=guard.event)
     finally:
         try:

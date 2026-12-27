@@ -14,6 +14,9 @@ SUITES = {
     "sequence57": ["SequenceTests"],
     "supply_model": ["SupplyTests"],
     "supply": ["GuardTests"],
+    "supply_route": ["SupplyRouteTests"],
+    "hand_scan": ["ScopedHandScanTests"],
+    "shop_guard62": ["ShopGuard62"],
     "mumu_supply_view": ["SupplyTests"],
     "mumu_supply_policy": ["Policy"],
     "phase_watch": ["PhaseWatch"],
@@ -42,6 +45,7 @@ SUITES = {
     ],
     "tactic_clock": ["Chain"],
     "tactic_clock.Clock": [
+        "test_frozen_display_does_not_validate_a_later_gesture",
         "test_late_pick_and_confirm_rejected",
         "test_order_rewind_types_and_nonfinite",
         "test_receipt_scoped_and_deadline_can_only_shorten",
@@ -69,6 +73,12 @@ SUITES = {
         "test_ready_061_breaks_interrupt",
         "test_ready_061_rank_needs_current_calibration",
         "test_ready_061_budget_and_identity",
+        "test_ready_062_round_limit_rejects_impossible_hud_and_initial_budget",
+        "test_062_mumu_supply_input_without_text_rows",
+        "test_062_supply_non_inputs_and_other_drafts_do_not_count",
+        "test_live_recovery_without_text_rows_breaks_continuity",
+        "test_live_recovery_polling_and_failed_actions_are_not_completed_recoveries",
+        "test_live_recovery_needs_action_result_in_the_same_process_and_match",
         "test_ready_identity_needs_two_ordered_integer_reads_and_consistent_budget",
         "test_recovery_cannot_follow_ready_or_overlap_its_click_window",
         "test_reject_joined_stages_and_reward_command_reuse",
@@ -85,10 +95,10 @@ def main():
     os.environ.pop("ARK_DESKTOP_REPLAY_ROOT", None)
     sys.path.insert(0, str(Path.cwd() / "tests"))
     names = [f"test_desktop_{module}.{case}" for module, cases in SUITES.items() for case in cases]
-    names += ["test_ark_joint_progress", "test_joint_review"]
+    names += ["test_ark_joint_progress", "test_joint_review", "test_ark_branch_rank.RecordTests"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 143)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 165)
 
 
 if __name__ == "__main__":

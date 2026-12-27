@@ -98,6 +98,9 @@ def recover_selected(live, error, guard):
     if not reward:
         live._unconfirmed_card = (state.game, state.round, purchase["shopLevel"], purchase["slot"],
                                   purchase["id"], purchase["price"])
+        # Only a different offer already seen before the interrupted tap
+        # can be an independent copy. Never learn exceptions from a rescan.
+        live._shop_copies = _copies(live, live.observed, getattr(live, "model_state", None), first)
     live.clock.clear_pending()
     live._refresh_base = live._inventory_verified = live._collapsed = None
     live.reader.preparation_frame = (None, None)
@@ -107,6 +110,8 @@ def recover_selected(live, error, guard):
     window = full_window(live)
     result = dict(reason=key[-1], command=live.command, selected=purchase, slotMap=mapping,
                   inputReplayed=False, confirmationSent=False, verifiedBoard=verified, fullWindow=window)
+    if not reward and live._shop_copies:
+        result["copyOffers"] = [_offers(v) for v in (live.observed, live.model_state, first)]
     left = _remaining(live, guard)
     if (state.game, state.round) != key[:2] or not _context(live, reward) or left <= 5:
         return False
@@ -144,20 +149,179 @@ def recover_selected(live, error, guard):
     return True
 
 
+def _quote(view, index):
+    slots = ((view or {}).get("self", {}).get("shop") or {}).get("slots") or []
+    card = slots[index] if 0 <= index < len(slots) else None
+    if (isinstance(card, dict) and card.get("sold") is False and card.get("kind") in ("chess", "item")
+            and card.get("id") and type(card.get("price")) is int and card["price"] > 0):
+        return card["kind"], card["id"], card["price"]
+
+
+def _offers(view):
+    shop = view["self"]["shop"]
+    return [list(q) if (q := _quote(view, i)) else None for i in range(len(shop["slots"]))]
+
+
+def _refresh_view(view):
+    """Keep the shop fields needed to replay the check, without the player's roster."""
+    own, match = view["self"], view["match"]
+    shop = own["shop"]
+    slots = [{k: card.get(k) for k in ("kind", "id", "price", "sold")} for card in shop["slots"]]
+    return dict(config=dict(modeId=view["config"]["modeId"]),
+                match=dict(round=match["round"], stageId=match["stageId"]),
+                self=dict(funds=own["funds"], bandId=own.get("bandId"),
+                          shop=dict(level=shop["level"], refreshPrice=shop.get("refreshPrice"),
+                                    rewardPhase=shop["rewardPhase"], slots=slots)))
+
+
+def _copies(live, original, model, first):
+    _, _, level, slot, cid, price = live._unconfirmed_card
+    shop = original["self"]["shop"]
+    selected = _quote(original, slot)
+    if (not model or model["self"]["shop"].get("level") != level
+            or not selected or selected[1:] != (cid, price)
+            or not _quote(model, slot) == selected == _quote(first, slot)):
+        return {}
+    return {i: quote for i in range(len(shop["slots"])) if i != slot
+            and (quote := _quote(original, i)) and quote[1] == cid
+            and _quote(model, i) == quote == _quote(first, i)}
+
+
+def _original_present(prior, view):
+    quote = _quote(view, prior[3])
+    return quote and quote[1:] == prior[4:] and view["self"]["shop"].get("level") == prior[2]
+
+
 def repeats_paid(live, view, index):
     prior = getattr(live, "_unconfirmed_card", None)
-    if not prior or type(index) is not int:
+    if not prior or prior[:2] != (live.state.game, live.state.round) or type(index) is not int:
         return False
     shop = view["self"]["shop"]
     cards = shop.get("slots") or []
     card = (cards[index] if 0 <= index < len(cards) else None) or {}
-    return prior == (live.state.game, live.state.round, shop.get("level"), index,
-                     card.get("id"), card.get("price"))
+    if card.get("id") != prior[4]:
+        return False
+    copy_quote = getattr(live, "_shop_copies", {}).get(index)
+    return not (index != prior[3] and copy_quote and _original_present(prior, view)
+                and _original_present(prior, live.observed)
+                and _quote(view, index) == copy_quote == _quote(live.observed, index))
+
+
+def _rack(view):
+    return tuple((p.get("kind"), p.get("id"), p.get("sold")) if p else None
+                 for p in view["self"]["shop"]["slots"])
+
+
+def _shop_turn(state):
+    return state.game, state.round, state.mode_id, state.stage_id, state.band_id
+
+
+def _same_shop(state, view, level):
+    return (view["config"].get("modeId") == state.mode_id and view["match"].get("stageId") == state.stage_id
+            and view["match"].get("round") == state.round and view["self"].get("bandId") in (None, state.band_id)
+            and level == state.shop_level and _paid(view, level))
+
+
+def _refresh_proof(live, receipt):
+    """The native after.funds is an estimate. Bind it to the next full shop read."""
+    state, row, view = live.state, live.row, live.observed
+    own = view["self"]
+    level, price = own["shop"].get("level"), own["shop"].get("refreshPrice")
+    if (live._unconfirmed_card[:2] != (state.game, state.round)
+            or not isinstance(receipt, dict) or receipt.get("action") != "refresh"
+            or receipt.get("clicked") is not True or row.get("decision") != "prep"
+            or not row.get("commandId") or row.get("round") != state.round
+            or row.get("command") != live.command or live.command.get("name") not in ("refresh", "g.refresh")
+            or type(price) is not int or price not in (0, 1) or type(level) is not int
+            or type(own.get("funds")) is not int or own["funds"] < price
+            or not _same_shop(state, view, level) or not _same_shop(state, live.model_state, level)):
+        return
+    model = live.model_state["self"]
+    before = dict(round=state.round, level=level, funds=own["funds"])
+    funds = own["funds"] - price
+    if (receipt.get("before") != before or receipt.get("after") != dict(before, funds=funds)
+            or model.get("funds") != own["funds"] or model["shop"].get("level") != level
+            or model["shop"].get("refreshPrice") != price or _rack(live.model_state) != _rack(view)
+            or any(not card or (card.get("sold") is not True and not _quote(view, i))
+                   for i, card in enumerate(own["shop"]["slots"]))):
+        return
+    return (_shop_turn(state), state.actions + 1, row["commandId"], view, level, funds, _rack(view))
+
+
+def _verified_refresh(live, proof):
+    turn, actions, command_id, previous, level, funds, rack = proof
+    state, view = live.state, live.observed
+    own = view["self"]
+    if (_shop_turn(state) != turn or state.actions != actions or live.row.get("commandId") != command_id
+            or view is previous or not _same_shop(state, view, level)
+            or type(own.get("funds")) is not int or own["funds"] != funds):
+        return False
+    current = _rack(view)
+    return (len(current) == len(rack) and current != rack
+            and all(_quote(view, i) for i in range(len(current))))
+
+
+def _rescan_conflicts(live, before, view, result):
+    """Keep an existing disputed location across a second tracker assignment."""
+    from desktop_recovery import _record_conflicts
+    old = before["track"]
+    prior = getattr(live, "core_conflicts", None) or {}
+    _record_conflicts(live, before, view, result)
+    if not prior:
+        return
+    now = live.track.to_screen(include_overflow=True)["self"]
+    current = {f'{p["row"]},{p["col"]}': p for p in now["board"]}
+    present = {p["uid"] for p in now["board"] + now["hand"] if p}
+    previous = {p["uid"] for p in [*old["board"].values(), *old["hand"]] if p}
+    origins = getattr(live, "_reserve_origins", {})
+    state = live.state
+    added = [(i, p) for i, p in enumerate(now["hand"]) if p and p["uid"] not in previous]
+    lost = previous - present
+    for area, slots in (("hand", enumerate(old["hand"])), ("board", old["board"].items())):
+        for loc, piece in slots:
+            if not piece or piece["uid"] in present:
+                continue
+            name = prior.get(piece["uid"])
+            if name not in live.style["core"]:
+                continue
+            origin = (live.track, state.game, state.mode_id, state.band_id, name)
+            if piece["uid"] in origins and origins[piece["uid"]] != origin:
+                continue
+            target = now["hand"][loc] if area == "hand" else current.get(loc)
+            # The disputed hand card can also move to an empty slot and
+            # receive a fresh UID. Only transfer a unique matching core.
+            if target is None and area == "hand" and len(lost) == len(added) == 1:
+                index, arrived = added[0]
+                if (not old["hand"][index] and arrived["kind"] == "chess"
+                        and (live.gd.chess(arrived["id"]) or {}).get("name") == name):
+                    target = arrived
+            if (not target or target["kind"] != "chess" or target["uid"] in previous
+                    or target["uid"] in live.core_conflicts):
+                continue
+            uid = target["uid"]
+            live.core_conflicts[uid] = name
+            result.setdefault("coreConflicts", {})[uid] = name
+            if area == "hand":
+                origins[uid] = origin
+                live._reserve_origins = origins
 
 
 class ShopRecovery:
     """Keep a stale roster out of the policy until the native ledger commits."""
     _shop_rescan = None
+    _shop_refresh = None
+
+    def _receipt(self, result):
+        self._shop_refresh = None
+        proof = (_refresh_proof(self, result) if getattr(self, "_unconfirmed_card", None)
+                 and isinstance(result, dict) and result.get("action") == "refresh" else None)
+        if proof:
+            result = dict(result, shopRefresh=dict(sourceCommandId=proof[2], actions=self.state.actions,
+                                                  view=_refresh_view(self.observed)))
+        value = super()._receipt(result)
+        if proof and self.state.actions == proof[1]:
+            self._shop_refresh = proof
+        return value
 
     def _check_shop_rescan(self, view):
         if self._shop_rescan is None:
@@ -172,8 +336,19 @@ class ShopRecovery:
             raise RuntimeError("商店恢复期间场面变化，已停止使用旧阵容，请手动接管")
 
     def io_read(self, entry):
+        proof, self._shop_refresh = self._shop_refresh, None
         result = super().io_read(entry)
         self._check_shop_rescan(self.observed)
+        if proof and entry == "Screen.ReadPreparation" and _verified_refresh(self, proof):
+            self.log(dict(screen="preparation", round=self.state.round, decision="shop refresh verified",
+                          result=dict(sourceCommandId=proof[2], actions=self.state.actions,
+                                      view=_refresh_view(self.observed))))
+            self._unconfirmed_card = None
+            self._shop_copies = {}
+        elif getattr(self, "_shop_copies", None):
+            self._shop_copies = {i: q for i, q in self._shop_copies.items()
+                                 if _original_present(self._unconfirmed_card, self.observed)
+                                 and _quote(self.observed, i) == q}
         return result
 
     def refresh_holdings(self, s, board, **kwargs):
@@ -188,6 +363,10 @@ class ShopRecovery:
         # the pre-merge pair of operators. A full roster is rebuilt atomically.
         kwargs["force"] = True
         kwargs.pop("read_plan", None)
+        from desktop_recovery import _before_scan
+        style = getattr(self, "style", None) or {}
+        rules = style.get("status") == "rules" and style.get("core")
+        before = _before_scan(self) if rules or getattr(self, "_shop_copies", None) else None
         result = super().refresh_holdings(s, board, **kwargs)
         self.guard.check()
         if result.get("applied") is False:
@@ -198,6 +377,17 @@ class ShopRecovery:
                 or result.get("boardSource") != "screen" or set(result.get("reads", ())) != _AREAS
                 or self.track.deployed_chess_count() != verified["deployed"]):
             raise RuntimeError("商店恢复后未能核对全部持有物，请手动接管")
+        if rules:
+            _rescan_conflicts(self, before, s, result)
+        if getattr(self, "_shop_copies", None):
+            cid = self._unconfirmed_card[4]
+            old = before["track"]
+            new = self.track.to_screen(include_overflow=True)["self"]
+            was = {p["uid"] for p in [*old["board"].values(), *old["hand"]] if p and p["id"] == cid}
+            now = {p["uid"] for p in new["board"] + new["hand"] if p and p["id"] == cid}
+            result["copyScan"] = dict(before=sorted(was), after=sorted(now), offers=_offers(s))
+            if was != now:
+                self._shop_copies = {}
         result["shopReconciled"] = True
         self._shop_rescan = None
         return result
@@ -232,4 +422,5 @@ class ShopRecovery:
     def io_battle(self):
         # A verified emergency Ready leaves all three areas dirty for the next round.
         self._shop_rescan = None
+        self._shop_refresh = None
         return super().io_battle()

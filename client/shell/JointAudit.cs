@@ -30,9 +30,12 @@ public partial class Shell
         if(issues.Contains("incompleteRounds")||issues.Contains("roundSequence"))details.Add("回合记录不完整");
         if(issues.Contains("noDeviceEvidence"))details.Add("缺少设备操作记录");
         if(issues.Contains("readySequence"))details.Add("就绪点击、二次确认或结束时间与原生任务记录不符");
-        if(issues.Contains("supplyChain"))details.Add("机密商店选卡、确认或装备入库记录不一致");
+        var supplyTitle=Val(audit,"device") switch {
+            "adb"=>"道具补给","pc"=>"机密商店",_=>"装备选择"
+        };
+        if(issues.Contains("supplyChain"))details.Add(supplyTitle+"的选择、确认或到账记录未通过核验");
         else if(audit["supplyPicks"]?.GetValue<int>()>0)
-            details.Add($"机密商店已核实入库 {audit["supplyHandoffs"]} 次");
+            details.Add($"{supplyTitle}已核实入库 {audit["supplyHandoffs"]} 次");
         if(issues.Contains("prepCutoff"))details.Add("整备超时");
         if(issues.Overlaps(["coreProtection","protectionCount"]))details.Add("核心保护记录不一致");
         if(issues.Contains("reserveExhausted"))details.Add("就绪预留不足");

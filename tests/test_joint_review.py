@@ -70,9 +70,15 @@ def populate(root, device, hidden=None, *, with_supply=False):
 
 class JointReview(unittest.TestCase):
     def test_061_review_rejects_stale_margin_despite_matching_status(self):
+        self.check_current_review("v0.6.1")
+
+    def test_062_manual_supply_cannot_pass_an_otherwise_clean_session(self):
+        self.check_current_review("v0.6.2")
+
+    def check_current_review(self, version):
         with TemporaryDirectory() as tmp, patch.object(fixture, "MULTI", "mode_multi_funny"):
             root = Path(tmp)
-            version, build = "v0.6.1", "A"*16
+            build = "A"*16
             populate(root, "adb")
             for name in NAMES:
                 folder = root/name
@@ -100,6 +106,27 @@ class JointReview(unittest.TestCase):
             clean = progress.assess(root, version, build, check_entry=True)
             self.assertTrue(clean["reviewCandidate"], clean)
             self.assertEqual(clean["readySummary"]["leastMargin"]["marginSec"], 2.5)
+            if version == "v0.6.2":
+                folder = root/NAMES[1]
+                paths = (folder/"live/alpha-ark/game00/decisions.jsonl",folder/"worker.log")
+                original_logs = [p.read_bytes() for p in paths]
+                for kind in ("supply observed", "supply draft", "supply handoff"):
+                    for mask in (1,2,3):
+                        with self.subTest(kind=kind, mask=mask):
+                            for i,path in enumerate(paths):
+                                rows = [json.loads(line) for line in original_logs[i].splitlines()]
+                                if mask & (1<<i):
+                                    event = dict(round=3, screen="equipmentSelection", decision=kind,
+                                                 result=dict(canClick=False,submitted=False))
+                                    if i==0:
+                                        event.update(mode="auto",t=rows[1]["t"])
+                                    rows.insert(1,event)
+                                path.write_text("".join(json.dumps(r)+"\n" for r in rows),encoding="utf8")
+                            failed = progress.assess(root,version,build,check_entry=True)
+                            self.assertFalse(failed["reviewCandidate"])
+                            self.assertIn("supplyChain",failed["failures"][0]["flags"])
+                for path,log in zip(paths,original_logs):
+                    path.write_bytes(log)
             middle = root/NAMES[1]/"status.json"
             original = json.loads(middle.read_bytes())
             for flag in (dict(stopReason="focus lost"),dict(unverified=True)):

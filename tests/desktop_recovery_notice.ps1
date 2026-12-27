@@ -10,8 +10,8 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $shellDir = Join-Path $PSScriptRoot '../client/shell'
 $include = [ordered]@{
-    'Shell.xaml.cs' = @('Val','Flag','Words','Id','StartClick','UpdateStatus','ReverseMetrics','SessionMetrics')
-    'JointBriefing.cs' = @('WaitJointClick')
+    'Shell.xaml.cs' = @('Val','Flag','Words','Values','Id','Buttons','StartClick','UpdateStatus','ReverseMetrics','SessionMetrics')
+    'JointBriefing.cs' = @('WaitJointClick','RenderJoint')
     'Appearance.cs' = @('AfterSettlement')
     'Pages.cs' = @('HistoryNotice')
     'RecoveryNotice.cs' = @('*')

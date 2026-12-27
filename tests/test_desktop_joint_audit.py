@@ -427,6 +427,15 @@ class AuditTests(unittest.TestCase):
                 self.assertIn("readySequence", result["flags"])
         self.assertEqual(self.ready_061(elapsed=16865, strict=False)["flags"], [])
 
+    def test_ready_062_round_limit_rejects_impossible_hud_and_initial_budget(self):
+        self.assertEqual(self.ready_061(hud=(65,21))["flags"], [])
+        for change in (dict(hud=(66,21)), dict(hud=(215,215)), dict(initial=66), dict(before=66)):
+            with self.subTest(change=change):
+                report = self.ready_061(**change)
+                self.assertFalse(report["readyReceipt"])
+                self.assertIsNone(report["readyTask"])
+                self.assertTrue({"readyIdentity","clockMismatch"}.intersection(report["flags"]))
+
     def test_ready_061_budget_and_identity(self):
         short = dict(hud=(4,4), budget=3500)
         valid = self.ready_061(**short, before=4, initial=18)
@@ -1014,6 +1023,123 @@ class AuditTests(unittest.TestCase):
         s = self.example("old_reconnect")
         s.native.append((START-30, "Recovery.Resume", "LongPressKey"))
         self.assertTrue(s.run()["accepted"])
+
+    def test_live_recovery_without_text_rows_breaks_continuity(self):
+        # ArkLive recover can return without any Recovery.* input. Keep both
+        # text logs clean and place only the callback in the native stream.
+        for device in ("pc", "adb"):
+            for name in ("Live.Disconnected", "Live.ResumeSaved", "Live.Interrupted"):
+                with self.subTest(device=device, node=name):
+                    s = self.example(device+name, device=device, scan=False)
+                    s.native.insert(1, (START+20, name, "Custom"))
+                    report = s.run(rotate=device == "adb")
+                    self.assertEqual(report["flags"], ["interruption"])
+                    self.assertFalse(report["continuous"])
+                    self.assertFalse(report["accepted"])
+                    self.assertEqual(report["deviceReady"], 14)
+                    self.assertEqual(report["readyReceipts"], 14)
+
+    def test_live_recovery_polling_and_failed_actions_are_not_completed_recoveries(self):
+        s = self.example("polling", scan=False)
+        s.native.extend([(START+20, "Live.Reconnect", "DoNothing"),
+                         (START+21, "Live.Resume", "Custom"),
+                         (START+22, "Live.Wait", "DoNothing")])
+        for name in ("Live.Disconnected", "Live.ResumeSaved", "Live.Interrupted"):
+            s.native.extend([(START+23, name, "DoNothing"), (START+24, name, "Custom", False),
+                             (START+25, name, "Custom", 1)])
+        report = s.run()
+        self.assertTrue(report["accepted"], report["flags"])
+
+    def test_live_recovery_needs_action_result_in_the_same_process_and_match(self):
+        folder = Path(self.tmp.name)
+        path = folder/"maafw.log"
+        window = (START+10, START+20)
+        def read(ms, *, pid=42, event="TaskBase::run_action", span=window):
+            t = datetime.fromtimestamp(START, ZONE) + timedelta(milliseconds=ms)
+            stamp = t.isoformat(" ", timespec="milliseconds")
+            details = dict(name="Live.Disconnected", action="Custom", success=True,
+                           action_id=7, detail={"text":"[Px42]"})
+            path.write_text(f"[{stamp}][INF][Px{pid}][{event}] [result=" +
+                            json.dumps(details, separators=(",", ":"))+"]\n", encoding="utf8")
+            errors = set()
+            self.assertEqual(native_events(folder, 42, ZONE, "adb", errors, span), ([], []))
+            return errors
+        for ms in (10000, 15000, 20000):
+            self.assertEqual(read(ms), {"interruption"})
+        for ms in (9999, 20001):
+            self.assertEqual(read(ms), set())
+        self.assertEqual(read(15000, pid=420), set())
+        self.assertEqual(read(15000, span=None), set())
+        for event in ("Node.Action.Starting", "Recognizer::recognize", "PipelineTask::run_next"):
+            self.assertEqual(read(15000, event=event), set())
+
+    def test_062_mumu_supply_input_without_text_rows(self):
+        from unittest.mock import patch
+        with patch.object(sys, "path", [str(ROOT/"tests"), *sys.path]):
+            import test_desktop_sequence57 as sequence
+
+        standard = "mode_multi_funny"
+        for i, (version, device, mode, blocked) in enumerate((
+                ("v0.6.2", "adb", standard, True), ("v0.6.3", "adb", standard, True),
+                ("v0.6.1", "adb", standard, False), ("v0.6.2", "pc", standard, False),
+                ("v0.6.2", "adb", MULTI, False))):
+            root = Path(self.tmp.name)/str(i)
+            with patch.object(sequence.f, "MULTI", mode):
+                sequence.sample(root, device, "direct")
+            folder = root/(device+"-direct")
+            for filename in ("request.json", "status.json"):
+                path = folder/filename
+                data = json.loads(path.read_bytes())
+                data.update(clientVersion=version, modeId=mode)
+                if filename == "status.json":
+                    data.update(supplyPicks=0, supplyHandoffs=0, minReadyMarginSec=2.5)
+                path.write_text(json.dumps(data), encoding="utf8")
+            # Upgrade the old sequence fixture to the current HUD timing format.
+            path = folder/"live/alpha-ark/game00/decisions.jsonl"
+            rows = list(map(json.loads, path.read_text(encoding="utf8").splitlines()))
+            rows[3]["readyTiming"].update(initialBeforeSec=38, beforeSec=4.5)
+            rows[4]["result"]["ready"]["readyProof"]["hudSeconds"] = [5, 4]
+            for row in rows[5:]:
+                if row["decision"] == "prep":
+                    row["result"]["readyProof"]["clickBudgetMs"] = 18700
+            text = "".join(json.dumps(row)+"\n" for row in rows)
+            path.write_text(text, encoding="utf8")
+            (folder/"worker.log").write_text(text, encoding="utf8")
+            extra = folder/"live/alpha-ark/maa/maafw.supply.log"
+            stamp = datetime.fromtimestamp(START+250, ZONE).isoformat(" ", timespec="milliseconds")
+            for name, action in (("Supply.ClickSlot", "Click"), ("Supply.SendConfirm", "LongPress")):
+                with self.subTest(version=version, device=device, mode=mode, node=name):
+                    node = dict(name=name, action=action, success=True, action_id=700)
+                    extra.write_text(f"[{stamp}][INF][Px42][TaskBase::run_action] [result=" +
+                                     json.dumps(node)+"]\n", encoding="utf8")
+                    report = audit_session(folder)
+                    self.assertEqual(report["flags"], ["supplyChain"] if blocked else [])
+                    self.assertEqual(report["accepted"], not blocked)
+                    self.assertEqual(report["continuous"], not blocked)
+                    self.assertEqual(report["readyReceipts"], 14)
+
+    def test_062_supply_non_inputs_and_other_drafts_do_not_count(self):
+        folder = Path(self.tmp.name)
+        lines = []
+        for name, action, success, pid, offset in (
+                ("Live.Supply", "DoNothing", True, 42, 5),
+                ("Supply.ConfirmSlot", "DoNothing", True, 42, 5),
+                ("Draft.MultiSupplySubmit", "Custom", True, 42, 5),
+                ("Draft.Submitted", "DoNothing", True, 42, 5),
+                ("Bounty.ConfirmSlot", "Click", True, 42, 5),
+                ("Tactic.ClickSlot", "Click", True, 42, 5),
+                ("Supply.ClickSlot", "Click", False, 42, 5),
+                ("Supply.ClickSlot", "DoNothing", True, 42, 5),
+                ("Supply.SendConfirm", "LongPress", True, 420, 5),
+                ("Supply.SendConfirm", "LongPress", True, 42, 30)):
+            stamp = datetime.fromtimestamp(START+offset, ZONE).isoformat(" ", timespec="milliseconds")
+            details = dict(action=action, name=name, success=success)
+            lines.append(f"[{stamp}][INF][Px{pid}][TaskBase::run_action] [result="+json.dumps(details)+"]\n")
+        (folder/"maafw.log").write_text("".join(lines), encoding="utf8")
+        errors = set()
+        self.assertEqual(native_events(folder, 42, ZONE, "adb", errors, (START, START+20),
+                                       reject_mumu_supply=True), ([], []))
+        self.assertFalse(errors)
 
     def test_archived_boss_end_shape_and_timing_do_not_create_a_live_sample(self):
         path = ROOT/"runs/desktop/trial10-n18-r15b/live/alpha-ark/game00/decisions.jsonl"

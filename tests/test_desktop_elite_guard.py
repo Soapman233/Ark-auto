@@ -2,23 +2,31 @@
 from copy import deepcopy
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_desktop_core_guard import (
-    CHESS, GD, Fixture, Track, action_name, card, decode, derive_bonds,
+    CHESS, GD, Fixture, STYLES_BY_ID, Track, action_name, card, decode, derive_bonds,
 )
 from desktop_core_guard import STYLES, observe_core_guard, protect_core, reconnect_conflicts
+from desktop_facing import FacingGuard
 from desktop_joint_audit import _core_evidence
+from desktop_move_guard import _request
 from desktop_recovery import _before_scan, _record_conflicts
+from desktop_resolution import JointClock
+from desktop_shop_recovery import ShopRecovery
+from harness.core.actions import Ctx
+from harness.screen.holdings import reconcile_holdings
 
 
 MODES = ("mode_single_20", "mode_multi_abyss")
+RULES = sorted(k for k, v in STYLES_BY_ID.items() if v["status"] == "rules")
 
 
-def roster(mode, style, elite, spares, *, field_spare=None):
+def roster(mode, style, elite, spares, *, field_spare=None, fixture=Fixture):
     """Use the same first core as the sale/withdrawal target in each pair."""
-    live = Fixture(style=style, joint=mode == MODES[1])
+    live = fixture(style=style, joint=mode == MODES[1])
     live.gd = GD.for_mode(mode)
     live.model_state["config"]["modeId"] = live.state.mode_id = mode
     own = live.model_state["self"]
@@ -41,6 +49,128 @@ def roster(mode, style, elite, spares, *, field_spare=None):
     live.row["alphaArk"]["action"] = action
     live.row.update(action=action_name(live.action), actionId=live.action, command=live.command)
     return live
+
+
+class _OfflinePrediction:
+    """Inject just the model result below the desktop decision mixins."""
+    def io_decide(self):
+        self.backend.policy = SimpleNamespace(predict=lambda *a, **kw: dict(
+            ok=True, count=8, probability=0.5, action=self.proposal))
+        p = self.backend.decide(self.model_state, "prep", state=self.state, ctx=Ctx(), sc=None)
+        self.action, self.command, self.row = p.action, p.command, p.row
+        self.row.update(command=p.command, commandId="offline-reselection")
+        self.facts["command"] = p.command["name"]
+
+
+class JointSelection(Fixture, ShopRecovery, FacingGuard, _OfflinePrediction):
+    def choose(self, kind, uid, **kw):
+        self.proposal = dict(kind=kind, uid=uid, **kw)
+        self.io_decide()
+        return self.command
+
+
+def rescan(style, prior_elite, current_elite, *, slot=3, other=False, field_elite=False, move_board=False):
+    live = roster(MODES[1], style, field_elite, [prior_elite], fixture=JointSelection)
+    state, own = live.state, live.model_state["self"]
+    state.holdings_round, state.sold_bases = state.round, []
+    state.shop_level_uncertain = state.reconnecting = False
+    state.pending_action = state.end_round = None
+    live.req.update(modeId=state.mode_id, commander=state.band_id)
+    live.reader = SimpleNamespace(mode_id_hint=state.mode_id)
+    live.clock, live._shop_open, live.backend.turn = JointClock(pc=True), True, None
+    old = _before_scan(live)
+    name = "霜叶" if other else live.style["core"][0]
+    cid = card(name, 0, current_elite)["id"]
+    hand = [dict(screenSlot=i, status="empty") for i in range(10)]
+    hand[slot].update(status="occupied", id=cid, candidateIds=[cid])
+    board = [dict(p, facing=p["dir"], candidateIds=[p["id"]]) for p in own["board"]]
+    if move_board:
+        board[0].update(col=7, id=cid, candidateIds=[cid])
+        original = old["track"]["hand"][0]["id"]
+        hand[0].update(id=original, candidateIds=[original])
+        own["deployTiles"]["9,7"] = CHESS[cid]["position"].lower()
+    scan = dict(round=state.round, board=board, hand=hand, remaining=0, unreadTiles=[],
+                temp=[dict(screenSlot=i, status="empty") for i in range(5)])
+    result = reconcile_holdings(live.track, scan, deploy_cap=own["deployCap"])
+    if not result["applied"]:
+        raise AssertionError(result)
+    own.update(live.track.to_screen(include_overflow=True)["self"])
+    own["bonds"] = [dict(b, layers=87) for b in derive_bonds(own["board"], live.gd, own["hand"])]
+    live.observed = deepcopy(live.model_state)
+    report = {}
+    _record_conflicts(live, old, live.observed, report)
+    if move_board:
+        return live, report, old["track"]["board"]["9,2"]["uid"], live.track.board["9,7"].uid
+    return live, report, old["track"]["hand"][0]["uid"], own["hand"][slot]["uid"]
+
+
+class JointReselectionTests(unittest.TestCase):
+    def test_moved_board_downgrade_stops_both_removals_but_equal_rank_moves_are_allowed(self):
+        for style in RULES:
+            for elite in (False, True):
+                for kind in ("sell", "bench"):
+                    with self.subTest(style=style, elite=elite, kind=kind):
+                        live, report, old, uid = rescan(style, False, False, slot=0,
+                                                        field_elite=elite, move_board=True)
+                        to = dict(to=dict(area="hand", idx=1)) if kind == "bench" else {}
+                        if elite:
+                            self.assertNotEqual(old, uid)
+                            with self.assertRaisesRegex(ValueError, "身份冲突"):
+                                live.choose(kind, uid, **to)
+                            self.assertEqual(report, {"coreConflicts": {uid: live.style["core"][0]}})
+                        else:
+                            self.assertEqual((report, old), ({}, uid))
+                            live.choose(kind, uid, **to)
+                        self.assertEqual(live.command, decode(live.proposal, live.model_state["self"])[1])
+                        self.assertEqual(live.command["uid"], uid)
+                        self.assertEqual(live.track.board["9,7"].uid, uid)
+
+    def test_moved_downgrade_or_weaker_namesake_cannot_clear_conflict(self):
+        self.assertEqual(len(RULES), 13)
+        for style in RULES:
+            for other, slot in ((False, 3), (True, 0)):
+                with self.subTest(style=style, other=other, slot=slot):
+                    live, report, old, uid = rescan(style, True, False, slot=slot, other=other)
+                    self.assertNotEqual(old, uid)
+                    before = live.track.to_screen()
+                    with self.assertRaisesRegex(ValueError, "身份冲突"):
+                        live.choose("sell", uid)
+                    self.assertEqual(report, {"coreConflicts": {uid: live.style["core"][0]}})
+                    self.assertEqual(live.command, {"name": "sell", "uid": uid})
+                    self.assertEqual(before, live.track.to_screen())
+                    self.assertNotIn("coreGuard", live.row)
+
+    def test_same_rank_spare_keeps_selected_sale_and_withdrawal(self):
+        for style in RULES:
+            for elite in (False, True):
+                for kind in ("sell", "bench"):
+                    with self.subTest(style=style, elite=elite, kind=kind):
+                        live, report, old, uid = rescan(style, elite, elite, field_elite=elite)
+                        self.assertEqual((report, old), ({}, uid))
+                        target = live.model_state["self"]["board"][0]["uid"]
+                        to = dict(to=dict(area="hand", idx=0)) if kind == "bench" else {}
+                        cmd = live.choose(kind, target, **to)
+                        self.assertEqual(cmd, decode(live.proposal, live.model_state["self"])[1])
+                        self.assertEqual(cmd["uid"], target)
+                        self.assertNotIn("coreGuard", live.row)
+
+    def test_relocated_same_rank_card_can_deploy_to_empty_tile(self):
+        for style in RULES:
+            with self.subTest(style=style):
+                live, report, old, uid = rescan(style, False, False)
+                self.assertEqual((report, old), ({}, uid))
+                own = live.model_state["self"]
+                own["deployCap"] += 1
+                own["deployField"] = "normal"
+                own["deployTiles"]["9,7"] = CHESS[own["hand"][3]["id"]]["position"].lower()
+                live.observed = deepcopy(live.model_state)
+                to = dict(area="board", row=9, col=7)
+                self.assertEqual(live.choose("field", uid, to=to),
+                                 dict(name="move", uid=uid, to=to, dir="RIGHT"))
+                request = _request(live)
+                self.assertEqual((request["sourceIndex"], request["uid"], request["row"], request["col"]),
+                                 (3, uid, 9, 7))
+                self.assertEqual(live.backend.fielded, {uid})
 
 
 class EliteGuardTests(unittest.TestCase):

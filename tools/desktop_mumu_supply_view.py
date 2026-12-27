@@ -1,5 +1,51 @@
 """Read-only observer for MuMu joint 道具补给. No selection or confirmation targets."""
+from time import perf_counter
+
 from desktop_tactic_clock import seconds
+
+STANDARD = "mode_multi_funny"
+HANDOFF = "道具补给未核实本人回合，未点击，请手动接手选择并确认到账"
+
+
+def handoff(live):
+    """Read one diagnostic frame without entering the three-slot encoder."""
+    from desktop_fastview import _supply_frame
+    from desktop_mumu_supply_policy import candidates
+
+    live.guard.check()
+    def identity():
+        state = live.state
+        if (not live.a.multi or live.guard.pc or live.req.get("device") != "adb"
+                or live.req.get("mode") != "joint" or live.req.get("modeId") not in (None,"",STANDARD)
+                or state.mode_id != STANDARD or state.stage_id != "act3autochess_m01"
+                or live.facts.get("screen") != "equipmentSelection" or live.facts.get("multi") is not True
+                or type(state.round) is not int or not 1 <= state.round < 14 or state.reconnecting
+                or state.pending_action is not None or getattr(live,"_draft_binding",None) is not None):
+            raise RuntimeError(HANDOFF)
+        return state.game, state.round
+
+    key = identity()
+    start = perf_counter()
+    try:
+        result = _supply_frame(live)
+    except Exception as exc:
+        live.guard.check()
+        raise RuntimeError(HANDOFF) from exc
+    live.guard.check()
+    data = result.get("state") or {}
+    peer = result.get("peerSupply")
+    if (identity() != key or perf_counter()-start >= 2 or not peer
+            or (data.get("config") or {}).get("modeId") != STANDARD):
+        raise RuntimeError(HANDOFF)
+    try:
+        cards = candidates(peer)
+    except ValueError as exc:
+        raise RuntimeError(HANDOFF) from exc
+    occupied = [c["idx"] for c in cards if c["soldOut"]]
+    live.log(dict(screen="equipmentSelection",decision="supply observed",
+                  result=dict(seconds=peer["seconds"],occupied=occupied,canClick=False,
+                              ids=[c["id"] for c in cards])))
+    raise RuntimeError(f"道具补给由队友决策中，已占 {len(occupied)} 格，余 {peer['seconds']} 秒。尚未验证本人确认页，请接手")
 
 
 def _label(rows, roi):

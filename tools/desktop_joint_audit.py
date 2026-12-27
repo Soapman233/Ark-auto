@@ -38,6 +38,12 @@ FAILURES = {"stop", "prep cutoff", "ready unverified", "match resumed", "manual 
 BREAK_SCREENS = {"disconnect", "leaveConfirm", "abandonConfirm"}
 BREAK_INPUTS = {"Recovery.Acknowledge", "Recovery.Resume", "Recovery.ResumeAgain",
                 "Interrupt.ConfirmLeave", "Interrupt.ConfirmLeaveToAbandon", "Interrupt.ConfirmAbandon"}
+# LIVE.json invokes ArkLive ["recover"] on these nodes. Recovery.Returned
+# can finish without an input. Live.Reconnect itself only selects a branch.
+LIVE_RECOVERY_ACTIONS = {"Live.Disconnected", "Live.ResumeSaved", "Live.Interrupted"}
+# BOUNTY.json uses these two input nodes for equipment only. ConfirmSlot
+# just recognizes a panel, and Draft.Submitted is shared by other drafts.
+MUMU_SUPPLY_INPUTS = {"Supply.ClickSlot": "Click", "Supply.SendConfirm": "LongPress"}
 # The current catalog has one mandatory boss and at most one hidden round.
 LAST_ROUND = {mode: 14 if mode == "mode_multi_funny" else 15 for mode in MODES}
 # act3autochess V3_1_1. Kept small so an audit need not load the full catalog.
@@ -212,7 +218,8 @@ def _native_ready(actions, done, starts, device, first, last, click, proof, *, d
     return task
 
 
-def native_events(folder, pid, zone, device, errors, window=None, tactics=None, ready=None, supply=None):
+def native_events(folder, pid, zone, device, errors, window=None, tactics=None, ready=None, supply=None,
+                  *, reject_mumu_supply=False):
     """Count actual run_action records. Join lifecycle events only as supporting evidence."""
     clicks, other = [], []
     files = [*folder.glob("maafw*.log"), *folder.glob("maafw*.log.gz")]
@@ -272,6 +279,17 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
                         if tactics is not None and name in TACTIC_NODES:
                             when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone).timestamp()
                             tactics.append((when, details))
+                            continue
+                        recovery = name in LIVE_RECOVERY_ACTIONS
+                        if recovery or (reject_mumu_supply and name in MUMU_SUPPLY_INPUTS):
+                            # Require this process's actual action result. Polling,
+                            # recognition and node notifications are not submissions.
+                            expected = "Custom" if recovery else MUMU_SUPPLY_INPUTS[name]
+                            if (window and details["action"] == expected and details.get("success") is True
+                                    and marker in line.partition(b"::run_action]")[0]):
+                                when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone).timestamp()
+                                if window[0] <= when <= window[1]:
+                                    errors.add("interruption" if recovery else "supplyChain")
                             continue
                         if name != "Battle.ClickReady" and name not in GESTURES and name not in BREAK_INPUTS:
                             continue
@@ -364,6 +382,11 @@ def _tactic_chain(rows, native, mode, band, stages):
                     return False
                 ids.add(event["action_id"])
             read, submit, pick, confirm = [at for at,_ in records]
+            # The native pipeline waits 325 ms after the pick before it
+            # can recognize a confirmation. Leave room for log precision.
+            if (round((confirm-pick)*1000) < 300 or any(
+                    b[1]["action_id"] <= a[1]["action_id"] for a,b in zip(records,records[1:]))):
+                return False
             previous = [r["t"] for r in rows[:i] if r.get("decision")=="starting battle" and r.get("round")==rnd-1]
             checks = proof["checks"]
             if (len(previous)!=1 or not previous[0]<read<=submit<=pick<confirm<draft["t"]
@@ -935,7 +958,7 @@ def _facing_evidence(rows):
         return False
 
 
-def _paid_guard_evidence(rows):
+def _legacy_paid_guard(rows):
     """An unconfirmed paid selection cannot turn into a second BuySlot."""
     paid, scanned = None, False
     for row in rows:
@@ -961,6 +984,128 @@ def _paid_guard_evidence(rows):
         if same != guarded:
             return False
     return True
+
+
+def _copy_slots(paid, offers, result):
+    """Only unchanged, already independent listings survive the forced rescan."""
+    scan = obj(result.get("copyScan"))
+    old = scan.get("before")
+    if (not isinstance(old, list) or old != scan.get("after") or not all(positive(x) for x in old + scan["after"])
+            or len(set(old)) != len(old) or not isinstance(offers, list) or len(offers) != 3
+            or result.get("boardSource") != "screen" or result.get("applied") is False
+            or set(result.get("reads", ())) != {"board", "hand", "temp"}):
+        return {}
+    pages = [*offers, scan["offers"]]
+    slot = paid["slot"]
+    if (not all(isinstance(p, list) and len(p) == len(pages[0]) and 0 <= slot < len(p)
+                and p[slot] == [paid["kind"], paid["id"], paid["price"]] for p in pages)):
+        return {}
+    return {i:q for i,q in enumerate(pages[0]) if i != slot and isinstance(q, list) and len(q) == 3
+            and q[:2] == [paid["kind"], paid["id"]] and positive(q[2]) and all(p[i] == q for p in pages)}
+
+
+def _shop_refresh_evidence(source, read, board, gestures, prior):
+    """Recheck the predicted funds against a different, fully observed rack."""
+    from types import SimpleNamespace
+    from desktop_shop_recovery import _refresh_proof, _verified_refresh
+    receipt, after = source["result"], read["result"]
+    before = receipt["shopRefresh"]
+    command, rid = source["commandId"], source["round"]
+    if (not _identity(command) or command != before["sourceCommandId"] or command != after["sourceCommandId"]
+            or rid != read["round"] or rid != board["round"] or read["screen"] != "preparation"
+            or type(before["actions"]) is not int or before["actions"] < 0 or not positive(after["actions"])
+            or after["actions"] != before["actions"] + 1 or not epoch(prior)
+            or not prior < source["t"] <= read["t"]
+            or sum(op == "refresh" and prior < at <= source["t"] and source["t"]-at <= 15
+                   for at,op in gestures) != 1):
+        return False
+    state = SimpleNamespace(game=0, round=rid, mode_id=board["modeId"], stage_id=board["stageId"],
+                            band_id=board["bandId"], actions=before["actions"], shop_level=receipt["before"]["level"])
+    live = SimpleNamespace(state=state, row=source, command=source["command"], _unconfirmed_card=(0,rid),
+                           observed=before["view"], model_state=source["state"])
+    proof = _refresh_proof(live, receipt)
+    state.actions, live.observed = after["actions"], after["view"]
+    return bool(proof and _verified_refresh(live, proof))
+
+
+def _paid_guard_evidence(rows, *, strict=True, gestures=()):
+    if not strict:
+        return _legacy_paid_guard(rows)
+    from desktop_shop_recovery import _offers
+    paid = source = prior = fresh = None
+    copies = {}
+    scanned = False
+    try:
+        for row in rows:
+            kind, result = row.get("decision"), obj(row.get("result"))
+            if fresh is not None and kind == "prep":
+                if obj(row.get("command")).get("name") in ("buy", "g.buy"):
+                    own = row["state"]["self"]
+                    if (own["funds"] != fresh["self"]["funds"]
+                            or own["shop"]["level"] != fresh["self"]["shop"]["level"]
+                            or _offers(row["state"]) != _offers(fresh)):
+                        return False
+                fresh = None
+            if kind == "prep recovery" and result.get("reason") == "shop_confirmation":
+                if obj(result.get("command")).get("name") in ("buy","g.buy"):
+                    if paid is not None:
+                        return False
+                    paid = result["selected"]
+                    if (not _identity(paid["id"]) or not positive(paid["price"])
+                            or type(paid["slot"]) is not int or paid["slot"] < 0
+                            or paid["slot"] != result["command"]["slot"]):
+                        return False
+                    board, offers = result.get("verifiedBoard"), result.get("copyOffers")
+                    prior = row.get("t")
+            if kind == "shop refresh verified":
+                if not paid or not scanned or not source or not _shop_refresh_evidence(
+                        source, row, board, gestures, prior):
+                    return False
+                fresh = result["view"]
+                paid = source = None
+                continue
+            if kind == "holdings refresh" and result.get("shopReconciled") is True and paid:
+                if scanned:
+                    return False
+                scanned = True
+                copies = _copy_slots(paid, offers, result)
+                prior = row.get("t")
+            guarded = row.get("decisionSource") == "shop-guard"
+            if guarded and (not paid or not scanned or kind != "prep" or row.get("command") != {"name":"ready"}):
+                return False
+            if not paid or kind != "prep":
+                continue
+            proposal = obj(row.get("proposedCommand") if guarded else row.get("command"))
+            if source:
+                prior = source.get("t")
+            source = row
+            if copies:
+                view = row["state"]
+                page = _offers(view)
+                copies = {i:q for i,q in copies.items() if i < len(page) and page[i] == q
+                          and view["self"]["shop"].get("level") == paid["shopLevel"]
+                          and paid["slot"] < len(page) and page[paid["slot"]] == [paid["kind"], paid["id"], paid["price"]]}
+            if proposal.get("name") not in ("buy","g.buy"):
+                if guarded:
+                    return False
+                continue
+            view, index = row["state"], proposal["slot"]
+            shop = view["self"]["shop"]
+            if not scanned or type(index) is not int or not 0 <= index < len(shop["slots"]):
+                return False
+            card = shop["slots"][index]
+            if not _identity(card["id"]):
+                return False
+            same = card["id"] == paid["id"]
+            if same and not guarded:
+                if index not in copies:
+                    return False
+                del copies[index]
+            if guarded and not same:
+                return False
+        return True
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError):
+        return False
 
 
 def _scan_evidence(rows, device, mode, required):
@@ -1090,7 +1235,8 @@ def _worker_trace(rows):
             for row in rows if row.get("decision") in ENTRY | FAILURES | {
                 MANUAL_ROSTER, "prep", "starting battle", "match end", "boss timing", "prep recovery",
                 "tactic draft", "tactic handoff", "supply draft", "supply handoff",
-                "waiting for battle result", "prep start", "calibration", "holdings refresh"}]
+                "waiting for battle result", "prep start", "calibration", "holdings refresh",
+                "shop refresh verified"}]
 
 
 def _interrupted(row):
@@ -1225,12 +1371,12 @@ def _prep_intervals(rows, ready_start):
 
 
 def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures=(), require_candidates=False,
-           require_identity=False, style_id=None, native_ready=None, strict_ready=False):
+           require_identity=False, style_id=None, native_ready=None, strict_ready=False, strict_shop=False):
     errors = set()
     rows = [r for r in records if r.get("round") == rnd]
     if not _facing_evidence(rows):
         errors.add("facingGuard")
-    if not _paid_guard_evidence(rows):
+    if not _paid_guard_evidence(rows, strict=strict_shop, gestures=gestures):
         errors.add("shopRecovery")
     prep = [r for r in rows if r.get("decision") == "prep"]
     changes = [r for r in prep if _candidate_marked(r)]
@@ -1254,7 +1400,9 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
                     and proof["signal"] == "Battle.LeaderActive" and positive(proof.get("leaderSeconds"))
                     and proof["leaderSeconds"] <= 180 and positive(proof.get("transitionMs"))
                     and proof["transitionMs"] <= 2500)
-    if attempts and require_identity and not _ready_identity(proof, mode):
+    limit = prep_limit(mode, rnd)
+    if attempts and require_identity and (not _ready_identity(proof, mode)
+            or strict_ready and (limit is None or proof["hudSeconds"][0] > limit)):
         verified = False
         errors.add("readyIdentity")
     if attempts and (require_proof or require_identity or recovered or _guarded(row) or "readyProof" in receipt) and not verified:
@@ -1331,10 +1479,12 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
     before, elapsed = timing.get("beforeSec"), timing.get("elapsedMs")
     at, reported = start.get("t"), row.get("t")
     valid = epoch(at) and epoch(reported) and number(before) and positive(elapsed)
+    if strict_ready and valid and (limit is None or before > limit):
+        errors.add("clockMismatch")
     if "initialBeforeSec" in timing:
         initial = timing["initialBeforeSec"]
         if (not number(initial) or not number(before) or not before <= initial <= 600
-                or (strict_ready and initial == before)
+                or (strict_ready and (initial == before or limit is None or initial > limit))
                 or (number(row.get("timeLeftSec")) and initial > row["timeLeftSec"] + .1)):
             errors.add("clockMismatch")
     ready_start = at-elapsed/1000 if valid else None
@@ -1500,8 +1650,10 @@ def audit_session(directory):
     version = str(req.get("clientVersion", "")).lstrip("v").split(".")
     release = tuple(map(int, version[:3])) if len(version) >= 3 and all(p.isdigit() for p in version[:3]) else ()
     native_ready = ([], {}, {}, device) if eligible and release >= (0, 5, 7) else None
+    reject_mumu_supply = release >= (0, 6, 2) and device == "adb" and mode_id == "mode_multi_funny"
     clicks, other = native_events(root / "maa", status.get("pid"), zone, device, errors, window,
-                                  tactic_nodes, native_ready, supply_nodes) if eligible else ([], [])
+                                  tactic_nodes, native_ready, supply_nodes,
+                                  reject_mumu_supply=reject_mumu_supply) if eligible else ([], [])
     settlement = (_settlement(terminal, status, rows, mode_id, errors)
                   if "noSettlement" not in errors else "missing")
     ordered, ids, start_rounds = [], [], []
@@ -1608,7 +1760,7 @@ def audit_session(directory):
     require_candidates = (joint and release >= (0, 4, 2)) or "candidateChanges" in status
     rounds = [_round(n, rows, clicks, gestures, required, mode_id, other, require_candidates,
                      require_identity=release >= (0, 4, 8), style_id=req.get("style"), native_ready=native_ready,
-                     strict_ready=release >= (0, 6, 1))
+                     strict_ready=release >= (0, 6, 1), strict_shop=release >= (0, 6, 2))
               for n in sorted(set(ordered))]
     if native_ready is not None:
         total = 3*len(rounds) + sum(r["confirmedPrompt"] is True for r in rounds)
@@ -1623,6 +1775,12 @@ def audit_session(directory):
     for r in rounds:
         errors.update({"recoveryOrder", "receiptOrder", "recoveryBoard"}.intersection(r["flags"]))
     counts = Counter(r.get("decision") for r in rows)
+    # A 062 MuMu standard supply can only be observed. A partial three-slot
+    # row or handoff in either log must not turn into unattended evidence.
+    if (release >= (0,6,2) and device == "adb" and mode_id == "mode_multi_funny"
+            and any(r.get("decision") in ("supply observed","supply draft","supply handoff",
+                                         "supply grid unsupported") for r in rows + worker)):
+        errors.add("supplyChain")
     supply_picks = sum(r.get("decision")=="supply draft" and "supplyTiming" in obj(r.get("result")) for r in rows)
     if supply_nodes or counts["supply draft"] or counts["supply handoff"] or release >= (0,5,8):
         from desktop_supply_native import valid_supply

@@ -139,7 +139,7 @@ class Worker(worker.DesktopLive, desktop_draft.JointDraftMixin, desktop_supply.J
 
 class ReadyDeadline(unittest.TestCase):
     def run_case(self, *, before=4, hud=(4, 4), terminal=1250, rnd=3, task=77, completed=None,
-                 accepted=False, clicks=1):
+                 accepted=False, clicks=1, attached=False):
         clock = Clock()
         with ExitStack() as stack:
             for mod in (worker, live, checkpoint, end_turn, desktop_clock):
@@ -147,7 +147,14 @@ class ReadyDeadline(unittest.TestCase):
             for mod in (watch, recovery):
                 stack.enter_context(patch.object(mod, "perf_counter", clock.perf_counter))
             w = Worker(clock, hud, terminal, rnd, task, completed)
-            w.start_prep_timer(3, clock.perf_counter(), before)
+            if attached:
+                # Mid-round attach with no trusted observation yet. The nominal
+                # clock has already run down while obtaining the first view.
+                w._uncertain_attach_round = 3
+                w.start_prep_timer(3, clock.perf_counter()-65+before)
+                self.assertIsNone(w.prep_deadline())
+            else:
+                w.start_prep_timer(3, clock.perf_counter(), before)
             view = dict(config=dict(modeId=watch.MODE), match=dict(stageId=watch.STAGE, round=3),
                         self=dict(deployCount=1, deployCap=8, board=[dict(kind="chess", uid=2)], canReady=True))
             report = w.report.doc
@@ -171,6 +178,7 @@ class ReadyDeadline(unittest.TestCase):
                 self.assertEqual([r["decision"] for r in w.events], ["ready unverified"])
             self.assertEqual(w._ready_attempt, (7, 3))
             self.assertIsNone(w.tasker.screen_recognizers.desktop_ready_proof)
+            self.assertIsNone(w.tasker.screen_recognizers.desktop_ready_limit)
             with self.assertRaisesRegex(RuntimeError, "不重复"):
                 w.flow("ready-battle", expected_round=3)
             self.assertEqual((w.calls, w.clicks), (1, clicks))
@@ -193,6 +201,48 @@ class ReadyDeadline(unittest.TestCase):
                     self.assertIsNone(w._desktop_first_prep)
             self.assertEqual(w.state.round, 3)
             return w
+
+    def test_attached_ready_keeps_original_ceiling(self):
+        # R3's two fresh reads cannot revive the older 4.5 s deadline.
+        self.run_case(attached=True, before=4.5, hud=(21, 21), terminal=5200)
+        self.run_case(attached=True, before=4.5, hud=(21, 21), terminal=4500)
+        self.run_case(attached=True, before=3.5, hud=(21, 21), clicks=0)
+        for before, hud, expected in ((4.5, (21, 21), 4.5), (50, (4, 4), 4), (65, (65, 8), 8.25)):
+            with self.subTest(before=before, hud=hud):
+                w = self.run_case(attached=True, before=before, hud=hud, accepted=True)
+                timing = w.events[0]["readyTiming"]
+                self.assertEqual(timing["beforeSec"], expected)
+                self.assertEqual(timing.get("initialBeforeSec", expected), before)
+                self.assertEqual(w.report.doc["minReadyMarginSec"], expected-1.25)
+                self.assertEqual(w._uncertain_attach_round, 3)
+
+    def test_ready_hud_respects_round_limit(self):
+        self.run_case(before=65, hud=(65, 65), accepted=True)
+        for hud in ((66, 21), (215, 215), (65, 66)):
+            with self.subTest(hud=hud):
+                self.run_case(before=21, hud=hud, clicks=0)
+
+    def test_missing_or_cross_round_ready_clock_is_not_rearmed(self):
+        view = dict(config=dict(modeId=watch.MODE), match=dict(stageId=watch.STAGE, round=3),
+                    self=dict(deployCount=1, deployCap=8, canReady=True))
+        for wrong_round, deadline, armed in ((None, None, True), (3, None, True), (2, 1021, True),
+                                             (3., 1021, True), (3, float("nan"), True),
+                                             (3, float("inf"), True), (3, 1066, True), (3, 1021, False)):
+            with self.subTest(rnd=wrong_round, deadline=deadline, armed=armed), patch.object(worker, "time", Clock()):
+                w = Worker(Clock(), (21, 21), 1250, 3, 77, None)
+                w.state.clock_round, w.state._deadline = wrong_round, deadline
+                if not armed:
+                    w.clock = None
+                with self.assertRaisesRegex(RuntimeError, "未提交多人就绪"):
+                    w.ready_battle(view)
+                self.assertIsNone(w.state.pending_action)
+                self.assertIsNone(w._ready_started)
+                self.assertIsNone(getattr(w, "_ready_attempt", None))
+                with self.assertRaisesRegex(RuntimeError, "未提交多人就绪"):
+                    w.flow("ready-battle", expected_round=3)
+                self.assertFalse(w.events)
+                self.assertIsNone(getattr(w, "_desktop_verified_ready", None))
+                self.assertEqual((w.calls, w.clicks), (0, 0))
 
     def test_positive_receipt_uses_earliest_hud_bound(self):
         for before in (4, 18):

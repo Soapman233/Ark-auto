@@ -8,6 +8,58 @@ from copy import copy
 from time import perf_counter
 
 
+@contextmanager
+def joint_hand_scan(enabled):
+    """Optimize only the known 720p full hand reader inside this worker."""
+    if not enabled:
+        yield False
+        return
+    from hashlib import sha256
+    from pathlib import Path
+    import numpy as np
+    from harness.screen import hand
+    from harness.screen.recognition import slot_scan
+
+    original = hand.empty_slots
+    try:
+        digest = sha256(Path(slot_scan.__file__).read_bytes()).hexdigest()
+    except (OSError, TypeError, ValueError):
+        digest = None
+    if (original is not slot_scan.empty_slots or
+            digest != "62c651a7c6828c5522b195ac469b7d2c06c6d5bdc4076cdcbfc1defce8edaed6"):
+        yield False
+        return
+
+    def scan(image, area, centers, indices=None):
+        if (area != "hand" or type(image) is not np.ndarray or image.dtype != np.uint8
+                or image.shape != (720,1280,3) or indices is not None
+                or type(centers) not in (list,tuple) or len(centers) != 10
+                or slot_scan.PATCHES.get(area) != (-24,-86,24,38)):
+            return original(image, area, centers, indices)
+        refs = slot_scan.empty_references(area)
+        if type(refs) is not np.ndarray or refs.dtype != np.int16 or refs.shape != (1240,288,3):
+            return original(image, area, centers, indices)
+        atlas = refs.reshape(10,124,6,48,3).transpose(0,2,1,3,4)
+        empty = []
+        for slot, (x,y) in enumerate(centers):
+            crop = image[y-86:y+38,x-24:x+24]
+            if crop.shape != (124,48,3):
+                continue
+            # Same signed difference and all three channels. No pixel,
+            # template or slot may be skipped, even after an earlier scan.
+            delta = np.abs(crop-atlas[slot])
+            diff = np.maximum(np.maximum(delta[...,0],delta[...,1]),delta[...,2])
+            if np.any((diff.mean(axis=(1,2)) <= 3) & ((diff > 16).mean(axis=(1,2)) <= .035)):
+                empty.append(slot)
+        return empty
+
+    hand.empty_slots = scan
+    try:
+        yield True
+    finally:
+        hand.empty_slots = original
+
+
 def _opening_frame(live):
     state = live.state
     observed, image = live.reader.preparation_frame

@@ -20,6 +20,20 @@ import test_desktop_joint_audit as support
 
 
 class Clock(unittest.TestCase):
+    def test_frozen_display_does_not_validate_a_later_gesture(self):
+        w=clock.Window()
+        w.check(draft.READ,30,100,100.1)
+        with self.assertRaisesRegex(RuntimeError,"停滞"):
+            w.check(draft.PICK,30,115,115.1)
+        self.assertEqual(len(w.checks),1)
+        w.check(draft.PICK,15,115,115.1)
+        w.check(draft.CONFIRM,14,116,116.1)
+        proof=w.receipt(support.MULTI,9)
+        self.assertTrue(clock.valid_clock(proof,support.MULTI,9))
+        for item in proof["checks"][1:]:
+            item["seconds"]=30
+        self.assertFalse(clock.valid_clock(proof,support.MULTI,9))
+
     def test_late_pick_and_confirm_rejected(self):
         for first, pick, confirm in ((3,0,0),(7,5.2,0),(7,1,5.1)):
             w=clock.Window()
@@ -130,6 +144,8 @@ class Chain(unittest.TestCase):
             lambda r,e:r.insert(2,dict(decision="reconnect")),
             lambda r,e:r.pop(2), lambda r,e:e.pop(), lambda r,e:e.extend(e),
             lambda r,e:e[3][1].update(action_id=902),
+            lambda r,e:e[3][1].update(action_id=899),
+            lambda r,e:e.__setitem__(3,(e[2][0]+.101,e[3][1])),
             lambda r,e:e[2][1].update(success=False),
             lambda r,e:e[3][1]["detail"].update(point=[220,340]),
             lambda r,e:e[3][1].update(box=[172,307,100,24])):

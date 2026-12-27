@@ -33,10 +33,41 @@ public partial class Shell
         ReportText(row,"device")==device&&ReportText(row,"mode")==mode&&ReportText(row,"clientVersion")==version&&
         ReportText(row,"buildId")==buildId&&!Unverified(row);
 
-    // A prewarm receipt can ask the user to match before the worker exits.
-    bool CanShowProgress(JsonObject row)=>!Unverified(row)&&
-        (!ReportFlag(row,"waitingBriefing")||jointPlan!=null&&runMode=="joint"&&
-         MatchesRun(row,runSession,runDevice,runMode,Program.Version,Program.BuildId(packageRoot)));
+    const string SupplyAdvice="助手已停止接管。请查看游戏画面。\n队友选择时请等待。轮到自己且确认尚未提交时，请手动选择道具并确认到账。\n已提交或无法确定时请勿补点，勿重复提交。";
+    // These older errors name the screen, but establish neither turn nor submission.
+    static bool LegacySupply(string text)=>text is "Timed out waiting for the next screen after equipmentSelection"
+        or "No equipment offer could be identified" or "机密商店无法核实本人选择，请接手"
+        or "未核实本人回合和六张装备，未点击";
+    static bool SupplyText(string text)=>text.StartsWith("道具补给",StringComparison.Ordinal)||LegacySupply(text);
+    static string SupplyCause(JsonObject row)
+    {
+        if(Unverified(row)||ReportText(row,"mode")!="joint")return "";
+        var state=ReportText(row,"state");
+        var stop=ReportText(row,"stopReason");
+        if(state=="done")return SupplyText(stop)?stop:"";
+        if(state is not ("error" or "stopped"))return "";
+        var message=ReportText(row,"message");
+        return SupplyText(message)?message:SupplyText(stop)?stop:"";
+    }
+
+    static bool PendingExit(JsonObject row)=>ReportText(row,"state") is "done" or "stopped" or "error" or "interrupted" or "unknown";
+
+    // Prewarm may invite matching. A supply error must never invite input
+    // before the controller explicitly confirms that the worker has exited.
+    bool CanShowProgress(JsonObject row)
+    {
+        var supply=SupplyText(ReportText(row,"message"))||SupplyText(ReportText(row,"stopReason"));
+        if(Unverified(row)||supply&&(SupplyCause(row)==""||
+            !MatchesRun(row,runSession,runDevice,runMode,Program.Version,Program.BuildId(packageRoot)))){
+            Brief.Text="回执待核对";
+            Desc.Text="尚未确认控制进程退出，请勿重复操作。";CoreLine.Text="";
+            return false;
+        }
+        // RenderJoint can consume a terminal receipt before UpdateStatus renders details.
+        if(jointPlan!=null&&PendingExit(row))RenderRunDetails(row,true);
+        return !ReportFlag(row,"waitingBriefing")||jointPlan!=null&&runMode=="joint"&&
+            MatchesRun(row,runSession,runDevice,runMode,Program.Version,Program.BuildId(packageRoot));
+    }
 
     bool HistoryConfirms(JsonArray records)
     {
@@ -57,6 +88,19 @@ public partial class Shell
         if(Unverified(s))return ("待核对","无法核实本次任务的回执。"+review,false);
         var state=ReportText(s,"state");
         var reason=ReportText(s,"message");
+        var stop=ReportText(s,"stopReason");
+        if(SupplyText(reason)||SupplyText(stop)){
+            var supply=SupplyCause(s);
+            if(supply==""||!MatchesRun(s,session,device,mode,version,buildId))
+                return ("待核对","无法核实本次任务的回执。"+review,false);
+            if(state=="done")
+                return ("已停止","已收到结算回执，请在「运行记录」核对结果，勿重复操作。\n退出前记录　"+stop,false);
+            var detail=reason.Length>0?reason:supply;
+            if(stop.Length>0&&!detail.Contains(stop,StringComparison.Ordinal))detail+="\n"+stop;
+            var warning=LegacySupply(supply)?"无法核实道具补给的选择轮次和提交结果。\n":"";
+            return (stopping||state=="stopped"||s["stopReason"]!=null?"已停止":"请接手",
+                warning+SupplyAdvice+"\n退出前记录　"+detail,false);
+        }
         if(state=="done"&&!MatchesRun(s,session,device,mode,version,buildId))
             return ("待核对","结算回执与本次任务无法核对。"+review,false);
         if(stopping||s["stopReason"]!=null){
@@ -91,20 +135,30 @@ public partial class Shell
         handoffBadge=null;
     }
 
-    void ShowHandoff(string label,string advice)
+    void ShowHandoff(string label,string advice,bool supply=false)
     {
         LampState(label);
         if(advice.Length==0)return;
         Log(advice,"warn");
-        if(!running&&!preview&&!closing&&Device=="pc"&&WindowState==WindowState.Minimized&&TaskbarItemInfo==null)
+        if(!running){
+            Brief.Text=supply?"道具补给 · "+label:label;
+            Desc.Text=advice;
+            CoreLine.Text="";
+        }
+        if(!running&&!preview&&!closing&&(Device=="pc"||supply)&&WindowState==WindowState.Minimized&&TaskbarItemInfo==null)
             TaskbarItemInfo=handoffBadge=new TaskbarItemInfo {
-                Description=label+" · 卫戍助手",ProgressValue=1,
+                Description=Brief.Text+" · 卫戍助手",ProgressValue=1,
                 ProgressState=label=="已停止"?TaskbarItemProgressState.Paused:TaskbarItemProgressState.Error
             };
     }
 
     void RenderRunDetails(JsonObject s,bool active)
     {
+        if(active&&(stopRequested||PendingExit(s))){
+            Brief.Text=stopRequested?"正在停止":"等待退出";
+            Desc.Text="控制进程尚未确认退出，请勿重复操作。";CoreLine.Text="";
+            return;
+        }
         var plan=jointPlan;
         if(!active&&plan!=null){jointPlan=null;RefreshPlan();}
         if(Unverified(s)){
@@ -122,6 +176,7 @@ public partial class Shell
         if(closing||!Exited(status))return;
         var notice=RecoveryNotice(status,stopping||stopRequested,runSession,runDevice,runMode,
             Program.Version,Program.BuildId(packageRoot));
+        var supply=notice.Label!="待核对"&&SupplyCause(status)!="";
         var wasRunning=running;
         poll.Stop();running=stopping=awaitingJoint=false;
         var wasBusy=busy;busy=true;
@@ -130,16 +185,16 @@ public partial class Shell
             if(wasRunning){
                 try {RenderRunDetails(status,false);}
                 catch(Exception ex){
-                    notice=("待核对","任务已退出，界面信息未能刷新。请核对「运行记录」，勿重复操作。",false);
+                    if(!supply)notice=("待核对","任务已退出，界面信息未能刷新。请核对「运行记录」，勿重复操作。",false);
                     Log(ex.Message,"warn");
                 }
             }
             Buttons();
             var message=ReportText(status,"message");
             if(!notice.Settle){
-                if(!Unverified(status)&&ReportText(status,"state")=="error"&&message.Length>0)
+                if(!supply&&notice.Label!="待核对"&&ReportText(status,"state")=="error"&&message.Length>0)
                     Log("错误详情　"+message,"warn");
-                ShowHandoff(notice.Label,notice.Advice);
+                ShowHandoff(notice.Label,notice.Advice,supply);
             }
             if(await Call("history") is not JsonArray records)throw new InvalidDataException("记录格式异常。");
             db["records"]=records;
