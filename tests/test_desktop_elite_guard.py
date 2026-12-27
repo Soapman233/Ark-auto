@@ -17,7 +17,7 @@ from desktop_recovery import _before_scan, _eligible, _reason, _record_conflicts
 from desktop_resolution import JointClock
 from desktop_shop_recovery import ShopRecovery, _rescan_conflicts
 from harness.core.actions import ACT, Ctx
-from harness.core.execution import SaleNotSent
+from harness.core.execution import SaleNotSent, equipment_execution
 from harness.core.modes import MULTI_MODES
 from harness.screen.holdings import reconcile_holdings
 
@@ -81,21 +81,40 @@ def prepare_joint(live):
     live.clock, live._shop_open, live.backend.turn = JointClock(pc=True), True, None
 
 
-def rescan(style, prior_elite, current_elite, *, slot=3, other=False, field_elite=False, move_board=False):
+HAMMER = "chess_item_1_01_e_a"
+
+
+def equip_hammer(live, piece):
+    if not equipment_execution(live.gd.item(HAMMER)).attaches:
+        raise AssertionError("Expected a persistent equipment item")
+    item = live.track._acquire_item(HAMMER)
+    source = live.track._loc_by_uid(item.uid)
+    if source["area"] != "temp" or source["idx"] >= 5 or not live.track.equip(item.uid, piece.uid):
+        raise AssertionError("Expected a visible equipment attachment")
+    if [it.id for it in piece.items] != [HAMMER]:
+        raise AssertionError("Equipment did not attach")
+
+
+def rescan(style, prior_elite, current_elite, *, slot=3, other=False, field_elite=False, move_board=False,
+           same_tile=False, equipped=False):
     live = roster(MODES[1], style, field_elite, [prior_elite], fixture=JointSelection)
     prepare_joint(live)
     state, own = live.state, live.model_state["self"]
+    on_board = move_board or same_tile
+    if equipped:
+        equip_hammer(live, live.track.board["9,2"] if on_board else live.track.hand[0])
     old = _before_scan(live)
     name = "霜叶" if other else live.style["core"][0]
     cid = card(name, 0, current_elite)["id"]
     hand = [dict(screenSlot=i, status="empty") for i in range(10)]
     hand[slot].update(status="occupied", id=cid, candidateIds=[cid])
     board = [dict(p, facing=p["dir"], candidateIds=[p["id"]]) for p in own["board"]]
-    if move_board:
-        board[0].update(col=7, id=cid, candidateIds=[cid])
+    if on_board:
+        col = 7 if move_board else 2
+        board[0].update(col=col, id=cid, candidateIds=[cid])
         original = old["track"]["hand"][0]["id"]
         hand[0].update(id=original, candidateIds=[original])
-        own["deployTiles"]["9,7"] = CHESS[cid]["position"].lower()
+        own["deployTiles"][f"9,{col}"] = CHESS[cid]["position"].lower()
     scan = dict(round=state.round, board=board, hand=hand, remaining=0, unreadTiles=[],
                 temp=[dict(screenSlot=i, status="empty") for i in range(5)])
     result = reconcile_holdings(live.track, scan, deploy_cap=own["deployCap"])
@@ -106,8 +125,8 @@ def rescan(style, prior_elite, current_elite, *, slot=3, other=False, field_elit
     live.observed = deepcopy(live.model_state)
     report = {}
     _record_conflicts(live, old, live.observed, report)
-    if move_board:
-        return live, report, old["track"]["board"]["9,2"]["uid"], live.track.board["9,7"].uid
+    if on_board:
+        return live, report, old["track"]["board"]["9,2"]["uid"], live.track.board[f"9,{col}"].uid
     return live, report, old["track"]["hand"][0]["uid"], own["hand"][slot]["uid"]
 
 
@@ -172,6 +191,19 @@ class JointCopyTests(unittest.TestCase):
                             live.choose("sell", uid)
                         self.assertEqual(report["coreConflicts"], {live.track.hand[i].uid: "折光" for i in (3, 4)})
 
+    def test_two_reassigned_copies_with_equipped_elite(self):
+        for count in (4, 6):
+            for target in (3, 4):
+                with self.subTest(count=count, target=target):
+                    live = self.copies(count)
+                    equip_hammer(live, live.track.hand[9])
+                    report = self.read_copies(live, (3, 4))
+                    self.assertEqual(set(report["newPiecesAt"]), {"hand:3", "hand:4"})
+                    self.assertFalse(any(live.track.hand[i].items for i in (3, 4)))
+                    with self.assertRaisesRegex(ValueError, "身份冲突.*折光"):
+                        live.choose("sell", live.track.hand[target].uid)
+                    self.assertEqual(report["coreConflicts"], {live.track.hand[i].uid: "折光" for i in (3, 4)})
+
     def test_unresolved_copy_survives_reassignment_after_unrelated_sale_mismatch(self):
         for target in (3, 4):
             with self.subTest(target=target):
@@ -207,6 +239,66 @@ class JointCopyTests(unittest.TestCase):
 
 
 class JointReselectionTests(unittest.TestCase):
+    def test_equipped_removal_checks_rank_and_preserves_same_name_spare(self):
+        for style in RULES:
+            for moved in (False, True):
+                for prior, current in ((True, False), (True, True), (False, True)):
+                    for board, kind in ((False, "sell"), (True, "sell"), (True, "bench")):
+                        with self.subTest(style=style, moved=moved, prior=prior, current=current,
+                                          board=board, kind=kind):
+                            live, report, old, uid = rescan(
+                                style, current if board else prior, current, slot=0 if board or not moved else 3,
+                                field_elite=prior if board else current, move_board=board and moved,
+                                same_tile=board and not moved, equipped=True)
+                            piece = live.track._loc_by_uid(uid)["piece"]
+                            self.assertEqual([it.id for it in piece.items], [HAMMER] if prior == current else [])
+                            self.assertEqual(old == uid, prior == current)
+                            to = dict(to=dict(area="hand", idx=1)) if kind == "bench" else {}
+                            if prior and not current:
+                                with self.assertRaisesRegex(ValueError, "身份冲突"):
+                                    live.choose(kind, uid, **to)
+                                self.assertEqual(report, {"coreConflicts": {uid: live.style["core"][0]}})
+                            else:
+                                self.assertEqual(report, {})
+                                live.choose(kind, uid, **to)
+                            self.assertEqual(live.command, decode(live.proposal, live.model_state["self"])[1])
+
+    def test_equipped_same_rank_relocation_still_allows_deployment(self):
+        for style in RULES:
+            with self.subTest(style=style):
+                live, report, old, uid = rescan(style, True, True, equipped=True)
+                self.assertEqual((report, old), ({}, uid))
+                self.assertEqual([it.id for it in live.track.hand[3].items], [HAMMER])
+                own = live.model_state["self"]
+                own["deployCap"] += 1
+                own["deployField"] = "normal"
+                own["deployTiles"]["9,7"] = CHESS[own["hand"][3]["id"]]["position"].lower()
+                live.observed = deepcopy(live.model_state)
+                to = dict(area="board", row=9, col=7)
+                self.assertEqual(live.choose("field", uid, to=to),
+                                 dict(name="move", uid=uid, to=to, dir="RIGHT"))
+                self.assertEqual(_request(live)["uid"], uid)
+
+    def test_unchanged_spare_is_independent_of_equipped_board_downgrade(self):
+        for style in RULES:
+            with self.subTest(style=style):
+                live, report, _, uid = rescan(style, False, False, slot=0, field_elite=True,
+                                              move_board=True, equipped=True)
+                spare = live.track.hand[0].uid
+                self.assertNotEqual(spare, uid)
+                self.assertNotIn(spare, report.get("coreConflicts", {}))
+                self.assertEqual(live.choose("sell", spare), dict(name="sell", uid=spare))
+
+    def test_unrecognized_or_consumable_item_cannot_prove_equipped_downgrade(self):
+        coin = "chess_item_1_03_e_a"
+        self.assertFalse(equipment_execution(GD.item(coin)).attaches)
+        for items in (["unknown"], [coin], [HAMMER, "unknown"]):
+            with self.subTest(items=items):
+                live = roster(MODES[1], "leithanien", False, [False])
+                old = _before_scan(live)
+                old["track"]["hand"][0].update(card("折光", 90, True), items=items)
+                self.assertEqual(reconnect_conflicts(old, live.model_state, CHESS, live.style), {})
+
     def test_moved_board_downgrade_stops_both_removals_but_equal_rank_moves_are_allowed(self):
         for style in RULES:
             for elite in (False, True):

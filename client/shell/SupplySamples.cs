@@ -62,6 +62,8 @@ public partial class Shell
     {
         var sample=new Button{Content="补给采样",Margin=new Thickness(10,0,0,0),
             ToolTip="手动游玩时，短时只读记录 MuMu 0 号机的补给画面。需另行确认。"};
+        row.Children.Add(sample);
+        var refreshReview=AddSupplyReview(row);
         var active=false;
         sample.Click+=async (_,_)=>{
             if(active){
@@ -82,22 +84,23 @@ public partial class Shell
             if(busy||running||closing)return;
             active=busy=true;live=null;target="";Buttons();sample.Content="停止采样";
             LampState("只读采样");
+            bool savedFrames=false;
             try{
                 var result=await control.SampleSupply((n,ms)=>{
                     sample.Content=$"停止采样 · {n} 张 · {Math.Max(0,45-ms/1000)} 秒";
                 });
                 if(closing)return;
                 var saved=result["saved"]?.GetValue<int>()??0;
+                savedFrames=saved>0;
                 var text=Val(result,"message")+(saved>0?
-                    $"\n已保存 {saved} 张。请点「打开记录目录」，进入 supply-samples\\{Val(result,"folder")}。":"\n未保存画面。");
+                    $"\n已保存 {saved} 张。请在「运行记录」点「补给复核」，选择记录后点击「分析」。\n本机目录　supply-samples\\{Val(result,"folder")}":"\n未保存画面。");
                 Log(text);
                 MessageBox.Show(this,text,"补给采样");
             }catch(Exception ex){if(!closing)Problem(ex);}
             finally{
                 active=busy=false;sample.IsEnabled=true;sample.Content="补给采样";
-                if(!closing){LampState("待机");Buttons();}
+                if(!closing){LampState("待机");Buttons();if(savedFrames)refreshReview();}
             }
         };
-        row.Children.Add(sample);
     }
 }

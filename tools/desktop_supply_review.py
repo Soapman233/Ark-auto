@@ -1,0 +1,309 @@
+"""Offline review of completed MuMu samples. No device, input or live-session APIs."""
+import argparse
+import base64
+from datetime import datetime
+from hashlib import sha256
+import io
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+KIT = ROOT / ".runtime/ark-full/ArkHarness"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+SESSION = re.compile(r"[a-f0-9]{32}")
+FILE = re.compile(r"frame-[0-9]{3}\.png")
+DIGEST = re.compile(r"[a-f0-9]{64}")
+MAX_FILE = 12 * 1024 * 1024
+MAX_TOTAL = 128 * 1024 * 1024
+LIMIT = 14
+
+
+class Invalid(ValueError):
+    pass
+
+
+def require(ok):
+    if not ok:
+        raise Invalid("采样文件不完整或已变化，请核对原始记录。")
+
+
+def regular(path, *, directory=False):
+    st = path.lstat()
+    require(not (getattr(st,"st_file_attributes",0) & stat.FILE_ATTRIBUTE_REPARSE_POINT))
+    require(stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode) and st.st_nlink == 1)
+    return st
+
+
+def samples():
+    folder = ROOT
+    for child in ("runs","desktop","supply-samples"):
+        folder = folder / child
+        regular(folder, directory=True)
+    return folder
+
+
+def read(path, limit):
+    # Reject links and check the identity of the file actually opened.
+    st = regular(path)
+    require(0 < st.st_size <= limit)
+    with path.open("rb") as f:
+        require(os.path.samestat(st, os.fstat(f.fileno())))
+        data = f.read(limit+1)
+    require(len(data) == st.st_size and os.path.samestat(st, regular(path)))
+    return data
+
+
+def integer(x, lo, hi):
+    return type(x) is int and lo <= x <= hi
+
+
+def parse(blob):
+    def unique(entries):
+        obj=dict(entries)
+        require(len(entries)==len(obj))
+        return obj
+    v=json.loads(blob, object_pairs_hook=unique)
+    require(type(v) is dict)
+    return v
+
+
+def manifest(sid):
+    require(bool(SESSION.fullmatch(sid)))
+    folder = samples() / sid
+    regular(folder,directory=True)
+    summary_blob = read(folder / "sample.json", 8192)
+    summary = parse(summary_blob)
+    saved, reads, elapsed = summary["saved"], summary["reads"], summary["elapsedMs"]
+    require(summary["finished"] is True and summary["readOnly"] is True and summary["verifiedLive"] is False
+            and integer(summary["deviceInputs"],0,0) and integer(saved,1,90)
+            and integer(reads,saved,90) and integer(elapsed,0,60000) and integer(summary["bytes"],1,MAX_TOTAL))
+    events_blob=read(folder / "frames.jsonl", 128*1024)
+    lines=events_blob.splitlines()
+    require(saved <= len(lines) <= reads <= len(lines)+1)
+    # 063 could count one final screenshot subsequently discarded at the
+    # second foreground check. 064 also records the committed line count.
+    if "recorded" in summary:
+        require(integer(summary["recorded"],len(lines),len(lines)))
+    previous = size = None
+    rows = []
+    total = 0
+    for i,line in enumerate(lines,1):
+        r = parse(line)
+        require(integer(r["index"],i,i) and integer(r["startMs"],0,44999)
+                and integer(r["readMs"],r["startMs"],min(elapsed,44999))
+                and isinstance(r["size"],list) and len(r["size"])==2
+                and integer(r["size"][0],640,3840) and integer(r["size"][1],360,2160)
+                and r["size"][0]*9 == r["size"][1]*16 and (not size or size==r["size"])
+                and type(r["sha256"]) is str and DIGEST.fullmatch(r["sha256"]))
+        if previous:
+            require(r["startMs"]>=max(previous["startMs"]+499, previous["readMs"]))
+        if previous and previous["sha256"] == r["sha256"]:
+            require(r["file"] == previous["file"])
+        else:
+            require(r["file"] == f"frame-{len(rows):03d}.png")
+            length=regular(folder/r["file"]).st_size
+            require(0 < length <= MAX_FILE)
+            total+=length
+            rows.append({k:r[k] for k in ("file","readMs","index","sha256","size")})
+        size,previous = r["size"],r
+    require(len(rows)==saved and total==summary["bytes"] and elapsed>=previous["readMs"])
+    require({f.name for f in folder.iterdir() if f.suffix.lower()==".png"} == {r["file"] for r in rows})
+    info=dict(id=sid, saved=saved, reads=reads, elapsedMs=elapsed, partial=len(lines)!=reads,
+              manifestSha=sha256(summary_blob+b"\0"+events_blob).hexdigest())
+    return folder,info,rows
+
+
+def listing():
+    try:
+        parent=samples()
+    except FileNotFoundError:
+        return dict(samples=[])
+    folders=[]
+    for sub in parent.iterdir():
+        if SESSION.fullmatch(sub.name):
+            try:
+                stamp=regular(sub,directory=True).st_mtime
+                folders.append((stamp,sub.name))
+            except (OSError,Invalid):
+                continue
+    result=[]
+    for stamp,sid in sorted(folders,reverse=True)[:50]:
+        try:
+            created=datetime.fromtimestamp(stamp).strftime("%Y-%m-%d %H:%M:%S")
+        except (OSError, OverflowError, ValueError):
+            # A copied directory can predate the Windows timestamp range.
+            # Its display date is independent of the elapsed sampling clock.
+            created="日期未知"
+        try:
+            _,info,_=manifest(sid)
+            result.append(dict(**info,created=created,valid=True))
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            result.append(dict(id=sid,created=created,valid=False,reads=0,saved=0))
+    return dict(samples=result)
+
+
+def image_bytes(folder,row):
+    from desktop_supply_capture import validated_size
+    data=read(folder/row["file"],MAX_FILE)
+    require(sha256(data).hexdigest()==row["sha256"] and list(validated_size(data))==row["size"])
+    return data
+
+
+def checked_pixels(data):
+    from PIL import Image
+    # RGB conversion alone would expose hidden pixels not seen by the player.
+    with Image.open(io.BytesIO(data),formats=("PNG",)) as src:
+        require(src.mode in ("RGB","RGBA") and "transparency" not in src.info)
+        if src.mode=="RGBA":
+            require(src.getchannel("A").getextrema()==(255,255))
+        return src.resize((40,24)).convert("L").tobytes()
+
+
+def preview(sid,name,digest):
+    require(bool(FILE.fullmatch(name) and DIGEST.fullmatch(digest)))
+    folder,info,rows=manifest(sid)
+    row=next((r for r in rows if r["file"]==name and r["sha256"]==digest),None)
+    require(row is not None)
+    data=image_bytes(folder,row)
+    checked_pixels(data)
+    require(manifest(sid)[1]==info)
+    return dict(png=base64.b64encode(data).decode("ascii"),manifestSha=info["manifestSha"])
+
+
+def keyframes(signatures):
+    """Keep endpoints, large changes and evenly distributed context."""
+    n=len(signatures)
+    if n<=LIMIT:
+        return list(range(n))
+    keep={round(i*(n-1)/5) for i in range(6)}
+    def delta(i):
+        return sum(abs(a-b) for a,b in zip(signatures[i],signatures[i-1],strict=True))
+    for i in sorted(range(1,n), key=delta, reverse=True):
+        for j in (i,i-1):
+            keep.add(j)
+            if len(keep)==LIMIT:
+                return sorted(keep)
+    return sorted(keep)
+
+
+def analyze(sid):
+    folder,info,rows=manifest(sid)
+    signatures=[]
+    for row in rows:
+        signatures.append(checked_pixels(image_bytes(folder,row)))
+        row.update(phase="unscanned",label="可查看原图",seconds=None,taken=[])
+    targets=keyframes(signatures)
+    started=time.monotonic()
+    reviewed=0
+    if targets:
+        scan=offline_reader()
+        for i in targets:
+            if time.monotonic()-started>45:
+                break
+            row=rows[i]
+            info_row=scan(image_bytes(folder,row))
+            row.update(info_row)
+            reviewed+=1
+    require(manifest(sid)[1]==info)
+    for row in rows:
+        require(sha256(read(folder/row["file"],MAX_FILE)).hexdigest()==row["sha256"])
+    hint="末次读取未保存。" if info["partial"] else ""
+    message=f"{hint}已识别 {reviewed}/{len(rows)} 张。请对照原图核实本人选择与装备到账。"
+    return dict(**info,reviewed=reviewed,frames=rows,message=message)
+
+
+def offline_reader():
+    """Bind one CPU recognizer to in-memory frames only, never a task graph."""
+    sys.path.insert(0,str(KIT))
+    os.environ.update(PATH=str(KIT/"runtime")+os.pathsep+os.environ["PATH"],
+                      OMP_NUM_THREADS="1",OPENBLAS_NUM_THREADS="1",MKL_NUM_THREADS="1",
+                      OPENCV_FOR_THREADS_NUM="1",OMP_WAIT_POLICY="PASSIVE",KMP_BLOCKTIME="0")
+    import numpy as np
+    from maa.custom_recognition import CustomRecognition
+    from maa.define import LoggingLevelEnum
+    from maa.pipeline import JCustomRecognition
+    from maa.resource import Resource
+    from maa.tasker import Tasker
+    from harness.screen.native import Frame, OfflineController
+    from harness.screen.read import Reader, CATALOG
+    from desktop_supply_scene import extract, classify, decode_png
+
+    class Passive(OfflineController):
+        attempts=0
+        def reject(self,*args,**kwargs):
+            self.attempts+=1
+            return False
+        click=click_key=press_key=swipe=touch_down=touch_move=touch_up=reject
+        key_down=key_up=scroll=relative_move=start_app=stop_app=input_text=shell=reject
+        def screencap(self):
+            self.attempts+=1
+            return self.image
+
+    class Inspect(CustomRecognition):
+        def analyze(self, context, argv):
+            self.count+=1
+            try:
+                require(np.array_equal(argv.image,self.expected))
+                self.row=extract(Frame(context,argv.image),reader,client="mumu")
+            except Exception as exc:
+                self.error=exc
+            return self.AnalyzeResult((0,0,1,1),{})
+
+    Tasker.set_stdout_level(LoggingLevelEnum.Off)
+    Tasker.set_log_dir("")
+    Tasker.set_save_draw(False)
+    Tasker.set_save_on_error(False)
+    memory=Passive(np.zeros((720,1280,3),dtype=np.uint8))
+    require(memory.set_screenshot_use_raw_size(True) and memory.post_connection().wait().succeeded)
+    resource=Resource()
+    require(resource.use_cpu() and resource.post_bundle(KIT/"resource").wait().succeeded)
+    tasker=Tasker()
+    require(tasker.bind(resource,memory))
+    reader=Reader(CATALOG,json.loads((KIT/"calib/slots.json").read_bytes()))
+    inspect=Inspect()
+    require(resource.register_custom_recognition("Sample",inspect))
+
+    def scan(data):
+        image=decode_png(data)
+        inspect.row,inspect.error,inspect.count,inspect.expected=None,None,0,image
+        result=tasker.post_recognition("Custom",JCustomRecognition("Sample"),image).wait()
+        if inspect.error:
+            raise inspect.error
+        require(memory.attempts==0 and result.succeeded and inspect.count==1 and inspect.row)
+        info=classify(inspect.row)
+        phase=info["state"]
+        labels={"peer":"队友决策中","supply_unknown":"补给轮次待核对","unknown":"画面待核对",
+                "return_to_decision":"回到决策提示","conflict":"其他页面或提示冲突","preparation":"整备画面"}
+        taken=[]
+        if phase=="peer":
+            taken=[c["idx"]+1 for c in inspect.row["cards"] if c["soldOut"]]
+        return dict(phase=phase,label=labels[phase],seconds=info["seconds"] or info["prepSeconds"],taken=taken)
+    return scan
+
+
+def main():
+    parser=argparse.ArgumentParser(allow_abbrev=False)
+    group=parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--list",action="store_true")
+    group.add_argument("--session")
+    parser.add_argument("--image")
+    parser.add_argument("--sha")
+    args=parser.parse_args()
+    if args.image is not None or args.sha is not None:
+        require(bool(args.image and args.sha and args.session))
+        return preview(args.session,args.image,args.sha)
+    return listing() if args.list else analyze(args.session)
+
+
+if __name__=="__main__":
+    try:
+        data=dict(ok=True,**main())
+    except Exception as exc:
+        reason=str(exc) if isinstance(exc,Invalid) else "无法复核采样，请检查本机目录、文件完整性和引擎。"
+        data=dict(ok=False,message=reason)
+    print(json.dumps(dict(**data,ready=False,verifiedLive=False,deviceInputs=0),ensure_ascii=False),flush=True)

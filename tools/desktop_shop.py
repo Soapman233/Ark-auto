@@ -9,6 +9,7 @@ from functools import wraps
 import json
 from math import isfinite
 from time import perf_counter
+from desktop_shop_gate import obstruction
 
 
 _POPUP = "Desktop.VerifyShopPopup"
@@ -72,7 +73,7 @@ def _joint_target(shop, order, frame, current_round, level, funds, position, *, 
             or shop.shop_reward_phase(frame) is not reward
             or shop.shop_status(frame) != (current_round, level, funds)
             or frame.hit("Shop.ConfirmLevelText")
-            or (not popup and (frame.hit("Shop.DismissibleDetails") or frame.hit("Scene.Obstruction")))):
+            or (not popup and (frame.hit("Shop.DismissibleDetails") or obstruction(frame, order)))):
         return False
     # A dim, unaffordable card can still have a perfectly recognizable face.
     # The normal classifier uses a catalog price; check the badge separately.
@@ -200,11 +201,15 @@ def _install(shop):
                     or type(funds) is not int or not 0 < self.expected_price <= funds
                     or shop.shop_reward_phase(frame) is not False
                     or shop.shop_status(frame) != (self.expected_round, level, funds)
-                    or frame.scene() != "preparation" or frame.hit("Scene.Obstruction")
+                    or frame.scene() != "preparation"
                     or frame.hit("Shop.DismissibleDetails") or shop.shop_confirm_box(frame, pos)):
                 return None
             actual = reader.read_shop_slot(frame, pos, paid_mode=mode)
+            # Wrong or sold operators never qualify for correction. Only a
+            # potential item misread needs a second, unmodified obstruction
+            # check before reading its name or authorizing the purchase.
             if (not actual or actual["sold"] or actual["kind"] != "item"
+                    or frame.hit("Scene.Obstruction")
                     or not _matches(frame, reader, pos, self.expected_id, self.expected_price)):
                 return None
             # Re-use native slot, phase, sold, ID, price and balance checks.

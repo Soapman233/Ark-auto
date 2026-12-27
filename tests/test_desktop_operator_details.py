@@ -29,6 +29,54 @@ def session():
 
 
 class OperatorDetailsTests(unittest.TestCase):
+    def test_current_gate_revokes_permission_during_ocr(self):
+        for fault in ("valid", "pending", "hud", "local", "task", "stop", "epoch", "round", "ready", "shop"):
+            with self.subTest(fault=fault):
+                app = session()
+                app.facts.update(start="current")
+                app.req.update(start="jointBriefing", round=None)
+                app.state = NS(mode_id=app.req["modeId"], band_id=app.req["commander"], game=3,
+                               stage_id=app.req["stageId"], round=10, clock_round=10)
+                tick = [1000]
+                app.clock, app.prep_deadline = object(), Mock(return_value=1020)
+                app.stop_event = NS(is_set=Mock(return_value=False))
+
+                def evidence(*args, **kwargs):
+                    if check.frames:
+                        if fault == "pending":
+                            app.state.pending_action = dict(command="sell")
+                        elif fault == "hud":
+                            tick[0] += 1
+                        elif fault == "local":
+                            app.prep_deadline.return_value = tick[0]+5
+                        elif fault == "task":
+                            app.req["session"] = "other"
+                        elif fault == "stop":
+                            app.stop_event.is_set.return_value = True
+                        elif fault == "epoch":
+                            app._desktop_ready_epoch = 1
+                        elif fault == "round":
+                            app.state.round = 11
+                        elif fault == "ready":
+                            app._ready_attempt = (3, 10)
+                        elif fault == "shop":
+                            app._shop_rescan = ("pending",)
+                    return dict(seconds=6 if fault=="hud" else 20, name="sample", life=10, funds=8)
+
+                def call(step):
+                    return check.analyze(None, NS(custom_recognition_param=json.dumps(step), image=None))
+
+                with patch.object(details, "perf_counter", side_effect=lambda:tick[0]), \
+                        patch("harness.screen.native.Frame"), patch.object(details, "_evidence", side_effect=evidence):
+                    expected = details._requested(app)
+                    self.assertIsNotNone(expected)
+                    check = details._Check(app, expected)
+                    self.assertIsNotNone(call(details.BEFORE))
+                    self.assertEqual(call(details.GATE) is not None, fault=="valid")
+                    if fault != "valid":
+                        self.assertIsNone(call(details.GATE))
+                        self.assertEqual(len(check.frames), 1)
+
     def test_joint_attach_needs_prior_read_and_no_pending_input(self):
         self.assertIsNotNone(details._requested(session()))
         for change in (lambda s:s.req.pop("stageId"), lambda s:s.req.pop("commander"),

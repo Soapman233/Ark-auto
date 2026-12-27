@@ -398,14 +398,22 @@ class ShopRecovery:
         result = super().io_decide()
         if (self.command.get("name") in ("buy", "g.buy")
                 and repeats_paid(self, self.model_state, self.command.get("slot"))):
-            own, rnd = self.model_state["self"], self.state.round
+            own, hud, rnd = self.model_state["self"], self.observed["self"], self.state.round
             count = self.track.deployed_chess_count()
-            if (not count or not _context(self, False) or self.state.dirty_areas
-                    or own.get("canReady") is not True or own.get("deployCount") != count
-                    or self.observed["self"].get("deployCount") != count
-                    or self.observed["self"].get("canReady") is not True
+            cap = hud.get("deployCap")
+            if (type(count) is not int or type(cap) is not int or not 0 < count <= cap <= 12
+                    or type(own.get("deployCap")) is not int or own["deployCap"] != cap
+                    or any(v.get("canReady") is not True or type(v.get("deployCount")) is not int
+                           or v["deployCount"] != count for v in (own, hud))
+                    or not _context(self, False) or self.state.dirty_areas
                     or self.model_state["match"]["round"] != rnd):
                 raise RuntimeError("已阻止重复购卡，请手动检查部署")
+            if count < cap:
+                # A rejected purchase is not a deployment decision. Preserve
+                # the clock's Ready window only while it is still actionable.
+                from desktop_recovery import _MIN_READY, _ready_reserve, _remaining
+                if not _MIN_READY < _remaining(self, self.guard.check) <= _ready_reserve(self):
+                    raise RuntimeError("已阻止重复购卡，场上尚未满编，请手动检查部署")
             self.guard.check()
             self.state.check_prep_time("duplicate card")
             self.clock.clear_pending()

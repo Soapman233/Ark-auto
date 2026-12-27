@@ -1,6 +1,7 @@
-"""One verified close of a deployed operator's details during joint attach."""
+"""At most one verified close of deployed operator details per joint round."""
 import json
-from time import monotonic
+from math import isfinite
+from time import perf_counter
 
 
 CLOSE = "Scene.CloseOperator"
@@ -10,18 +11,41 @@ MANUAL = "请手动关闭干员详情，回到本局整备页后重新检测。"
 
 def _requested(live):
     req, facts = live.req, live.facts
-    if (req.get("mode") != "joint" or req.get("start") not in (None, "", "attach")
+    current = facts.get("start") == "current"
+    if (req.get("mode") != "joint" or req.get("start") not in (None, "", "attach", "jointBriefing")
             or req.get("device") not in ("adb", "pc") or (req["device"] == "pc") != live.guard.pc
             or not req.get("token") or not req.get("session")
             or live.a.start != "attach" or not live.a.multi or live.mode != "auto"
-            or facts.get("start") != "attach" or facts.get("screen") != "operatorDetails"
+            or facts.get("start") not in ("attach", "current") or facts.get("screen") != "operatorDetails"
             or facts.get("multi") is not True or getattr(live, "_briefing_armed", False)
-            or any(facts.get(k) for k in ("hasCheckpoint", "reconnecting", "limit", "opening", "loop", "confirm"))
+            or getattr(live, "stop_event", None) is not None and live.stop_event.is_set()
+            or not current and (facts.get("hasCheckpoint") or req.get("start") == "jointBriefing")
+            or any(facts.get(k) for k in ("reconnecting", "limit", "opening", "loop", "confirm",
+                                           "rewardVisible", "rewardPending", "equipmentReward", "levelPreview"))
+            or any(getattr(live, k, None) is not None for k in (
+                "_shop_rescan", "_shop_refresh", "_desktop_draft", "_draft_binding",
+                "_supply_pending", "_supply_selection", "_tactic_pending",
+                "_desktop_first_prep", "_desktop_after_battle", "_joint_reward_chain", "_desktop_reward"))
+            or getattr(live.state, "reconnecting", False) or getattr(live.state, "shop_level_uncertain", False)
             or any(getattr(live.state, k, None) is not None for k in (
                 "pending_action", "pending_opening", "pending_equipment_reward", "pending_upgrade_round",
                 "pending_mimic_recruit", "layout_step", "layout_before", "end_round"))
-            or req.get("modeId") not in live.multi_modes or type(req.get("round")) is not int
-            or not 1 <= req["round"] <= 15 or not req.get("commander") or not req.get("stageId")):
+            or req.get("modeId") not in live.multi_modes or not req.get("commander")):
+        return None
+    if current:
+        s = live.state
+        if (getattr(live, "clock", None) is None or s.mode_id != req["modeId"] or s.band_id != req["commander"]
+                or not s.stage_id or req.get("stageId") not in (None, "", s.stage_id)
+                or type(s.round) is not int or not 1 <= s.round <= 15
+                or type(s.clock_round) is not int or s.clock_round != s.round
+                or getattr(live, "_ready_attempt", None) == (s.game, s.round)):
+            return None
+        deadline = live.prep_deadline()
+        if type(deadline) not in (int, float) or not isfinite(deadline) or deadline - perf_counter() <= 5:
+            return None
+        return (s.mode_id, s.round, s.stage_id, s.band_id, req["device"], req["token"], req["session"],
+                s.game, getattr(live, "_desktop_ready_epoch", 0))
+    if type(req.get("round")) is not int or not 1 <= req["round"] <= 15 or not req.get("stageId"):
         return None
     return tuple(req[k] for k in ("modeId", "round", "stageId", "commander", "device", "token", "session"))
 
@@ -93,7 +117,8 @@ def _evidence(live, frame, expected, *, closed):
 class _Check:
     def __init__(self, live, expected):
         self.live, self.expected = live, expected
-        self.start = monotonic()
+        self.start = self.capture = perf_counter()
+        self.deadline = float("inf")
         self.frames = []
         self.rejected = False
 
@@ -110,7 +135,7 @@ class _Check:
                 or _requested(self.live) != self.expected):
             return None
         proof = _evidence(self.live, Frame(context, argv.image), self.expected, closed=step == AFTER)
-        if not proof or monotonic() - self.start > (5 if step == AFTER else 3):
+        if not proof:
             return None
         if self.frames:
             previous = self.frames[-1]
@@ -118,6 +143,13 @@ class _Check:
                     or proof["funds"] != previous["funds"] or (step == GATE and proof["name"] != previous["name"])):
                 return None
         self.live.guard.check()
+        # Every capture started after the previous check. Charge OCR and
+        # navigation to the earliest bound even if a later HUD stalls.
+        self.deadline = min(self.deadline, self.capture + proof["seconds"])
+        self.capture = perf_counter()
+        if (self.capture - self.start > (5 if step == AFTER else 3)
+                or self.deadline - self.capture <= 5 or _requested(self.live) != self.expected):
+            return None
         self.frames.append(proof)
         self.rejected = False
         return (0, 0, 1, 1)
@@ -146,12 +178,12 @@ def recover(live):
     """A skipped attempt allows a passive re-read. An ambiguous click is terminal."""
     live.guard.check()
     expected = _requested(live)
-    if not expected or getattr(live, "_operator_attempted", False):
+    if not expected or getattr(live, "_operator_attempted", None) == expected[:2]:
         return False
     session = live.tasker.screen_recognizers
     if session.pending_facing or not _native(session.resource.get_node_data(CLOSE) or {}):
         return False
-    live._operator_attempted = True
+    live._operator_attempted = expected[:2]
     check = _Check(live, expected)
     job = _run(live, check)
     live.guard.check()
@@ -159,9 +191,11 @@ def recover(live):
     if not clicks and len(check.frames) < 2:
         return False
     if (check.rejected or len(check.frames) != 3 or not job.finished(AFTER)
+            or _requested(live) != expected or not isfinite(check.deadline) or check.deadline - perf_counter() <= 5
             or job.names != [ENTRY, BEFORE, CLOSE, AFTER] or len(clicks) != 1
             or clicks[0].name != CLOSE or not clicks[0].completed or not clicks[0].action.success):
         raise ValueError("干员详情关闭结果未核实，未重复操作。" + MANUAL)
+    live._operator_deadline = check.deadline
     live.report.write("running", "已关闭干员详情，正在复核本局整备页",
                       operatorRecovery=dict(round=expected[1], modeId=expected[0], stageId=expected[2],
                                             commander=expected[3], clicks=1, seconds=[p["seconds"] for p in check.frames]))

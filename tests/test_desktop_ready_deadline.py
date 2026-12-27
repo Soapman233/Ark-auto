@@ -18,6 +18,8 @@ sys.path[:0] = [str(APP/"tools"), str(KIT), str(ROOT/"tests")]
 import test_desktop_phase_watch as phases
 import desktop_clock
 import desktop_draft
+import desktop_joint
+import desktop_operator_details as details
 import desktop_phase_watch as watch
 import desktop_ready as ready
 import desktop_recovery as recovery
@@ -196,6 +198,106 @@ class Worker(worker.DesktopLive, desktop_draft.JointDraftMixin, desktop_supply.J
 
 
 class ReadyDeadline(unittest.TestCase):
+    @contextmanager
+    def operator_worker(self):
+        class Timed(worker.DesktopLive, desktop_draft.JointDraftMixin, desktop_supply.JointSupply,
+                    desktop_joint.JointTiming, Bridge):
+            multi_modes = live.MULTI_MODES
+
+        now = Clock()
+        with ExitStack() as stack:
+            for mod in (worker, live, checkpoint, end_turn, desktop_clock):
+                stack.enter_context(patch.object(mod, "time", now))
+            for mod in (watch, recovery, details):
+                stack.enter_context(patch.object(mod, "perf_counter", now.perf_counter))
+            app = Timed(now, (14, 14), 1250, 3, 77, None)
+            app.a.start, app.mode = "attach", "auto"
+            app.state.band_id = app._verified_band = "band_amiya"
+            app.gd.boss_round, app.gd.hidden_round = 14, 15
+            app.req.update(round=3, stageId=watch.STAGE, commander=app.state.band_id, session="fixture")
+            app.reader, app._match_start_owed = NS(), False
+            app.tasker.screen_recognizers.pending_facing = None
+            app.clock.layout_reserve.return_value = 12
+            yield app, now
+
+    def test_late_attach_never_opens_info(self):
+        for seconds, delay, panel, ok in ((7, 8100, None, False), (7, 2000, None, False),
+                                          (31, 8100, 1011, False), (31, 8100, 1016, True),
+                                          (None, 0, None, False), (66, 0, None, False), (31, 8100, None, True)):
+            with self.subTest(seconds=seconds, delay=delay, panel=panel), self.operator_worker() as (app, now):
+                app._snapshot_at = now.perf_counter()
+                app._observation = phases.prep(seconds, 3)
+                app.observe = Mock(return_value="preparation")
+                app._operator_deadline = panel
+                app.facts.update(start="attach", screen="preparation")
+                app._attach_observation = dict(config=dict(modeId=watch.MODE), match=dict(round=3, stageId=watch.STAGE))
+                app.use_mode = app.apply_observation = Mock()
+                app.flow = Mock(return_value=dict(inspection=dict(match={})))
+                app.io_attach_state()
+                now.ms = delay
+                if ok:
+                    app.io_attach_info()
+                    app.flow.assert_called_once()
+                    self.assertEqual(app.prep_deadline(), panel or 1031)
+                else:
+                    with self.assertRaises(ValueError):
+                        app.io_attach_info()
+                    app.flow.assert_not_called()
+                self.assertEqual(app.observe.call_count, int(seconds is None))
+
+    def test_missing_attach_digits_rechecked_once_without_reset(self):
+        for rnd in (3, 4):
+            with self.subTest(rnd=rnd), self.operator_worker() as (app, now):
+                app._snapshot_at = now.perf_counter()
+                app._observation = phases.prep(None, 3)
+                app.facts.update(start="attach", screen="preparation")
+                app.flow = Mock(return_value=dict(inspection=dict(match={})))
+                now.ms = 6000
+
+                def reread():
+                    app._observation = phases.prep(22, rnd)
+                    return "preparation"
+
+                app.observe = Mock(side_effect=reread)
+                if rnd == 3:
+                    app.io_attach_info()
+                    app.flow.assert_called_once()
+                    self.assertEqual(app.prep_deadline(), 1022)
+                else:
+                    with self.assertRaises(ValueError):
+                        app.io_attach_info()
+                    app.flow.assert_not_called()
+                app.observe.assert_called_once()
+
+    def test_current_details_tighten_clock_and_ready_before_scan(self):
+        with self.operator_worker() as (app, now):
+            app.start_prep_timer(3, now.perf_counter(), 60)
+            app.req.update(round=1)
+
+            def run(live, check):
+                check.frames = [dict(seconds=14)] * 3
+                check.deadline = now.perf_counter() + 14
+                click = NS(name=details.CLOSE, completed=True, action=NS(action="Click", success=True))
+                return NS(nodes=[click], names=[details.ENTRY, details.BEFORE, details.CLOSE, details.AFTER],
+                          finished=lambda _:True)
+
+            app.observe = Mock(side_effect=["operatorDetails", "preparation", "operatorDetails"])
+            app._observation = phases.prep(36, 3)
+            with patch.object(details, "_native", return_value=True), patch.object(details, "_run", side_effect=run) as job:
+                app.io_snapshot()
+                self.assertEqual(app.prep_deadline(), 1014)
+                app.observed = dict(config=dict(modeId=watch.MODE), match=dict(stageId=watch.STAGE, round=3),
+                                    self=dict(deployCount=8, deployCap=8, funds=2, canReady=True,
+                                              shop=dict(rewardPhase=False)))
+                app.io_ledger()
+                self.assertTrue(app.facts["readyBeforeScan"])
+                app.io_budget_ready()
+                self.assertEqual(app._desktop_verified_ready, (7, watch.MODE, 3))
+                self.assertEqual(app.clicks, 1)
+                with self.assertRaisesRegex(ValueError, "手动关闭"):
+                    app.io_snapshot()
+                job.assert_called_once()
+
     def run_case(self, *, before=4, hud=(4, 4), terminal=1250, rnd=3, task=77, completed=None,
                  accepted=False, clicks=1, attached=False, nested=False, fault=None, confirms=0):
         clock = Clock()

@@ -76,7 +76,7 @@ def collect(folder, marker, source, cancelled, report, *, clock=time.monotonic):
     """Persist only after a second foreground check. Incomplete samples never count as games."""
     original = stamp(marker)
     started = clock()
-    saved = total = reads = 0
+    saved = total = reads = recorded = 0
     window = size = previous = name = None
 
     def check():
@@ -94,7 +94,7 @@ def collect(folder, marker, source, cancelled, report, *, clock=time.monotonic):
 
     def status(finished, message):
         return dict(finished=finished, message=message, readOnly=True, verifiedLive=False, deviceInputs=0,
-                    elapsedMs=int(1000 * (clock()-started)), saved=saved, bytes=total, reads=reads)
+                    elapsedMs=int(1000 * (clock()-started)), saved=saved, bytes=total, reads=reads, recorded=recorded)
 
     message = "采样时间已到。"
     with (folder / "frames.jsonl").open("x", encoding="utf8") as log:
@@ -127,6 +127,7 @@ def collect(folder, marker, source, cancelled, report, *, clock=time.monotonic):
                            readMs=int(1000*(received-started)), sha256=digest, size=size)
                 log.write(json.dumps(row)+"\n")
                 log.flush()
+                recorded += 1
                 report(status(False, "只读采样中"))
                 cancelled.wait(max(0,min(started+DURATION,tick+INTERVAL)-clock()))
         except TimeoutError:

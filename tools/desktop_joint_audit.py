@@ -51,6 +51,11 @@ JOINT_ABORT_ACTIONS = {
 # BOUNTY.json uses these two input nodes for equipment only. ConfirmSlot
 # just recognizes a panel, and Draft.Submitted is shared by other drafts.
 MUMU_SUPPLY_INPUTS = {"Supply.ClickSlot": "Click", "Supply.SendConfirm": "LongPress"}
+# The recover-match navigation graph is entered only by io_recover.
+RECOVERY_ROUTE = {"Recovery.Route", "Recovery.Returned", "Recovery.ResumeStalled", "Recovery.ResumeLeft"}
+RECOVERY_CLICKS = {"Recovery.Acknowledge", "Recovery.Resume", "Recovery.ResumeAgain"}
+# ArkLive's io_stop raises Stop. The callback therefore returns false.
+STOP_CALLBACKS = {"Live.Unknown", "Live.Unhandled", "Prep.InvalidUpgrade"}
 # The current catalog has one mandatory boss and at most one hidden round.
 LAST_ROUND = {mode: 14 if mode == "mode_multi_funny" else 15 for mode in MODES}
 # act3autochess V3_1_1. Kept small so an audit need not load the full catalog.
@@ -218,6 +223,10 @@ def _native_ready(actions, done, starts, device, first, last, click, proof, *, d
             return None
         latest_input = began_at.get("Battle.ConfirmReady", pressed)
         budget = proof["clickBudgetMs"]
+        # The second HUD can report a stale budget. Recompute the last
+        # input's reserve against the effective, independently logged deadline.
+        if check_click_window and round((deadline - latest_input)*1000) <= 3000:
+            return None
         if proof["confirmedPrompt"]:
             delay = round((latest_input - pressed)*1000)
             if delay > PROMPT_MAX_SEC*1000 or budget - delay <= 3000:
@@ -241,7 +250,7 @@ def _native_ready(actions, done, starts, device, first, last, click, proof, *, d
 
 
 def native_events(folder, pid, zone, device, errors, window=None, tactics=None, ready=None, supply=None,
-                  *, reject_mumu_supply=False):
+                  *, reject_mumu_supply=False, timeline=None):
     """Count actual run_action records. Join lifecycle events only as supporting evidence."""
     clicks, other = [], []
     files = [*folder.glob("maafw*.log"), *folder.glob("maafw*.log.gz")]
@@ -287,11 +296,13 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
                                 errors.add("readySequence")
                         continue
                     if (b"::run_action]" not in line or b"[result=" not in line
-                            or b'"action":' not in line or marker not in line):
+                            or b'"action":' not in line or marker not in line.partition(b"::run_action]")[0]):
                         continue
                     try:
                         details = json.loads(line.split(b"[result=", 1)[1].rstrip()[:-1])
                         name = details["name"]
+                        if timeline is not None:
+                            _record_input(timeline, line, details, zone)
                         if ready is not None and name in _READY_STEPS:
                             when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone).timestamp()
                             if not positive(details.get("action_id")):
@@ -339,6 +350,94 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
         except (OSError, EOFError, zlib.error):
             errors.add("deviceLogUnreadable")
     return sorted(clicks), sorted(other)
+
+
+def _record_input(timeline, line, node, zone):
+    """Record selected actions, never recognizer polls or navigation clicks."""
+    name, action, ok = node["name"], node.get("action"), node.get("success")
+    if type(ok) is not bool:
+        return
+    if ((name in LIVE_RECOVERY_ACTIONS and action == "Custom")
+            or (name in RECOVERY_CLICKS and action in ("Click", "LongPress"))):
+        kind = "stop" if ok else "failedRecovery"
+    elif (name in STOP_CALLBACKS and action == "Custom" and not ok
+          or ok and (name in RECOVERY_ROUTE and action == "DoNothing"
+                     or name in JOINT_ABORT_ACTIONS and action == JOINT_ABORT_ACTIONS[name])):
+        kind = "stop"
+    elif name == "Battle.ReadyOnce" and ok and action == "DoNothing":
+        kind = "ready"
+    elif (name in GESTURES or name in ("Battle.ClickReady", "Battle.ConfirmReady")) and action in (
+            "TouchUp", "Click", "LongPress", "LongPressKey", "Swipe"):
+        if not ok and name != "HandSale.Click":
+            return
+        kind = "input" if ok else "failedSale"
+    else:
+        return
+    when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone).timestamp()
+    timeline.append((when, kind, name))
+
+
+def _input_order(rows, timeline, start, end, updated, rounds, errors):
+    """Bound preparation inputs by the last Ready and the next preparation.
+
+    A scan-clock shortcut has no prep start and sends only Ready. Never
+    infer a preparation window from an arbitrary gap between two clicks.
+    """
+    if not epoch(start):
+        return
+    last = max((t for t in (end, updated) if epoch(t)), default=None)
+    if last is None:
+        return
+    events = sorted(e for e in timeline if start <= e[0] <= last)
+    inputs = [(t, n) for t, k, n in events if k == "input"]
+    stops = [r["t"] for r in rows if _interrupted(r) and epoch(r.get("t"))]
+    for t, kind, _ in events:
+        if kind == "stop" and (not epoch(end) or t <= end):
+            errors.add("interruption")
+            stops.append(t)
+        elif kind == "failedRecovery" and inputs and t < inputs[-1][0]:
+            # A failed reconnect does not itself prove a completed stop.
+            errors.add("recoveryUnverified")
+    if stops and inputs and min(stops) < inputs[-1][0]:
+        errors.add("inputAfterStop")
+    changes = [(t, n) for t, n in inputs if n in GESTURES]
+    anchors = [t for t, kind, _ in events if kind == "ready"]
+    if len(anchors) == len(rounds):
+        for i, (result, anchor) in enumerate(zip(rounds, anchors)):
+            until = last
+            if i+1 < len(rounds):
+                nxt = [r for r in rows if r.get("round") == rounds[i+1]["round"]]
+                opened = next((r.get("t") for r in nxt if r.get("decision") == "prep start"), None)
+                if epoch(opened):
+                    until = opened - .001
+                elif any(r.get("decision") == "prep recovery" or r.get("decision") == "prep"
+                         and obj(r.get("command")).get("name") != "ready" for r in nxt):
+                    # Older partial traces may have an end layout but no
+                    # opening marker. Only cover this round's known events.
+                    until = max((r["t"] for r in rows if r.get("round") == result["round"]
+                                 and epoch(r.get("t")) and r.get("decision") in
+                                 ("waiting for battle result", "prep", "prep recovery")), default=anchor)
+                else:
+                    until = anchors[i+1]
+            if any(anchor < t <= until for t, _ in changes):
+                result["flags"] = sorted(set(result["flags"]) | {"inputAfterReady"})
+                errors.add("inputAfterReady")
+    prior = start
+    for row in rows:
+        now, kind = row.get("t"), row.get("decision")
+        if not epoch(now) or kind not in ("prep start", "prep", "prep recovery"):
+            continue
+        result = obj(row.get("result"))
+        if kind == "prep recovery" and result.get("reason") == "hand_sale_mismatch":
+            # sell_hand raises SaleNotSent only when no sale action ran,
+            # including a failed click. Open/Dismiss inspection is harmless.
+            if any(prior < t <= now and n == "HandSale.Click" for t, _, n in events):
+                errors.add("recoveryUnverified")
+        if (kind == "prep" and obj(row.get("command")).get("name") == "refresh"
+                and result.get("clicked") is True
+                and sum(prior < t <= now and GESTURES[n] == "refresh" for t, n in changes) > 1):
+            errors.add("duplicateRefresh")
+        prior = now
 
 
 def _tactic_point(detail, slot, confirm):
@@ -1705,10 +1804,12 @@ def audit_session(directory):
     observed = round(last_t-start_t, 3) if epoch(start_t) and epoch(last_t) and last_t >= start_t else None
     if ends and (duration is None or duration <= 0):
         errors.add("duration")
-    zone = None
+    zone = updated_at = None
     try:
         updated = datetime.fromisoformat(status.get("updatedAt", ""))
         zone = updated.tzinfo
+        if zone is not None:
+            updated_at = updated.timestamp()
         if zone is None or (epoch(end_t) and updated.timestamp() + 1 < end_t):
             errors.add("statusTime")
     except (ValueError, TypeError):
@@ -1727,9 +1828,10 @@ def audit_session(directory):
             errors.add("readySequence")
         if _stopped_status(status, reject_mumu_supply):
             errors.add("interruption")
+    timeline = [] if eligible and release >= (0, 6, 3) else None
     clicks, other = native_events(root / "maa", status.get("pid"), zone, device, errors, window,
                                   tactic_nodes, native_ready, supply_nodes,
-                                  reject_mumu_supply=reject_mumu_supply) if eligible else ([], [])
+                                  reject_mumu_supply=reject_mumu_supply, timeline=timeline) if eligible else ([], [])
     settlement = (_settlement(terminal, status, rows, mode_id, errors, strict_timeline=strict_timeline)
                   if "noSettlement" not in errors else "missing")
     ordered, ids, start_rounds = [], [], []
@@ -1839,6 +1941,10 @@ def audit_session(directory):
                      strict_ready=release >= (0, 6, 1), strict_shop=release >= (0, 6, 2),
                      strict_timeline=strict_timeline, check_click_window=release >= (0, 6, 3))
               for n in sorted(set(ordered))]
+    if timeline is not None:
+        _input_order(rows, timeline, start_t, end_t, updated_at, rounds, errors)
+        if "interruption" in errors and settlement in ("completed", "defeat"):
+            settlement = "interrupted"
     if native_ready is not None:
         total = 3*len(rounds) + sum(r["confirmedPrompt"] is True for r in rounds)
         if (len(native_ready[0]) != total or len(native_ready[1]) != total or len(native_ready[2]) != total
@@ -1932,7 +2038,8 @@ def audit_session(directory):
     structural = {"entryCount", "partialAttach", "multipleGames", "mixedMatch", "interruption", "noSettlement", "operatorAssisted",
                   "outsideMatch", "eventTime", "duration", "roundSequence", "invalidRound", "incompleteRounds",
                   "recoveryOrder", "receiptOrder", "deploymentRecovery", "recoveryBoard", "tacticChain","tacticCounts",
-                  "readySequence","supplyChain"}
+                  "readySequence","supplyChain", "inputAfterReady", "inputAfterStop",
+                  "duplicateRefresh", "recoveryUnverified"}
     if strict_timeline:
         structural.add("settlementMismatch")
     continuous = bool(eligible and not errors.intersection(structural))

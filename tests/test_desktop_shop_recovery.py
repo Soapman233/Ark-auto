@@ -249,8 +249,10 @@ class RecoveryTests(unittest.TestCase):
             app.ready_battle.assert_called_once()
             app.io_battle.assert_not_called()
 
-    def paid_rescan(self, change=None, before="chess_char_2_02_a", after=None, prior=None):
-        app = self.make(deployed=8)
+    def paid_rescan(self, change=None, before="chess_char_2_02_a", after=None, prior=None, *, short=False):
+        app = self.make(deployed=7 if short else 8)
+        if short:
+            app.track.board.pop("12,5")
         app.observed = paid_observation(app)
         cards = app.observed["self"]["shop"]["slots"]
         cards[2] = dict(cards[1])
@@ -278,9 +280,9 @@ class RecoveryTests(unittest.TestCase):
         return app,row,uid
 
     def force_rescan(self, app, reserve):
-        # Hold all eight deployed cards fixed. Only the reserve slot is disputed.
+        # Hold deployed cards fixed. Only the reserve slot is disputed.
         scan = inventory(app)
-        scan["remaining"] = 0
+        scan["remaining"] = app.observed["self"]["deployCap"] - app.track.deployed_chess_count()
         scan["board"] = [dict(row=p["row"],col=p["col"],id=p["id"],candidateIds=[p["id"]],
                               facing=p["dir"],kind="chess") for p in app.track.to_screen()["self"]["board"]]
         scan["hand"][8].update(id=reserve,candidateIds=[reserve])
@@ -292,6 +294,58 @@ class RecoveryTests(unittest.TestCase):
         self.assertFalse(app.state.dirty_areas)
         self.assertIsNone(app._shop_rescan)
         return row
+
+    def test_duplicate_with_open_deployment_keeps_only_the_ready_window(self):
+        for boss, left, allowed in ((False, 54, False), (False, 12.01, False),
+                                    (False, 12, True), (False, 9, True), (False, 5, False),
+                                    (True, 26, True), (True, 26.01, False)):
+            with self.subTest(boss=boss, left=left):
+                app, _, _ = self.paid_rescan(short=True)
+                self.assertEqual(app.track.deployed_chess_count(), 7)
+                if boss:
+                    app.gd = NS(boss_round=app.state.round, hidden_round=15)
+                app.command = dict(name="buy",slot=1)
+                app.row = dict(decision="prep",action="buy",command=app.command,state=app.model_state)
+                with patch.object(live.Live,"io_decide"), patch("desktop_recovery._remaining",return_value=left):
+                    if allowed:
+                        ShopRecovery.io_decide(app)
+                        self.assertEqual(app.command,{"name":"ready"})
+                        self.assertEqual(app.row["decisionSource"],"shop-guard")
+                        self.assertEqual(app.row["proposedCommand"],{"name":"buy","slot":1})
+                    else:
+                        with self.assertRaisesRegex(RuntimeError,"重复购卡.*未满编"):
+                            ShopRecovery.io_decide(app)
+                        self.assertNotIn("decisionSource",app.row)
+                app.ready_battle.assert_not_called()
+                with patch.object(live.Live,"_buy") as send, self.assertRaisesRegex(RuntimeError,"重复"):
+                    app._buy(ACT["BUY"]+1,app.model_state)
+                send.assert_not_called()
+
+    def test_short_duplicate_never_overrides_unverified_clock_or_counts(self):
+        for fault in ("unknown","expired","round","mismatch","invalid","over","stop","other"):
+            with self.subTest(fault=fault):
+                app, _, _ = self.paid_rescan(short=True)
+                app.state._deadline = perf_counter()+9
+                app.command = dict(name="buy",slot=3 if fault=="other" else 1)
+                app.row = dict(decision="prep",action="buy",command=app.command,state=app.model_state)
+                if fault=="unknown": app.state._deadline = None
+                if fault=="expired": app.state._deadline = perf_counter()-1
+                if fault=="round": app.state.clock_round -= 1
+                if fault=="mismatch": app.observed["self"]["deployCap"] = 7
+                if fault=="invalid": app.model_state["self"]["deployCap"] = 8.0
+                if fault=="over":
+                    for view in (app.observed,app.model_state):
+                        view["self"]["deployCap"] = 13
+                if fault=="stop": app.guard.check.side_effect = RuntimeError("stop")
+                with patch.object(live.Live,"io_decide"):
+                    if fault=="other":
+                        ShopRecovery.io_decide(app)
+                        self.assertEqual(app.command,{"name":"buy","slot":3})
+                    else:
+                        with self.assertRaisesRegex(RuntimeError,"重复购卡|stop"):
+                            ShopRecovery.io_decide(app)
+                    self.assertNotIn("decisionSource",app.row)
+                app.ready_battle.assert_not_called()
 
     def test_paid_reselection_requires_an_independently_verified_copy(self):
         def move(original, model, first, latest):

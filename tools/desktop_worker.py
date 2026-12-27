@@ -549,18 +549,30 @@ class DesktopLive(PrepLink):
                 raise ValueError("联合简报已变化，未执行操作")
             self.facts["start"] = "current"
             return
-        if self.facts["start"] == "attach":
-            # Live.Takeover can otherwise watch a different round and close panels.
-            if scene == "operatorDetails" and self.a.multi and self.req.get("mode") == "joint":
-                import desktop_operator_details as details
-                if not details.recover(self):
-                    self.report.write("running", details.MANUAL)
-                self.guard.check()
-                super().io_snapshot()
-                scene = self.facts["screen"]
-                if (scene != "preparation" or self._observation.get("round") != self.req.get("round")
-                        or self._observation.get("canReady") is not True):
+        attaching = self.facts["start"] == "attach"
+        if scene == "operatorDetails" and self.a.multi and self.req.get("mode") == "joint":
+            # Never fall through to Live.OperatorDetails -> Shop.SetView.
+            # Its generic JumpBack close may click a lingering panel repeatedly.
+            import desktop_operator_details as details
+            expected = self.req.get("round") if attaching else self.state.round
+            self._operator_deadline = None
+            if not details.recover(self):
+                if not attaching:
                     raise ValueError(details.MANUAL)
+                self.report.write("running", details.MANUAL)
+            self.guard.check()
+            super().io_snapshot()
+            self.guard.check()
+            scene = self.facts["screen"]
+            if (scene != "preparation" or type(self._observation.get("round")) is not int
+                    or self._observation["round"] != expected or self._observation.get("canReady") is not True):
+                raise ValueError(details.MANUAL)
+            if not attaching:
+                self.start_prep_timer(expected, self._snapshot_at, max(0, self._operator_deadline - self._snapshot_at))
+                self.state.check_prep_time("operator details")
+                self._operator_deadline = None
+        if attaching:
+            # Live.Takeover can otherwise watch a different round and close panels.
             if scene != "preparation":
                 raise ValueError("请在本局整备界面重新检测并启动")
             before = self.read_observation(entry="ReadScreen")
@@ -579,6 +591,43 @@ class DesktopLive(PrepLink):
         check_match(self.req, self._attach_observation, self._verified_band, self.multi_modes)
         self.guard.check()
         super().io_attach_state()
+
+    def io_attach_info(self):
+        if self.clock is not None:
+            # Attach.Info opens a panel before the native Attach.Finish
+            # arms the clock. Roster OCR may already have spent the budget.
+            self.guard.check()
+            snap, rnd = self._observation, self.state.round
+            seconds = snap.get("prepSeconds")
+            if (seconds is None and snap.get("screen") == "preparation"
+                    and snap.get("canReady") is True and type(snap.get("round")) is int and snap["round"] == rnd):
+                # One passive re-read for missing digits. Keep the original
+                # timestamp so another capture cannot extend this round.
+                if self.observe() != "preparation":
+                    raise ValueError("复核倒计时期间画面已变化，未打开对局信息")
+                self.guard.check()
+                snap = self._observation
+                seconds = snap.get("prepSeconds")
+            limit = self.gd.mode["rounds"].get(str(rnd), {}).get("prepTime")
+            if (snap.get("screen") != "preparation" or snap.get("canReady") is not True
+                    or type(snap.get("round")) is not int or snap["round"] != rnd
+                    or type(limit) is not int or not 0 < limit <= 215
+                    or type(seconds) is not int or not 0 <= seconds <= limit):
+                raise ValueError("无法核实接管时的多人整备倒计时，未打开对局信息")
+            deadline = self._snapshot_at + seconds
+            panel = getattr(self, "_operator_deadline", None)
+            if panel is not None:
+                deadline = min(deadline, panel)
+            now = time.perf_counter()
+            if not self._snapshot_at <= now < deadline - 5:
+                raise ValueError("接管时整备余量不足，未打开对局信息，请手动就绪")
+            self.start_prep_timer(rnd, self._snapshot_at, min(seconds, deadline - self._snapshot_at))
+            self.guard.check()
+            remaining = self.prep_deadline()
+            if (type(remaining) not in (int, float) or not isfinite(remaining)
+                    or remaining > deadline or remaining - time.perf_counter() <= 5):
+                raise ValueError("接管时整备余量不足，未打开对局信息，请手动就绪")
+        return super().io_attach_info()
 
     def io_attach_finish(self):
         if self.req.get("commander") and self.req["commander"] != self.state.band_id:

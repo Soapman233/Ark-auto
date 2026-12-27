@@ -425,6 +425,7 @@ internal sealed partial class Controller
     public void Stop()
     {
         StopSampling();
+        StopReview();
         if(worker==null)return;
         stopping=true;
         try { File.WriteAllText(Path.Combine(RunDir,"STOP"),""); }

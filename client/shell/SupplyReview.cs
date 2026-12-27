@@ -1,0 +1,438 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+
+using System.Windows;
+using System.Windows.Controls;
+
+namespace ArkAuto;
+
+internal sealed partial class Controller
+{
+    readonly object reviewGate=new();
+    CancellationTokenSource? reviewing;
+
+    internal void StopReview()
+    {
+        lock(reviewGate) reviewing?.Cancel();
+    }
+
+    internal static ProcessStartInfo SupplyReviewStart(string root,string python,string? id,string? file,string? sha)
+    {
+        if(id!=null&&!Regex.IsMatch(id,@"\A[0-9a-f]{32}\z")||
+           (file==null)!=(sha==null)||
+           file!=null&&(id==null||!Regex.IsMatch(file,@"\Aframe-0[0-8][0-9]\.png\z")||
+                        !Regex.IsMatch(sha!,@"\A[0-9a-f]{64}\z")))
+            throw new ArgumentException("采样编号、文件名或校验值无效。");
+        var info=new ProcessStartInfo(python){
+            WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,
+            RedirectStandardOutput=true,RedirectStandardError=true,
+            StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8
+        };
+        foreach(var a in new[]{"-B","-X","utf8","tools/desktop_supply_review.py"})info.ArgumentList.Add(a);
+        if(id==null)info.ArgumentList.Add("--list");
+        else {
+            info.ArgumentList.Add("--session");info.ArgumentList.Add(id);
+            if(file!=null)
+                foreach(var a in new[]{"--image",file,"--sha",sha!})info.ArgumentList.Add(a);
+        }
+        return info;
+    }
+
+    static async Task<string> ReviewOutput(Stream stream,int limit,bool capture,CancellationToken token)
+    {
+        var buffer=new byte[16384];
+        using var bytes=new MemoryStream();
+        for(;;){
+            int n=await stream.ReadAsync(buffer.AsMemory(),token).ConfigureAwait(false);
+            if(n==0)break;
+            if((limit-=n)<0)throw new InvalidDataException("复核输出超出长度限制。");
+            if(capture)bytes.Write(buffer,0,n);
+        }
+        if(!capture)return "";
+        try{return new UTF8Encoding(false,true).GetString(bytes.GetBuffer(),0,(int)bytes.Length);}
+        catch(DecoderFallbackException ex){throw new InvalidDataException("复核输出编码无效。",ex);}
+    }
+
+    internal static JsonObject ParseSupplyReview(string output)
+    {
+        static void Validate(JsonElement item,bool escaped){
+            if(item.ValueKind==JsonValueKind.Object){
+                var names=new HashSet<string>(StringComparer.Ordinal);
+                foreach(var field in item.EnumerateObject()){
+                    if(!names.Add(field.Name))throw new InvalidDataException("复核结果字段重复。");
+                    Validate(field.Value,escaped);
+                }
+            }else if(item.ValueKind==JsonValueKind.Array){
+                foreach(var child in item.EnumerateArray())Validate(child,escaped);
+            }else if(escaped&&item.ValueKind==JsonValueKind.String){
+                // Reject unpaired JSON surrogate escapes before returning a lazy JsonObject.
+                _=item.GetString();
+            }
+        }
+        int end=output.Length;
+        while(end>0&&output[end-1] is '\r' or '\n')end--;
+        int start=end==0?0:output.LastIndexOf('\n',end-1)+1;
+        try {
+            using var doc=JsonDocument.Parse(output.AsMemory(start,end-start),new JsonDocumentOptions{MaxDepth=12});
+            var row=doc.RootElement;
+            Validate(row,output.IndexOf("\\u",start,end-start,StringComparison.Ordinal)>=0);
+            if(row.ValueKind!=JsonValueKind.Object||!row.TryGetProperty("ok",out var ok)||
+               ok.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new InvalidDataException("未收到有效的复核结果。");
+            if(!ok.GetBoolean()){
+                if(row.TryGetProperty("message",out var reason)&&reason.ValueKind==JsonValueKind.String&&
+                   reason.GetString() is {Length:>0 and <=256} message&&!Regex.IsMatch(message,@"[\x00-\x1f\x7f]"))
+                    throw new InvalidDataException(message);
+                throw new InvalidDataException("复核失败，请检查采样文件。");
+            }
+            return JsonObject.Create(row.Clone())!;
+        }catch(Exception ex) when(ex is JsonException or InvalidOperationException){
+            throw new InvalidDataException("无法解析复核结果。",ex);
+        }
+    }
+
+    static async Task<JsonObject> RunSupplyReview(ProcessStartInfo info,bool image,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using var process=new Process{StartInfo=info};
+        if(!process.Start())throw new IOException("无法启动本地复核。");
+        try {
+            var output=ReviewOutput(process.StandardOutput.BaseStream,image?16*1024*1024+65536:1024*1024,true,token);
+            var errors=ReviewOutput(process.StandardError.BaseStream,256*1024,false,token);
+            // Fail on either full pipe without waiting for the other pipe to close.
+            var first=await Task.WhenAny(output,errors).WaitAsync(token).ConfigureAwait(false);
+            await first.ConfigureAwait(false);
+            string text=await output.WaitAsync(token).ConfigureAwait(false);
+            await errors.WaitAsync(token).ConfigureAwait(false);
+            await process.WaitForExitAsync(token).ConfigureAwait(false);
+            if(process.ExitCode!=0)throw new InvalidDataException("复核程序异常退出。");
+            return ParseSupplyReview(text);
+        }finally{
+            if(!process.HasExited){
+                try {process.Kill(entireProcessTree:true);}
+                catch(InvalidOperationException) when(process.HasExited){}
+                using var cleanup=new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                try {await process.WaitForExitAsync(cleanup.Token).ConfigureAwait(false);}
+                catch(OperationCanceledException){throw new IOException("未能确认复核程序已退出。");}
+            }
+        }
+    }
+
+    internal async Task<JsonObject> ReviewSupply(string? id=null,string? file=null,string? sha=null)
+    {
+        var info=SupplyReviewStart(root,python,id,file,sha);
+        using var cancel=new CancellationTokenSource();
+        using var limit=CancellationTokenSource.CreateLinkedTokenSource(cancel.Token);
+        lock(reviewGate){
+            if(reviewing!=null)throw new InvalidOperationException("已有采样复核正在进行。");
+            reviewing=cancel;
+        }
+        try {
+            limit.CancelAfter(TimeSpan.FromSeconds(75));
+            var response=await Task.Run(()=>RunSupplyReview(info,file!=null,limit.Token),limit.Token).ConfigureAwait(false);
+            limit.Token.ThrowIfCancellationRequested();
+            return response;
+        }catch(OperationCanceledException) when(!cancel.IsCancellationRequested){
+            throw new IOException("采样复核超时，请稍后重试。");
+        }catch(System.ComponentModel.Win32Exception ex){
+            throw new IOException("无法启动或停止本地复核，请检查引擎。",ex);
+        }finally{
+            lock(reviewGate) reviewing=null;
+        }
+    }
+}
+
+internal static class SupplyReviewData
+{
+    internal sealed record Session(string Id,string Title,bool Valid,string Manifest,
+                                   int Reads,int Saved,int ElapsedMs,bool Partial);
+    internal sealed record Frame(string File,string Sha,string Line,string Slots);
+    internal sealed record Result(string Summary,Frame[] Frames);
+
+    static InvalidDataException Invalid()=>new("采样记录不完整或已变化，请返回运行记录重新选择。");
+    static int Count(JsonObject row,string key,int max=90)=>
+        row[key] is JsonValue v&&v.TryGetValue<int>(out var n)&&n>=0&&n<=max?n:throw Invalid();
+    static string Text(JsonObject row,string key,int max=96)=>
+        row[key] is JsonValue v&&v.TryGetValue<string>(out var s)&&s.Length<=max&&!s.Any(char.IsControl)?s:throw Invalid();
+    static bool Flag(JsonObject row,string key,bool value)=>
+        row[key] is JsonValue v&&v.TryGetValue<bool>(out var b)&&b==value;
+    static bool Hex(string s,int length)=>s.Length==length&&s.All(c=>c is >= '0' and <= '9' or >= 'a' and <= 'f');
+
+    static void RequireOffline(JsonObject data)
+    {
+        if(!Flag(data,"ok",true)||!Flag(data,"ready",false)||!Flag(data,"verifiedLive",false)||
+           Count(data,"deviceInputs")!=0)throw Invalid();
+    }
+
+    static void RequireSession(JsonObject data,Session session)
+    {
+        RequireOffline(data);
+        if(!session.Valid||!Hex(session.Id,32)||!Hex(session.Manifest,64)||
+           Text(data,"manifestSha")!=session.Manifest)throw Invalid();
+    }
+
+    internal static Session[] Sessions(JsonObject data)
+    {
+        RequireOffline(data);
+        if(data["samples"] is not JsonArray {Count: <=50} rows)throw Invalid();
+        var sessions=new List<Session>();
+        var seen=new HashSet<string>();
+        foreach(var row in rows.OfType<JsonObject>()){
+            try{
+                var id=Text(row,"id");
+                if(!Hex(id,32)||!seen.Add(id))continue;
+                var date=Text(row,"created");
+                if(DateTimeOffset.TryParse(date,out var when))date=when.ToString("yyyy-MM-dd HH:mm:ss");
+                if(!Flag(row,"valid",true)){
+                    sessions.Add(new(id,$"{date}　记录不完整　{id[..8]}",false,"",0,0,0,false));
+                    continue;
+                }
+                var manifest=Text(row,"manifestSha");
+                int reads=Count(row,"reads"),saved=Count(row,"saved",reads),elapsed=Count(row,"elapsedMs",60000);
+                var partial=Flag(row,"partial",true);
+                if(!Hex(manifest,64)||saved==0||!Flag(row,"partial",partial)||partial&&saved==reads)throw Invalid();
+                sessions.Add(new(id,$"{date}　{saved} 张 / {reads} 次读取　{id[..8]}",true,
+                                 manifest,reads,saved,elapsed,partial));
+            }catch(InvalidDataException){ /* Keep unrelated sessions available. */ }
+        }
+        return sessions.ToArray();
+    }
+
+    internal static Result Parse(JsonObject data,Session session)
+    {
+        RequireSession(data,session);
+        if(Text(data,"id")!=session.Id||data["frames"] is not JsonArray {Count: <=90} rows)throw Invalid();
+        var reads=Count(data,"reads");
+        var saved=Count(data,"saved",reads);
+        var elapsed=Count(data,"elapsedMs",60000);
+        var reviewed=Count(data,"reviewed",Math.Min(saved,14));
+        if(saved==0||rows.Count!=saved||reads!=session.Reads||saved!=session.Saved||
+           elapsed!=session.ElapsedMs||!Flag(data,"partial",session.Partial))throw Invalid();
+        var frames=new List<Frame>();
+        int previous=0,time=0,scanned=0;
+        foreach(var node in rows){
+            if(node is not JsonObject row||row["taken"] is not JsonArray {Count: <=3} taken)throw Invalid();
+            int index=Count(row,"index",reads-(session.Partial?1:0)),ms=Count(row,"readMs",Math.Min(elapsed,44999));
+            var file=Text(row,"file");
+            var sha=Text(row,"sha256");
+            if(index<=previous||previous==0&&index!=1||ms<time||!Hex(sha,64)||file!=$"frame-{frames.Count:000}.png")throw Invalid();
+            var phase=Text(row,"phase");
+            var label=phase switch {
+                "peer"=>"队友决策中","supply_unknown"=>"补给轮次待核对","unknown"=>"画面待核对",
+                "return_to_decision"=>"回到决策提示","conflict"=>"其他页面或提示冲突",
+                "preparation"=>"整备画面","unscanned"=>"可查看原图",_=>throw Invalid()
+            };
+            if(Text(row,"label")!=label||phase!="peer"&&taken.Count!=0||!row.ContainsKey("seconds"))throw Invalid();
+            if(phase!="unscanned")scanned++;
+            var slots=new SortedSet<int>();
+            foreach(var value in taken)
+                if(value is not JsonValue slot||!slot.TryGetValue<int>(out var n)||n is <1 or >6||!slots.Add(n))throw Invalid();
+            var seconds="";
+            if(row["seconds"]!=null){
+                var max=phase switch {"peer"=>30,"preparation"=>215,_=>throw Invalid()};
+                var n=Count(row,"seconds",max);
+                if(n==0)throw Invalid();
+                seconds=$"　余 {n} 秒";
+            }else if(phase=="peer")throw Invalid();
+            if(phase=="unscanned")label="未抽检，可查看原图";
+            var detail=slots.Count==0?"暂无已核实占位":"已核实占用第 "+string.Join("、",slots)+" 格";
+            frames.Add(new(file,sha,$"第 {index} 帧　+{ms/1000.0:0.000} 秒{seconds}\n{label}",detail));
+            previous=index;time=ms;
+        }
+        if(scanned!=reviewed)throw Invalid();
+        var partial=session.Partial?"　末次读取未保存。":"";
+        return new($"已抽检 {reviewed} 张　可查 {frames.Count} 张　采样 {elapsed/1000.0:0.0} 秒"+partial,frames.ToArray());
+    }
+
+    internal static byte[] VerifiedPng(JsonObject data,string expected,Session session)
+    {
+        RequireSession(data,session);
+        if(!Hex(expected,64)||data["png"] is not JsonValue v||
+           !v.TryGetValue<string>(out var encoded)||encoded.Length>16*1024*1024)throw Invalid();
+        var bytes=Convert.FromBase64String(encoded);
+        if(bytes.Length<33||!bytes.AsSpan(0,8).SequenceEqual(new byte[]{137,80,78,71,13,10,26,10})||
+           !bytes.AsSpan(8,8).SequenceEqual(new byte[]{0,0,0,13,73,72,68,82})||
+           Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes))!=expected)throw Invalid();
+        int w=System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(16,4));
+        int h=System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(20,4));
+        if(w is <640 or >3840||w*9!=h*16L)throw Invalid();
+        return bytes;
+    }
+}
+
+public partial class Shell
+{
+    Task<JsonObject>? listingSupply;
+
+    // The history page requests metadata only. Re-entering it reuses an in-flight list.
+    Action AddSupplyReview(WrapPanel row)
+    {
+        SupplyReviewData.Session[] sessions=[];
+        var entry=Btn("补给复核",()=>{
+            if(!busy&&!running&&!closing&&sessions.Length>0)OpenSupplyReview(sessions);
+        });
+        entry.Margin=new Thickness(10,0,0,0);
+        entry.Visibility=Visibility.Collapsed;
+        entry.ToolTip="仅离线查看本机采样，手动选择要分析的记录";
+        row.Children.Add(entry);
+        async void Refresh(){
+            if(preview||closing||!row.IsLoaded)return;
+            Task<JsonObject>? request=null;
+            try{
+                request=listingSupply??=control.ReviewSupply();
+                var data=await request;
+                if(closing||!row.IsLoaded)return;
+                sessions=SupplyReviewData.Sessions(data);
+                entry.Visibility=sessions.Any(s=>s.Valid)?Visibility.Visible:Visibility.Collapsed;
+                if(sessions.Length>0&&entry.Visibility==Visibility.Collapsed)
+                    Log("补给采样记录均不完整，无法复核。请检查记录目录。","warn");
+            }catch(OperationCanceledException){}
+            catch(Exception){
+                if(!closing&&row.IsLoaded){
+                    sessions=[];entry.Visibility=Visibility.Collapsed;
+                    Log("未能读取补给采样目录，请重新打开运行记录。","warn");
+                }
+            }finally{if(listingSupply==request)listingSupply=null;}
+        }
+        row.Loaded+=(_,_)=>Refresh();
+        return Refresh;
+    }
+
+    static System.Windows.Media.Imaging.BitmapSource DecodeSupply(JsonObject data,string sha,SupplyReviewData.Session session)
+    {
+        using var input=new MemoryStream(SupplyReviewData.VerifiedPng(data,sha,session),false);
+        var png=new System.Windows.Media.Imaging.PngBitmapDecoder(input,
+            System.Windows.Media.Imaging.BitmapCreateOptions.IgnoreColorProfile,
+            System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+        var image=png.Frames.Single();
+        image.Freeze();
+        return image;
+    }
+
+    void OpenSupplyReview(SupplyReviewData.Session[] sessions)
+    {
+        var body=new DockPanel();
+        var back=Btn("返回运行记录",()=>Go("records"),"Link");
+        var header=new StackPanel();
+        DockPanel.SetDock(header,Dock.Top);body.Children.Add(header);
+        header.Children.Add(Label("仅离线复核本机采样，不连接设备。请按截图核对，不判断是否轮到本人或道具是否到账。",12,false,"Muted"));
+        var actions=new DockPanel{Margin=new Thickness(0,10,0,0)};
+        var chooser=new ComboBox{MaxDropDownHeight=300};
+        chooser.Items.Add(new ComboBoxItem{Content="请选择采样会话",IsEnabled=false});
+        foreach(var item in sessions)chooser.Items.Add(new ComboBoxItem{Content=item.Title,Tag=item,ToolTip=item.Id});
+        System.Windows.Automation.AutomationProperties.SetName(chooser,"补给采样会话");
+        var analyze=new Button{Content="分析",MinWidth=88,Margin=new Thickness(10,0,0,0)};
+        var show=new Button{Content="查看截图",Margin=new Thickness(10,0,0,0),IsEnabled=false};
+        DockPanel.SetDock(show,Dock.Right);actions.Children.Add(show);
+        DockPanel.SetDock(analyze,Dock.Right);actions.Children.Add(analyze);
+        actions.Children.Add(chooser);
+        header.Children.Add(actions);
+        var status=Label("",12,false,"Muted",6);
+        header.Children.Add(status);
+        header.Children.Add(Divider(9));
+        var timeline=new ListBox{Width=260,Margin=new Thickness(0,0,14,0)};
+        System.Windows.Automation.AutomationProperties.SetName(timeline,"按采样顺序排列的画面");
+        DockPanel.SetDock(timeline,Dock.Left);body.Children.Add(timeline);
+        var area=new DockPanel();
+        body.Children.Add(area);
+        var caption=new DockPanel{Margin=new Thickness(0,0,0,5)};
+        DockPanel.SetDock(caption,Dock.Top);area.Children.Add(caption);
+        var slots=Label("截图核对",13,true);
+        var zoom=new Button{Content="原始大小",Style=(Style)FindResource("Link"),IsEnabled=false};
+        DockPanel.SetDock(zoom,Dock.Right);caption.Children.Add(zoom);caption.Children.Add(slots);
+        var photo=new Image{Stretch=System.Windows.Media.Stretch.Uniform};
+        var viewer=new ScrollViewer{Content=photo};
+        var hint=Label("",13,false,"Muted");
+        hint.HorizontalAlignment=HorizontalAlignment.Center;
+        var stage=new Grid();
+        stage.SetResourceReference(Panel.BackgroundProperty,"Panel");
+        stage.Children.Add(viewer);stage.Children.Add(hint);
+        area.Children.Add(stage);
+        bool cancelled=false;
+        var summary="";
+        SupplyReviewData.Session? Selected()=>(chooser.SelectedItem as ComboBoxItem)?.Tag as SupplyReviewData.Session;
+        void Zoom(bool full){
+            var bars=full?ScrollBarVisibility.Auto:ScrollBarVisibility.Disabled;
+            viewer.HorizontalScrollBarVisibility=viewer.VerticalScrollBarVisibility=bars;
+            photo.Stretch=full?System.Windows.Media.Stretch.None:System.Windows.Media.Stretch.Uniform;
+            zoom.Content=full?"适应窗口":"原始大小";
+            viewer.ScrollToHome();
+        }
+        void ResetPhoto(){
+            photo.Source=null;zoom.IsEnabled=false;Zoom(false);
+            hint.Visibility=Visibility.Visible;
+            var selected=timeline.SelectedItem as ListBoxItem;
+            slots.Text=selected?.Tag is SupplyReviewData.Frame f?f.Slots:"截图核对";
+            hint.Text=selected==null?"分析后选择画面，再点「查看截图」。":"点「查看截图」读取选中帧。";
+            show.IsEnabled=!busy&&selected!=null;
+        }
+        void SelectSession(){
+            timeline.Items.Clear();ResetPhoto();
+            analyze.IsEnabled=Selected()?.Valid==true;
+            status.Text=Selected()?.Valid==false?"这份记录不完整，请选择其他会话。":"请选择会话并点击「分析」。仅处理所选记录。";
+        }
+        async Task Run(bool picture){
+            if(closing||running||Selected() is not {Valid:true} session)return;
+            if(busy){
+                if(!picture){cancelled=true;analyze.IsEnabled=false;analyze.Content="正在停止";control.StopReview();}
+                return;
+            }
+            var frame=(timeline.SelectedItem as ListBoxItem)?.Tag as SupplyReviewData.Frame;
+            bool Stale()=>cancelled||closing||Selected()!=session||
+                picture&&!ReferenceEquals((timeline.SelectedItem as ListBoxItem)?.Tag,frame);
+            if(picture&&frame==null)return;
+            if(!picture){timeline.Items.Clear();ResetPhoto();}
+            busy=true;cancelled=false;Buttons();
+            back.IsEnabled=chooser.IsEnabled=timeline.IsEnabled=show.IsEnabled=false;
+            analyze.Content="停止";
+            status.Text=picture?"正在核验选中的截图…":"正在离线分析，通常需要 10 至 30 秒…";
+            try{
+                if(picture){
+                    var image=await control.ReviewSupply(session.Id,frame!.File,frame.Sha);
+                    if(Stale())return;
+                    var decoded=await Task.Run(()=>DecodeSupply(image,frame.Sha,session));
+                    if(Stale())return;
+                    photo.Source=decoded;hint.Visibility=Visibility.Collapsed;zoom.IsEnabled=true;
+                    status.Text=summary;
+                }else{
+                    var data=await control.ReviewSupply(session.Id);
+                    if(Stale())return;
+                    var result=SupplyReviewData.Parse(data,session);
+                    foreach(var item in result.Frames)
+                        timeline.Items.Add(new ListBoxItem{Tag=item,Content=item.Line+"\n"+item.Slots,Padding=new Thickness(7,5,5,5)});
+                    status.Text=summary=result.Summary;
+                    hint.Text="请选择左侧画面，再点「查看截图」。";
+                }
+            }catch(OperationCanceledException){cancelled=true;}
+            catch(Exception error){
+                status.Text=error is IOException or InvalidDataException?error.Message:picture?"截图无法核验，请重新分析。":"无法核对这份记录，请换一份重试。";
+                if(picture)ResetPhoto();
+            }finally{
+                busy=false;
+                if(!closing){
+                    if(cancelled)status.Text=picture?"已停止读取截图。":"已停止分析。";
+                    Buttons();analyze.Content="分析";
+                    chooser.IsEnabled=back.IsEnabled=timeline.IsEnabled=true;
+                    analyze.IsEnabled=Selected()?.Valid==true;
+                    show.IsEnabled=timeline.SelectedItem!=null&&photo.Source==null;
+                }
+            }
+        }
+        chooser.SelectionChanged+=(_,_)=>SelectSession();
+        timeline.SelectionChanged+=(_,_)=>ResetPhoto();
+        zoom.Click+=(_,_)=>Zoom(photo.Stretch!=System.Windows.Media.Stretch.None);
+        analyze.Click+=async (_,_)=>await Run(false);
+        show.Click+=async (_,_)=>await Run(true);
+        chooser.SelectedIndex=0;
+        Other.Children.Clear();
+        Page("补给复核",body,back);
+    }
+}

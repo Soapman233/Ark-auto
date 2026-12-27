@@ -14,6 +14,8 @@ SUITES = {
     "sequence57": ["SequenceTests"],
     "supply_model": ["SupplyTests"],
     "supply": ["GuardTests"],
+    "supply_review": ["ReviewTests","SceneTests"],
+    "shop_gate": ["ShopGateTests"],
     "supply_capture": ["CaptureTests"],
     "supply_route": ["SupplyRouteTests"],
     "hand_scan": ["ScopedHandScanTests"],
@@ -53,6 +55,7 @@ SUITES = {
         "test_changed_binding_stops_before_next_page",
     ],
     "joint_audit.AuditTests": [
+        "test_064_input_floor_recomputed_from_the_effective_deadline",
         "test_ready_063_second_check_keeps_native_click_deadline",
         "test_joint_native_abort_requires_a_selected_terminal",
         "test_worker_stop_without_a_json_row_breaks_the_match",
@@ -100,10 +103,11 @@ def main():
     sys.path.insert(0, str(Path.cwd() / "tests"))
     names = [f"test_desktop_{module}.{case}" for module, cases in SUITES.items() for case in cases]
     names += ["test_ark_joint_progress", "test_joint_review", "test_ark_branch_rank.RecordTests",
-              "test_ark_branch_audit.BranchAuditTests", "test_ark_split_rank.SplitTests"]
+              "test_ark_branch_audit.BranchAuditTests", "test_ark_split_rank.SplitTests",
+              "test_ark_paid_risk.PaidRiskTests"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 190)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 222)
 
 
 if __name__ == "__main__":

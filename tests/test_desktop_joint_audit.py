@@ -360,6 +360,18 @@ class AuditTests(unittest.TestCase):
             self.assertEqual(current["readyReceipt"], allowed)
             self.assertEqual("readySequence" in current["flags"], not allowed)
 
+    def test_064_input_floor_recomputed_from_the_effective_deadline(self):
+        for confirm in (None, 2000):
+            end = (confirm or 500) + 500
+            for reserve in (2999, 3000, 3001):
+                before = ((confirm or 500) + reserve) / 1000
+                with self.subTest(confirm=confirm, reserve=reserve):
+                    options = dict(before=before, elapsed=end, budget=round(before*1000),
+                                   hud=(6, 6), confirm=confirm)
+                    self.assertTrue(self.ready_061(**options)["readyReceipt"])
+                    report = self.ready_061(**options, check_click_window=True)
+                    self.assertEqual(report["readyReceipt"], reserve > 3000)
+
     def test_ready_061_rank_needs_current_calibration(self):
         # Same fields as an unapplied board scan. The dirty path logs a summary too.
         reads = dict(board="initial calibration", hand="initial calibration", temp="initial calibration")

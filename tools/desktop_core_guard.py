@@ -47,22 +47,46 @@ def _unique_uid(piece, board, hand):
             and sum(p.get("uid") == uid for p in [*board.values(), *hand] if p) == 1)
 
 
-def _pair_downgrades(changed, board, hand, chess, style):
-    """Two relocated namesakes can lose their rank and both tracker IDs."""
+def _rescan_items_match(old, new):
+    """A new tracker ID after a rank change does not inherit equipped items."""
+    items = old.get("items")
+    if items == new.get("items"):
+        return True
+    if new.get("items") != [] or not isinstance(items, list) or not 1 <= len(items) <= 2:
+        return False
+    from harness.catalog import NEWSIM_CATALOG, load
+    from harness.core.execution import equipment_execution
+    gd = load(NEWSIM_CATALOG)
+    return all((item := gd.item(i)) and equipment_execution(item).attaches for i in items)
+
+
+def _joint_downgrades(changed, board, hand, chess, style):
+    """Match balanced swaps across both areas without pairing local tracker IDs."""
     lost = [a for a, _ in changed if a]
     found = [b for _, b in changed if b]
-    if len(lost) != 2 or len(found) != 2 or any(p.get("items") for p in lost + found):
+    if not lost or len(lost) != len(found):
         return {}
-    name = _name(chess, lost[0])
-    variant = _variant(chess, found[0])
-    if (not variant or variant[1] or name not in style["core"]
-            or any(_name(chess, p) != name for p in lost + found)
-            or any(_variant(chess, p) not in (variant, (variant[0], True)) for p in lost)
-            or not any(_downgraded(chess, p, found[0]) for p in lost)
-            or any(_variant(chess, p) != variant or not _unique_uid(p, board, hand) for p in found)):
+    def family(p):
+        variant = _variant(chess, p)
+        return (variant[0], _name(chess, p)) if variant else None
+    counts = Counter(map(family, lost))
+    if None in counts or counts != Counter(map(family, found)):
         return {}
-    # Neither candidate can be ruled out. An unchanged copy is not in changed.
-    return {p["uid"]: name for p in found}
+    conflicts = {}
+    for key in counts:
+        _, name = key
+        if name not in style["core"]:
+            continue
+        prior = [p for p in lost if family(p) == key]
+        normal = [p for p in found if family(p) == key and not _variant(chess, p)[1]]
+        # Only a net loss of elites is evidence. Unchanged slots never
+        # participate, and an equal-rank swap cannot produce a conflict.
+        if len(normal) <= sum(not _variant(chess, p)[1] for p in prior):
+            continue
+        if all(_unique_uid(q, board, hand) and all(_rescan_items_match(p, q) for p in prior)
+               for q in normal):
+            conflicts.update((q["uid"], name) for q in normal)
+    return conflicts
 
 
 def _joint_rescan_conflict(old, now, board, chess, style, mode):
@@ -79,31 +103,19 @@ def _joint_rescan_conflict(old, now, board, chess, style, mode):
     field = [(old["board"].get(k), board.get(k)) for k in old["board"].keys() | board.keys()
              if identity(old["board"].get(k)) != identity(board.get(k))]
     reserve = [(a, b) for a, b in zip(prior, current) if identity(a) != identity(b)]
-    if field and reserve:
-        return {}
-    if len(reserve) >= 2 and sum(bool(a) for a, _ in reserve) == 2:
-        return _pair_downgrades(reserve, board, current, chess, style)
-    changed = field or reserve
-    if len(reserve) == 1:
-        a, b = reserve[0]
-    elif len(changed) == 2:
-        # One vacated slot and one previously empty destination in the same
-        # area. Never pair a swap, an unrelated move or a change of operator.
-        left = [p for p, q in changed if p and q is None]
-        arrived = [q for p, q in changed if p is None and q]
-        if len(left) != 1 or len(arrived) != 1 or not _downgraded(chess, left[0], arrived[0]):
-            return {}
-        a, b = left[0], arrived[0]
-    else:
-        return {}
+    if field or len(reserve) != 1:
+        return _joint_downgrades(field + reserve, board, current, chess, style)
+    a, b = reserve[0]
     name, observed = _name(chess, a), _name(chess, b)
-    if (not name or name not in style["core"] or not observed or a.get("items") != b.get("items")
+    if (not name or name not in style["core"] or not observed
             or not _unique_uid(b, board, current)):
         return {}
     # Never compare local tracker UIDs across the scan. Only the new UID
     # can be the target of the next sale. Do not infer the true identity.
     if observed == name:
-        return {b["uid"]: name} if _downgraded(chess, a, b) else {}
+        return {b["uid"]: name} if _downgraded(chess, a, b) and _rescan_items_match(a, b) else {}
+    if a.get("items") != b.get("items"):
+        return {}
     # An ordinary namesake cannot account for the missing elite copy.
     if any(_name(chess, p) == name and not _downgraded(chess, a, p) for p in [*board.values(), *current]):
         return {}
@@ -148,11 +160,11 @@ def reconnect_conflicts(checkpoint, view, chess, style):
     changed = [(old["board"][key], p) for key, p in board.items()
                if old["board"][key]["id"] != p["id"]]
     if len(changed) != 1:
-        return {}
+        return _joint_rescan_conflict(old, now, board, chess, style, state.get("mode_id")) if changed else {}
     prior, current = changed[0]
     name = _name(chess, prior)
     if (name in style["core"] and name == _name(chess, current)
-            and _downgraded(chess, prior, current) and prior.get("items") == current.get("items")
+            and _downgraded(chess, prior, current) and _rescan_items_match(prior, current)
             and _unique_uid(current, board, now["hand"])):
         return {current["uid"]: name}
     if (name in style["core"] and current.get("kind") == "chess"
