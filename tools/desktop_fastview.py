@@ -158,7 +158,7 @@ def _retry_reward(live, previous, kind):
 
 
 def _supply_frame(live):
-    """Read a single equipment frame. The six-slot PC layout is diagnostic only."""
+    """Observe the retry frame. Never forward a six-slot page to the solo flow."""
     from harness.screen.native import completed_data
     from harness.screen.read import ScreenRecognition, clean
     from harness.screen.session import run, task_recognition
@@ -166,6 +166,10 @@ def _supply_frame(live):
     class SupplyCheck(ScreenRecognition):
         def observation(self, frame, state):
             evidence = {}
+            if (not live.guard.pc and "equipmentOffers" in state
+                    and state.get("config",{}).get("modeId")=="mode_multi_funny"):
+                from desktop_mumu_supply_view import observe
+                return {"state":state, "grid":{}, "peerSupply":observe(frame,self.reader)}
             if "equipmentOffers" in state and live.guard.pc:
                 # PC two-row offers have different target and confirmation
                 # coordinates. Never hand their indices to the 3-slot flow.
@@ -210,6 +214,14 @@ def _supply_retry(live, first, started):
     fresh = result.get("state") or {}
     if not allowed() or fresh.get("match") != first["match"] or fresh.get("config") != first["config"]:
         return first
+    if (peer := result.get("peerSupply")) is not None:
+        from desktop_mumu_supply_policy import candidates
+        cards = candidates(peer)
+        occupied = [c["idx"] for c in cards if c["soldOut"]]
+        live.log(dict(screen="equipmentSelection",decision="supply observed",
+                      result=dict(seconds=peer["seconds"],occupied=occupied,canClick=False,
+                                  ids=[c["id"] for c in cards])))
+        raise RuntimeError(f"道具补给由队友决策中，已占 {len(occupied)} 格，余 {peer['seconds']} 秒。尚未验证本人确认页，请接手")
     if result.get("grid"):
         live.log(dict(screen="equipmentSelection", decision="supply grid unsupported",
                       result={"observedOnly": result["grid"]}))

@@ -9,6 +9,7 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+STYLE_CATALOG = ROOT/"client/data/styles.json"
 sys.path.insert(0, str(ROOT/"tools"))
 from desktop_joint_audit import DEVICE, MODES, audit_sessions, number
 
@@ -103,8 +104,19 @@ def series(reports):
                 target=GOAL, reviewCandidate=len(current)>=GOAL)
 
 
-def assess(folder, version, build=None):
-    runs, invalid, order = [], [], []
+def _briefing_styles():
+    # Mirror the rules/core filter of Strategy.StandardChoices. Mode-specific
+    # exclusions and the MuMu device binding stay in desktop_briefing.requested.
+    styles = json.loads(STYLE_CATALOG.read_bytes())
+    if not isinstance(styles, list):
+        raise ValueError("Invalid style catalog")
+    return {s["id"] for s in styles if isinstance(s, dict) and s.get("status") == "rules"
+            and isinstance(s.get("id"), str) and s["id"].strip()
+            and isinstance(s.get("core"), list) and s["core"]}
+
+
+def assess(folder, version, build=None, *, check_entry=False):
+    runs, invalid, order, requests = [], [], [], []
     if folder.is_dir():
         for path in sorted(folder.iterdir()):
             if not path.is_dir() or not ID.fullmatch(path.name):
@@ -119,11 +131,31 @@ def assess(folder, version, build=None):
                         build and req.get("buildId")!=build)):
                     raise ValueError("Cannot identify request")
                 runs.append(path)
+                requests.append(req)
                 order.append(True)
             except (OSError, ValueError, AttributeError):
                 invalid.append(path.name)
                 order.append(False)
     data = audit_sessions(runs)["sessions"]
+    if check_entry:
+        # Cross-platform fixture tests exercise log format, but a real build
+        # can only qualify through an opening it actually offers.
+        from desktop_briefing import requested, STANDARD
+        playable = _briefing_styles()
+        for request, report in zip(requests, data, strict=True):
+            try:
+                # Controller.BriefingRequest has no prior map, round or commander.
+                # These switches are either omitted or JSON false in a real request.
+                supported = (report["modeId"] == STANDARD and requested(request)
+                             and request.get("style") in playable
+                             and all(request.get(k) is None for k in ("round","commander","modeId","stageId"))
+                             and all(request.get(k, False) is False for k in
+                                     ("squad10","alliance13","reverse","allowPivot","preferReward")))
+            except (TypeError, ValueError, KeyError):
+                supported = False
+            if not supported:
+                report.update(accepted=False, continuous=False)
+                report["flags"].append("unsupportedOpening")
     # Preserve chronological gaps without splitting duplicate detection into batches.
     records = iter(data)
     status = series([next(records) if ok else {} for ok in order])
@@ -159,10 +191,11 @@ def collect():
             or build != summary["zipSha256"][:16] or Path(smoke["exe"]).name!="ArkAuto.exe"):
         raise ValueError("Unknown pack ID")
     version = "v"+summary["version"]
-    locations = {"extracted": assess(ROOT/"dist"/Path(summary["exe"]).stem/"runs/desktop",version)}
+    locations = {"extracted": assess(ROOT/"dist"/Path(summary["exe"]).stem/"runs/desktop",version,
+                                     check_entry=True)}
     if os.environ.get("LOCALAPPDATA"):
         base = Path(os.environ["LOCALAPPDATA"])/"ArkAuto/packs"
-        locations["singleFile"] = assess(base/build/"runs/desktop",version,build)
+        locations["singleFile"] = assess(base/build/"runs/desktop",version,build,check_entry=True)
     return dict(asOf=datetime.now().astimezone().isoformat(timespec="seconds"), release=version, offlinePassed=True,
                 verifiedLive=False, markers=[k for k in ("STOP-PC","STOP-MUMU") if (ROOT/".runtime"/k).exists()],
                 locations=locations)

@@ -1,9 +1,9 @@
 # Validate the exact single-file release using an isolated offline extraction.
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$name='ArkAuto-Joint058-Alliance13-win-x64'
+$name='ArkAuto-Joint059-Alliance13-win-x64'
 $exe="$root/dist/$name.exe"
-$replaysDir="$root/runs/desktop/assessment058"
+$replaysDir="$root/runs/desktop/assessment059"
 $output="$replaysDir/bundle"
 $null=New-Item -ItemType Directory -Path $output -Force
 $check=New-Item -ItemType Directory -Path "$root/.runtime/verify-alliance-$([guid]::NewGuid().ToString('N'))"
@@ -40,8 +40,9 @@ try {
         $modules.Name -notcontains 'desktop_final_guard.py' -or
         $modules.Name -notcontains 'desktop_reverse.py' -or
         $modules.Name -notcontains 'desktop_tactic_clock.py' -or
-        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.5.8') {throw 'Wrong build or missing recovery module'}
-    foreach ($module in 'supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack') {
+        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.5.9') {throw 'Wrong build or missing recovery module'}
+    foreach ($module in 'supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
+                        'mumu_supply_view','mumu_supply_policy','phase_watch') {
         if ($modules.Name -notcontains "desktop_$module.py") {throw "Missing desktop_$module.py"}
     }
     foreach ($file in $modules) {
@@ -57,6 +58,8 @@ try {
     }
     $startedAt=[DateTime]::UtcNow
     $tests=@(
+        'phase_watch','phase_watch --frames','mumu_supply_view','mumu_supply_view --frames',
+        'mumu_supply_policy','mumu_supply_policy --policy',
         'supply_view','supply_view --frames','supply_confirm','supply_confirm --frames',
         'supply_model','supply_model --policy','supply_clock','supply_audit','supply_native',
         'supply_rack','supply_rack --replay','supply','supply --replay',
@@ -86,6 +89,36 @@ try {
     }
     foreach ($file in 'STOP-PC','STOP-MUMU') {
         if (!(Test-Path -LiteralPath "$dir/.runtime/$file")) {throw "Missing $file"}
+    }
+    $peerFile="$replaysDir/mumu-supply/bundle.json"
+    $maskFile="$replaysDir/mumu-supply/policy-bundle.json"
+    $phaseFile="$replaysDir/mumu-phase/bundle.json"
+    foreach ($file in $peerFile,$maskFile,$phaseFile) {
+        if ((Get-Item -LiteralPath $file).LastWriteTimeUtc -lt $startedAt) {throw "Stale MuMu evidence $file"}
+    }
+    $peers=Get-Content -Encoding utf8 -Raw -LiteralPath $peerFile|ConvertFrom-Json
+    $masks=Get-Content -Encoding utf8 -Raw -LiteralPath $maskFile|ConvertFrom-Json
+    $phase=Get-Content -Encoding utf8 -Raw -LiteralPath $phaseFile|ConvertFrom-Json
+    if ($phase.virtualInputs -ne 0 -or $phase.cases.previous.waitCalls -ne 1 -or
+        $phase.cases.verified.waitCalls -ne 1 -or $phase.cases.battle.waitCalls -ne 1 -or
+        $phase.cases.direct.waitCalls -ne 0) {throw 'Unexpected MuMu wait phase'}
+    foreach ($case in $phase.cases.next,$phase.cases.delayed) {
+        if ($case.waitCalls -ne 0 -or $case.before -ne 3 -or $case.after -ne 3 -or
+            $case.snapshot.screen -ne 'preparation' -or $case.snapshot.round -ne 4 -or
+            $case.budgetSec -le 3 -or $case.budgetSec -gt 73) {throw 'Lost preparation or widened deadline'}
+    }
+    foreach ($record in $peers,$masks,$phase) {
+        if ($record.offline -ne $true -or $record.deviceInputs -ne 0 -or $record.verifiedLive -ne $false) {
+            throw 'Unverified MuMu replay provenance'
+        }
+    }
+    if ($peers.canClick -ne $false -or $peers.observations.Count -ne 2 -or
+        @($peers.observations|Where-Object {$_.canClick -ne $false -or $_.turn -ne 'other' -or $_.cards.Count -ne 6}).Count -or
+        $peers.rejectedFrames -ne 5 -or $peers.rejectedOcclusions -ne 12 -or $peers.rejectedPolarityConflicts -ne 4 -or
+        $masks.frameReport -ne (Get-FileHash $peerFile).Hash -or !$masks.reconstructed -or !$masks.syntheticAvailability -or
+        $masks.cases.Count -ne 42 -or $masks.modelSha256 -ne (Get-FileHash "$dir/.runtime/ark-full/ArkHarness/models/alpha-ark/econ-v0.3.0").Hash -or
+        @($masks.cases|Where-Object {$_.canClick -ne $false -or $_.slot -in $_.occupied}).Count) {
+        throw 'Incomplete MuMu peer or prediction evidence'
     }
     $supply=@{}
     foreach ($part in 'view','confirm','model','rack','flow') {
@@ -192,6 +225,8 @@ try {
         budgetIntervals=($budget.pc.intervals+$budget.mumu.intervals);budgetUnderpriced=($budget.pc.underpriced+$budget.mumu.underpriced)
         sequenceCases=$sequence.synthetic.Count;sequenceFalseAccepts=$sequence.falseAccepted;historicalNativeOnly=$sequence.nativeOnly.Count
         probeMatched=$probe.matched;probeCpuMs=$probe.cpuTotalMs;probeMedianMs=$probe.medianMs.elapsedMs
+        mumuPhaseCases=@($phase.cases.psobject.Properties).Count
+        mumuPeerFrames=$peers.observations.Count;mumuOfflineMasks=$masks.cases.Count;mumuOwnChoiceVerified=$false
         supplyActualFrames=$flow.actualFrames;supplyReadings=$view.reads.Count;supplyRejections=$view.negatives.Count
         supplySyntheticConfirmations=$confirm.synthetic.Count;supplyPolicyCases=$policy.rows.Count;supplyRackCases=$rack.nativeAccepted
         supplyModelSlot=$flow.modelSlot;supplyVirtualInputs=$flow.virtualInputs;supplyDuplicateInputs=$flow.duplicateInputs

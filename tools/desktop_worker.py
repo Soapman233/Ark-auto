@@ -499,8 +499,10 @@ class DesktopLive(PrepLink):
         return band
 
     def io_snapshot(self):
+        from desktop_phase_watch import verify_waiting
         self.guard.check()
         super().io_snapshot()
+        verify_waiting(self)
         scene = self.facts["screen"]
         if self._briefing_armed:
             if scene != "briefing" or not self.facts.get("noMode") or not self.facts.get("multi"):
@@ -650,6 +652,7 @@ class DesktopLive(PrepLink):
                 raise RuntimeError("本轮多人就绪回执无效")
             if self.squad10 is not None:
                 self.squad10.ready(self,expected)
+            self._desktop_verified_ready = (self.state.game, self.state.mode_id, expected)
             return dict(result, readyProof=proof)
         finally:
             session.desktop_expected_ready = session.desktop_ready_proof = None

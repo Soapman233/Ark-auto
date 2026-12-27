@@ -1,4 +1,5 @@
-"""Synthetic local logs through the source audit and assess. Never call collect()."""
+"""Synthetic logs through audit and assess. collect() uses isolated temporary roots."""
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -68,6 +69,87 @@ def populate(root, device, hidden=None, *, with_supply=False):
 
 
 class JointReview(unittest.TestCase):
+    def test_collect_accepts_only_supported_standard_briefings(self):
+        # Match Controller.BriefingRequest + StartWorker on the single-file path.
+        # Give the extracted path valid PC logs of the *same* standard mode to
+        # ensure the mode check alone cannot qualify an impossible PC briefing.
+        with TemporaryDirectory() as tmp, patch.object(progress, "ROOT", Path(tmp)), \
+                patch.dict(os.environ, LOCALAPPDATA=tmp), patch.object(fixture, "MULTI", "mode_multi_funny"):
+            root = Path(tmp)
+            pack = "A"*16
+            bundle = root/"runs/desktop/assessment059/bundle"
+            bundle.mkdir(parents=True)
+            exe = root/"dist/ArkAuto-Joint059-Alliance13-win-x64.exe"
+            exe.parent.mkdir()
+            exe.write_bytes(b"offline package fixture")
+            (root/"启动卫戍助手.cmd").write_text(exe.name, encoding="utf8")
+            summary = dict(exe=exe.name, version="0.5.9", sha256=sha256(exe.read_bytes()).hexdigest().upper(),
+                           zipSha256=pack+"B"*48, passed=True, offline=True, verifiedLive=False, deviceInputs=0)
+            smoke = dict(passed=True, engine=True, native=True, exe=f"{pack}/ArkAuto.exe")
+            for name, doc in (("summary", summary), ("check", smoke)):
+                (bundle/f"{name}.json").write_text(json.dumps(doc), encoding="utf8")
+            single = root/"ArkAuto/packs"/pack/"runs/desktop"
+            extracted = exe.with_suffix("")/"runs/desktop"
+            for folder, device, build in ((single, "adb", pack), (extracted, "pc", "C"*12)):
+                populate(folder, device)
+                for name in NAMES:
+                    req = dict(device=device, token="127.0.0.1:16384" if device=="adb" else "23456:789",
+                               mode="joint", start="jointBriefing", style="leithanien", clientVersion="v0.5.9",
+                               buildId=build, ownerPid=1234, allowPivot=False, preferReward=False,
+                               boardEvidence=True, session=name)
+                    (folder/name/"request.json").write_text(json.dumps(req), encoding="utf8")
+                    status = folder/name/"status.json"
+                    data = json.loads(status.read_bytes())
+                    data.update(buildId=build, clientVersion=req["clientVersion"], modeId=fixture.MULTI,
+                                supplyPicks=0, supplyHandoffs=0)
+                    status.write_text(json.dumps(data), encoding="utf8")
+            clean = progress.collect()["locations"]
+            self.assertTrue(clean["singleFile"]["reviewCandidate"], clean)
+            self.assertEqual(clean["singleFile"]["lastSessions"], NAMES)
+            self.assertEqual(clean["extracted"]["current"], 0)
+            self.assertEqual([f["flags"] for f in clean["extracted"]["failures"]], [["unsupportedOpening"]]*3)
+
+            middle = single/NAMES[1]/"request.json"
+            original = json.loads(middle.read_bytes())
+            changes = [dict(style=s) for s in ("unknown", "meter", "limit", "court", "assist", "victoria", "", [])]
+            changes += [{key: True} for key in ("squad10", "alliance13", "reverse", "allowPivot", "preferReward")]
+            changes += [{key: ""} for key in ("round", "commander", "modeId", "stageId")]
+            changes += [dict(reverse=0), dict(squad10="false"), dict(token="127.0.0.1:16416"), dict(start="attach")]
+            for change in changes:
+                with self.subTest(change=change):
+                    middle.write_text(json.dumps(dict(original, **change)), encoding="utf8")
+                    result = progress.collect()["locations"]["singleFile"]
+                    self.assertFalse(result["reviewCandidate"])
+                    self.assertEqual(result["current"], 1)
+                    self.assertEqual(result["lastSessions"], NAMES[2:])
+                    self.assertEqual([f["session"] for f in result["failures"]], NAMES[1:2])
+                    self.assertIn("unsupportedOpening", result["failures"][0]["flags"])
+
+    def test_local_package_checks_real_opening_separately_from_log_format(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            populate(root,"pc",with_supply=True)
+            # Even complete PC traces cannot come from this build's briefing route.
+            result = progress.assess(root,"v0.5.8",BUILD,check_entry=True)
+            self.assertEqual(result["current"],0)
+            self.assertTrue(all("unsupportedOpening" in r["flags"] for r in result["failures"]))
+        with TemporaryDirectory() as tmp, patch.object(fixture,"MULTI","mode_multi_funny"):
+            root = Path(tmp)
+            populate(root,"adb")
+            for name in NAMES:
+                req = root/name/"request.json"
+                data = json.loads(req.read_bytes())
+                data.pop("commander")
+                data.update(style="leithanien",token="127.0.0.1:16384")
+                req.write_text(json.dumps(data),encoding="utf8")
+            def review():
+                return progress.assess(root,VERSION,BUILD,check_entry=True)
+            clean = review()
+            self.assertTrue(clean["reviewCandidate"],clean)
+            req = root/NAMES[1]/"request.json"
+            req.write_text(json.dumps(dict(json.loads(req.read_bytes()),style="court")),encoding="utf8")
+            self.assertEqual(review()["current"],1)
+
     def test_prep_intervals_exclude_combat_and_ready_wait(self):
         from desktop_joint_audit import _prep_intervals
         t=1800000000

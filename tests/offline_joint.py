@@ -14,6 +14,9 @@ SUITES = {
     "sequence57": ["SequenceTests"],
     "supply_model": ["SupplyTests"],
     "supply": ["GuardTests"],
+    "mumu_supply_view": ["SupplyTests"],
+    "mumu_supply_policy": ["Policy"],
+    "phase_watch": ["PhaseWatch"],
     "supply_clock": ["SupplyClock"],
     "supply_rack": ["Guard"],
     "supply_native": ["NativeTests"],
@@ -80,7 +83,7 @@ def main():
     names += ["test_ark_joint_progress", "test_joint_review"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 115)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 130)
 
 
 if __name__ == "__main__":

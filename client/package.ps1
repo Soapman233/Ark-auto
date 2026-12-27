@@ -93,6 +93,7 @@ function Add-EngineBundle {
                        'desktop_draft.py','desktop_opening.py','desktop_rank.py','desktop_tactic_clock.py','desktop_reverse.py',
                        'desktop_supply.py','desktop_supply_view.py','desktop_supply_clock.py','desktop_supply_confirm.py',
                        'desktop_supply_rack.py','desktop_supply_audit.py','desktop_supply_native.py',
+                       'desktop_mumu_supply_view.py','desktop_mumu_supply_policy.py','desktop_phase_watch.py',
                        'desktop_training.py','desktop_guide.py','desktop_hud.py','desktop_joint_audit.py','desktop_tutorial.py',
                        'desktop_tutorial_board.py','desktop_lesson.py','desktop_lesson_board.py','desktop_course.py',
                        'desktop_bison_probe.py','desktop_lesson_view.py','desktop_lesson_move.py','desktop_text.py',
