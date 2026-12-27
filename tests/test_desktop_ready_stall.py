@@ -311,9 +311,11 @@ def replay():
         "Test.Wait":dict(action="Custom",custom_action="ArkLive",custom_action_param=["wait"],
                          pre_delay=0,post_delay=0,next=["Live.Yield"])})
     ctrl.release="clear"
+    from harness.catalog import load, NEWSIM_CATALOG
+    wait_gd=load(NEWSIM_CATALOG).for_mode("mode_multi_funny")
     def wait_case(key,first,rnd=6,after=(),joint=True,stop=False):
         ctrl.image, ctrl.after, ctrl.taps, ctrl.stop = frames[first], list(after), [], stop
-        live=NS(tasker=port,a=NS(multi=joint),state=NS(round=rnd,mode_id="mode_multi_funny"),
+        live=NS(tasker=port,a=NS(multi=joint),state=NS(round=rnd,mode_id="mode_multi_funny"),gd=wait_gd,
                 req=dict(mode="joint" if joint else "solo"),clock=object() if joint else None)
         row=rows[key]=dict(first=first,suppliedAfter=list(after),expected=rnd,joint=joint,taps=ctrl.taps)
         def wait():

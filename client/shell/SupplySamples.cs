@@ -8,12 +8,28 @@ namespace ArkAuto;
 internal sealed partial class Controller
 {
     CancellationTokenSource? sampling;
-    internal void StopSampling()=>sampling?.Cancel();
+    internal void StopSampling(){lock(reviewGate)sampling?.Cancel();}
+
+    async Task WatchSampleExit()
+    {
+        // A late exit must also unblock ordinary device checks. No polling or PID lookup.
+        Process old;
+        lock(reviewGate){
+            if(!unconfirmedSample||unconfirmedSupply==null)return;
+            old=unconfirmedSupply;
+        }
+        try{
+            await old.WaitForExitAsync();
+            lock(reviewGate){
+                if(ReferenceEquals(old,unconfirmedSupply))SupplyExitedLocked();
+            }
+        }catch(Exception ex) when(ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception){
+            // Leave the original handle for the next explicit start or close to check.
+        }
+    }
 
     internal async Task<JsonObject> SampleSupply(Action<int,int> progress)
     {
-        if(smoke||!Equipped||CatalogOnly||worker!=null||probing||launching||sampling!=null)
-            throw new InvalidOperationException("请先结束当前任务。");
         var id=Guid.NewGuid().ToString("N");
         var info=new ProcessStartInfo(python){
             WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,
@@ -22,15 +38,18 @@ internal sealed partial class Controller
         foreach(var arg in new[]{"-B","-X","utf8","tools/desktop_supply_capture.py",id})info.ArgumentList.Add(arg);
         using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(55));
         using var cancel=new CancellationTokenSource();
-        using var sample=new Process{StartInfo=info};
-        probing=true;verified=null;sampling=cancel;
+        BeginSupply(cancel,true);
         try{
-            if(!sample.Start())throw new IOException("未能启动只读采样。");
+            var sample=new Process{StartInfo=info};
+            try{if(!sample.Start())throw new IOException("未能启动只读采样。");}
+            catch{sample.Dispose();throw;}
             try{
                 // The pipe remains open until stop, exit or parent shutdown.
+                cancel.Token.ThrowIfCancellationRequested();
                 sample.StandardInput.BaseStream.WriteByte((byte)'1');
                 sample.StandardInput.BaseStream.Flush();
                 using var signal=cancel.Token.Register(()=>{
+                    limit.CancelAfter(TimeSpan.FromSeconds(5));
                     try {sample.StandardInput.Close();}
                     catch(Exception ex) when(ex is IOException or InvalidOperationException){}
                 });
@@ -45,14 +64,15 @@ internal sealed partial class Controller
                 result["folder"]=id;
                 return result;
             }finally{
-                if(!sample.HasExited){
-                    sample.Kill(entireProcessTree:true);
-                    await sample.WaitForExitAsync();
-                }
+                await FinishSupplyProcess(sample,true);
             }
         }catch(OperationCanceledException){
+            if(cancel.IsCancellationRequested)throw new IOException("采样已中断，请在记录目录核对已保存的图片。");
             throw new IOException("只读采样超时，已请求停止。");
-        }finally{probing=false;sampling=null;}
+        }finally{
+            EndSupply();
+            _=WatchSampleExit();
+        }
     }
 }
 

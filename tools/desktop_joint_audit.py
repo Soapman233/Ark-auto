@@ -1142,7 +1142,51 @@ def _guarded(row):
     return "coreGuard" in row or row.get("decisionSource") == "core-guard"
 
 
-def _opening_style(req, status, intro, rows):
+def _briefing_pool():
+    """Use both catalogs from the selected replay root, including in an unpacked build."""
+    import desktop_briefing as briefing
+    root = _kit_path()
+    from harness.catalog import load
+    from harness.planning.rules import Rules
+    gd = load(root/".runtime/ark-full/ArkHarness/data/catalog-newsim.json").for_mode(briefing.STANDARD)
+    catalog = json.loads((root/"client/data/styles.json").read_text("utf-8-sig"))
+    return gd, Rules(gd), catalog
+
+
+def _briefing_checks(rows, status, style, gd, rules, incomplete):
+    import desktop_diagnostics as diagnostics
+    disabled = sorted(gd.mode_inactive_bonds.union(incomplete))
+    drawn = sorted(set(incomplete) - gd.mode_inactive_bonds)
+    missing = diagnostics.unavailable_core(style, rules, disabled)
+    counts = {}
+    for row in rows:
+        if row.get("decision") != "prep":
+            continue
+        state = row.get("state")
+        if not state:
+            # The scan-clock shortcut has no observed pre-action state.
+            if row.get("decisionSource") != "scan-clock" or "styleCheck" in row:
+                return False
+            continue
+        match = state["match"]
+        if ("result" not in row or "pivot" in row or match["bondChoice"] is not None
+                or match["disabledBonds"] != disabled or match["drawnDisabledBonds"] != drawn):
+            return False
+        check = diagnostics.purchase_summary(style, row, gd.raw["chess"])
+        check["unavailableCore"] = missing
+        if row.get("styleCheck") != check:
+            return False
+        kind = check["kind"]
+        counts[kind] = counts.get(kind, 0) + 1
+        if check["coreSold"]:
+            counts["lastSold"] = check["coreSold"]
+    # Report.record_style also counts idle commands. bool is not an integer count.
+    stats = status.get("styleStats")
+    return (bool(counts) and stats == {style["id"]: counts}
+            and all(type(stats[style["id"]][k]) is int for k in counts if k != "lastSold"))
+
+
+def _opening_style(req, status, intro, rows, *, strict=False, errors=None):
     """Rebuild a standard briefing fallback before using a different core list.
 
     The worker trace echoes the opening action. Check the status, later shop
@@ -1165,6 +1209,34 @@ def _opening_style(req, status, intro, rows):
                 if ("styleCheck" in row and obj(row["styleCheck"]).get("style") != chosen
                         or "style" in row and row["style"] != chosen):
                     return None
+        if strict:
+            # Check the saved request before the worker fills in its observed
+            # commander and mode. A standard prewarm cannot arm another mode.
+            if (not briefing.requested(req) or intro["mode"] != briefing.STANDARD
+                    or status["modeId"] != briefing.STANDARD or status["commander"] != intro["band"]
+                    or not all(positive(req.get(k)) for k in ("ownerPid", "ownerCreatedUtcFileTime"))
+                    or any(req.get(k) is not None for k in ("round", "commander", "modeId", "stageId"))
+                    or type(req.get("boardEvidence", False)) is not bool
+                    or any(req.get(k, False) is not False for k in
+                           ("squad10", "alliance13", "reverse", "allowPivot", "preferReward"))):
+                return None
+            try:
+                gd, rules, catalog = _briefing_pool()
+            except (ImportError, OSError, ValueError, KeyError, AttributeError, TypeError, RuntimeError):
+                if errors is not None:
+                    errors.add("openingPoolUnavailable")
+                return None
+            original, = [s for s in catalog if s["id"] == wanted and s.get("status") == "rules"
+                         and isinstance(s.get("core"), list) and s["core"]]
+            if not set(incomplete).issubset(gd.raw["bonds"]) or set(incomplete) & gd.mode_inactive_bonds:
+                return None
+            live = SimpleNamespace(gd=gd, rules=rules, style=original, catalog=catalog,
+                                   state=SimpleNamespace(incomplete_bonds=incomplete))
+            actual, explanation = briefing._joint_style(live)
+            if (actual["id"] == chosen and reason == explanation
+                    and _briefing_checks(rows, status, actual, gd, rules, incomplete)):
+                return chosen
+            return None
         if wanted == chosen:
             return chosen if reason is None else None
         if not isinstance(reason,str) or not reason:
@@ -2159,8 +2231,10 @@ def audit_session(directory):
     check_claims = release >= (0, 6, 5)
     check_sales = release >= (0, 6, 7)
     style_id = req.get("style")
-    if check_sales and fresh and req.get("start") == "jointBriefing" and mode_id == "mode_multi_funny":
-        style_id = _opening_style(req, status, intro, rows)
+    strict_opening = release >= (0, 6, 8)
+    if (check_sales and fresh and req.get("start") == "jointBriefing"
+            and (strict_opening or mode_id == "mode_multi_funny")):
+        style_id = _opening_style(req, status, intro, rows, strict=strict_opening, errors=errors)
         if not style_id:
             errors.add("openingStyle")
     clicks, other = native_events(root / "maa", status.get("pid"), zone, device, errors, window,

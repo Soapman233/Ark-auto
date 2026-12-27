@@ -40,16 +40,87 @@ def valid_window(row, limit):
     return isinstance(cmd, dict) and isinstance(cmd.get("name"), str) and cmd["name"] in OPTIONAL
 
 
-def _session(live):
+def _session(live, *, opening=True):
     from desktop_prep_link import _identity
+    from desktop_resolution import ensure_clear
     key = _identity(live)
-    if (not live.state.stage_id or live.facts.get("screen") != "preparation"
-            or live.facts.get("previous") != "Prep.BoardNext" or live.facts.get("limit")
+    state, row = live.state, live.row
+    if (not state.stage_id or live.facts.get("screen") != "preparation"
+            or (opening and live.facts.get("previous") != "Prep.BoardNext") or live.facts.get("limit")
             or live.facts.get("command") != live.command["name"]
-            or live.row.get("command") != live.command or "result" in live.row
-            or not live.row.get("commandId")):
+            or row.get("decision") != "prep" or row.get("command") != live.command or "result" in row
+            or type(row.get("round")) is not int or row["round"] != state.round
+            or not isinstance(row.get("commandId"),str) or not row["commandId"]
+            or row.get("actionId") != getattr(live, "action", None) or row.get("clockUnverified")
+            or state.prep_round != state.round or state.holdings_round != state.round or state.dirty_areas
+            or getattr(live, "_ready_attempt", None) == (state.game, state.round)
+            or getattr(live, "_shop_rescan", None) is not None
+            or getattr(live, "stop_event", None) is not None and live.stop_event.is_set()
+            or any(getattr(state, name, None) is not None for name in (
+                "pending_action", "pending_opening", "pending_upgrade_round", "end_round",
+                "pending_equipment_reward", "pending_mimic_recruit", "layout_step", "layout_before"))
+            or any(live.facts.get(k) for k in ("rewardVisible", "rewardPending", "equipmentReward", "ending"))):
         raise RuntimeError("商店指令与本轮整备不符，未执行交易")
-    return key, live.state.stage_id, live.row["commandId"]
+    ensure_clear(live)
+    for view in (live.model_state, live.observed, row.get("state")):
+        match = (view or {}).get("match") or {}
+        if ((view or {}).get("config", {}).get("modeId") != state.mode_id
+                or type(match.get("round")) is not int or match["round"] != state.round
+                or match.get("stageId") != state.stage_id
+                or any(((view.get("self") or {}).get("shop") or {}).get(k) for k in (
+                    "rewardOffer", "rewardPending", "rewardPhase", "levelPreview"))):
+            raise RuntimeError("商店画面与本轮决策不符，未执行交易")
+    return (key, state.stage_id, row["commandId"], getattr(state,"actions",None),
+            getattr(live, "_desktop_ready_epoch", 0), row.get("actionId"))
+
+
+def _claim(live, name):
+    seen = getattr(live, name, None)
+    if seen is None:
+        seen = set()
+        setattr(live, name, seen)
+    token = live.row["commandId"]
+    if token in seen:
+        raise RuntimeError("商店指令已经处理，不再重复执行")
+    seen.add(token)
+
+
+def dispatch(live, operation):
+    """Last check before the native branch writes its pending device action.
+
+    At this boundary changing Buy/Refresh into Ready would continue through
+    the wrong native graph. Fail closed without recording a shop receipt.
+    """
+    if getattr(live,"clock",None) is None:
+        return
+    row = live.row
+    if row.get("decision") == "target" and operation == "equip":
+        return
+    live.guard.check()
+    key = _session(live, opening=False)
+    _claim(live, "_desktop_shop_submitted")
+    cmd = live.command["name"]
+    if cmd not in (operation, "g.levelUp" if operation=="level" else "g."+operation):
+        raise RuntimeError("当前商店指令已变化，未执行交易")
+    deadline, reserve = live.prep_deadline(), row.get("reserveSec")
+    budget = row.get("timeLeftSec")
+    if not all(_number(v) for v in (deadline,reserve,budget)):
+        raise RuntimeError("本轮商店指令缺少有效时限，未执行交易")
+    if (live.facts.get("previous") == "Prep.BoardNext" or "shopOpenClock" in row
+            or row["commandId"] in getattr(live, "_desktop_shop_opened", ())):
+        proof = getattr(live,"_desktop_open_proof",None)
+        if (not proof or proof[0] is not row or proof[1] != key or proof[2] != live.command
+                or proof[3] != row.get("shopOpenClock") or deadline > proof[4]
+                or not valid_window(row,key[0][3])
+                or live.facts.get("phaseNode") not in ("Scene.RackVisible","Scene.OpenRack")):
+            raise RuntimeError("未找到当前指令的开店记录，未执行交易")
+    left = deadline - perf_counter()
+    # On an empty board there is no Ready route. Its first-field policy has
+    # a separate budget. Never turn that exception into a last-second click.
+    empty = (live.track.deployed_chess_count() == 0 and
+             all((v.get("self") or {}).get("deployCount") == 0 for v in (live.observed,live.model_state)))
+    if not 5 < left <= min(key[0][3], budget + .006) or left <= reserve and not empty:
+        raise RuntimeError("商店分派时整备余量不足或计时失效，未执行交易，请手动接管")
 
 
 def _ready_allowed(live):
@@ -87,11 +158,13 @@ def expand(live, enter, entry):
         return enter(entry)
     live.guard.check()
     key, row, intent = _session(live), live.row, deepcopy(live.command)
+    _claim(live, "_desktop_shop_opened")
+    live._desktop_open_proof = None
     reserve = row.get("reserveSec")
     deadline = live.prep_deadline()
     started = perf_counter()
-    if (not _number(deadline) or not _number(reserve)
-            or not 5 < deadline - started <= key[0][3]):
+    if (not _number(deadline) or not _number(reserve) or not _number(row.get("timeLeftSec"))
+            or not 5 < deadline - started <= min(key[0][3], row["timeLeftSec"] + .006)):
         raise RuntimeError("开店前无法核实本轮余量，未执行交易，请手动检查就绪")
     result = enter(entry)
     live.guard.check()
@@ -110,6 +183,7 @@ def expand(live, enter, entry):
     row["shopOpenClock"] = dict(beforeSec=round(deadline-started, 3), afterSec=round(left, 3),
                                 elapsedMs=round((finished-started)*1000), reserveSec=reserve)
     if left > reserve:
+        live._desktop_open_proof = (row,key,intent,deepcopy(row["shopOpenClock"]),current)
         return result
     if left <= 5 or not _ready_allowed(live):
         raise RuntimeError("开店后余量不足或部署未核实，未执行交易，请手动检查就绪")

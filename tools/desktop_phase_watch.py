@@ -117,9 +117,10 @@ def _identity(owner):
 def _read(frame, rnd):
     from harness.screen.read import integer
     from harness.screen.state import screen_snapshot
-    from desktop_recovery import _joint_mode
+    from desktop_recovery import _check_decision, _joint_mode
 
     snap = screen_snapshot(frame)
+    _check_decision(frame, snap.get("screen"))
     if (type(snap.get("round")) is not int or snap["round"] != rnd
             or any(frame.hit(n) for n in ("Recovery.Notice", "Result.EndPanel",
                                             "Scene.Obstruction", "Battle.ReadyPrompt"))):

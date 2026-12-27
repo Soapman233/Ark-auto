@@ -108,6 +108,29 @@ class Session:
         return audit_session(self.path)
 
 
+def synthetic_briefing_pool():
+    """Public tests exercise the audit contract without ArkHarness or its card data."""
+    from types import SimpleNamespace as NS
+    cards = {"a": {"name":"A"}, "b": {"name":"B"}, "c": {"name":"C"}}
+    gd = NS(raw=dict(chess=cards, bonds={"first":{"isCore":True}, "other":{"isCore":True}, "off":{}}),
+            mode_inactive_bonds={"off"}, chess=cards.get)
+    rules = NS(gd=gd, pool_initial=lambda disabled: cards, plan=NS(playable=lambda *args: True))
+    catalog = [dict(id="leithanien", name="first", status="rules", main="first", core=["A","B"]),
+               dict(id="yan", name="other", status="rules", main="other", core=["C"])]
+    return gd, rules, catalog
+
+
+def synthetic_style_rows(rows, disabled=(), chosen="leithanien"):
+    total = 0
+    for row in rows:
+        if row.get("decision") == "prep" and row.get("state"):
+            row["state"]["match"].update(disabledBonds=sorted(["off", *disabled]),
+                                         drawnDisabledBonds=sorted(disabled), bondChoice=None)
+            row["styleCheck"] = dict(style=chosen, kind="idle", coreSold=None, visibleCore=[], unavailableCore=[])
+            total += 1
+    return {chosen: dict(idle=total)}
+
+
 class AuditTests(unittest.TestCase):
     def recovered(self, name):
         s = self.example(name)
@@ -326,6 +349,57 @@ class AuditTests(unittest.TestCase):
                 f.write((prefix+"[TaskBase::run_action] [result="+json.dumps(action)+"]\n").encode())
             self.assertFalse(flags(done))
             self.assertIn("saleActionMissing", flags(done.replace("HandSale.Click", "Board.ClickSell")))
+
+    def briefing_case(self, disabled=()):
+        request = dict(start="jointBriefing", mode="joint", device="adb", token="127.0.0.1:16384",
+                       style="leithanien", ownerPid=12, ownerCreatedUtcFileTime=123)
+        intro = dict(mode="mode_multi_funny", band="band_bonus", incompleteBonds=list(disabled),
+                     styleSelection=dict(requested="leithanien", chosen="leithanien", reason=None))
+        rows = [dict(decision="prep", round=i, state=dict(match=dict(round=i)), result={})
+                for i in (1, 2)]
+        status = dict(requestedStyle="leithanien", style="leithanien", styleFallbackReason=None,
+                      commander=intro["band"], modeId=intro["mode"], styleStats=synthetic_style_rows(rows, disabled))
+        return request, status, intro, rows
+
+    def test_068_rechecks_unchanged_briefing_style(self):
+        from desktop_joint_audit import _opening_style
+        from unittest.mock import patch
+        with patch("desktop_joint_audit._briefing_pool", synthetic_briefing_pool):
+            self.assertEqual(_opening_style(*self.briefing_case(), strict=True), "leithanien")
+            blocked = self.briefing_case(["first"])
+            self.assertEqual(_opening_style(*blocked), "leithanien")  # 067 contract
+            self.assertIsNone(_opening_style(*blocked, strict=True))
+            self.assertIsNone(_opening_style(*self.briefing_case(["unknown"]), strict=True))
+
+    def test_068_style_evidence_is_bound_to_each_preparation(self):
+        from desktop_joint_audit import _opening_style
+        from unittest.mock import patch
+        with patch("desktop_joint_audit._briefing_pool", synthetic_briefing_pool):
+            for change in (lambda r:r.pop("styleCheck"), lambda r:r["styleCheck"].update(kind="switched"),
+                           lambda r:r["styleCheck"].update(unavailableCore=["A"]),
+                           lambda r:r["state"]["match"].update(drawnDisabledBonds=["other"]),
+                           lambda r:r["state"]["match"].update(disabledBonds=[])):
+                args = self.briefing_case()
+                change(args[-1][-1])
+                self.assertIsNone(_opening_style(*args, strict=True))
+            args = self.briefing_case()
+            args[-1].append(dict(decision="prep", decisionSource="scan-clock", round=3, result={}))
+            self.assertEqual(_opening_style(*args, strict=True), "leithanien")
+            args[1]["styleStats"]["leithanien"]["idle"] = 3
+            self.assertIsNone(_opening_style(*args, strict=True))
+
+    def test_068_briefing_rejects_wrong_context_and_missing_pool(self):
+        from desktop_joint_audit import _opening_style
+        from unittest.mock import patch
+        args = self.briefing_case()
+        with patch("desktop_joint_audit._briefing_pool", side_effect=ImportError("no engine")) as pool:
+            for invalid in (dict(device="pc"), dict(token="other"), dict(commander="band_bonus"),
+                            dict(allowPivot=True), dict(ownerPid=True)):
+                self.assertIsNone(_opening_style(dict(args[0], **invalid), *args[1:], strict=True))
+            pool.assert_not_called()
+            errors = set()
+            self.assertIsNone(_opening_style(*args, strict=True, errors=errors))
+            self.assertIn("openingPoolUnavailable", errors)
 
     def test_clock_and_recovery_counts_must_agree_with_worker(self):
         for key in ("earlyReady", "recoveries"):

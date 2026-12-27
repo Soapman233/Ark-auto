@@ -4,6 +4,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -117,6 +118,114 @@ class ReviewTests(unittest.TestCase):
         with patch.object(review,"image_bytes",side_effect=change),self.assertRaises((review.Invalid,PermissionError)):
             self.import_to_new()
         self.assertEqual(list((review.ROOT/"新 便携版"/"runs/desktop/supply-samples").iterdir()),[])
+
+    def test_pending_import_is_a_hint_never_a_cleanup_instruction(self):
+        self.assertFalse(review.listing()["pendingImports"])
+        old=self.folder.parent/".import-older"
+        old.mkdir()
+        (old/"foreign").write_bytes(b"other process")
+        info=review.listing()
+        self.assertTrue(info["pendingImports"])
+        self.assertEqual([x["id"] for x in info["samples"]],[SID])
+        with patch.object(capture,"validated_size",return_value=[1280,720]),patch.object(review,"checked_pixels"):
+            self.assertFalse(review.import_session(str(self.folder/"sample.json"))["imported"])
+        self.assertEqual((old/"foreign").read_bytes(),b"other process")
+
+    def test_flush_failure_aborts_before_publish(self):
+        with patch.object(review.os,"fsync",side_effect=OSError("disk full")),self.assertRaises(OSError):
+            self.import_to_new()
+        self.assertEqual(list((review.ROOT/"新 便携版"/"runs/desktop/supply-samples").iterdir()),[])
+
+    def test_concurrent_target_wins_even_when_empty(self):
+        publish=review.publish_stage
+        def race(stage,dst):
+            dst.mkdir()
+            publish(stage,dst)
+        with patch.object(review,"publish_stage",side_effect=race),self.assertRaises(OSError):
+            self.import_to_new()
+        parent=review.ROOT/"新 便携版"/"runs/desktop/supply-samples"
+        self.assertEqual(list(parent.iterdir()),[parent/SID])
+        self.assertEqual(list((parent/SID).iterdir()),[])
+
+    def test_rollback_never_removes_a_foreign_file_or_replacement(self):
+        def replace(stage,dst):
+            (stage/"frame-000.png").rename(stage/"moved")
+            (stage/"frame-000.png").write_bytes(b"other frame")
+            (stage/"frame-001.png").write_bytes(b"Q")
+            (stage/"foreign").write_bytes(b"unrelated")
+            raise OSError("unavailable")
+        with patch.object(review,"publish_stage",side_effect=replace),self.assertRaises(OSError):
+            self.import_to_new()
+        parent=review.ROOT/"新 便携版"/"runs/desktop/supply-samples"
+        stage,=parent.iterdir()
+        self.assertTrue(stage.name.startswith(".import-"))
+        self.assertEqual({f.name:f.read_bytes() for f in stage.iterdir()},
+                         {"frame-000.png":b"other frame","frame-001.png":b"Q","foreign":b"unrelated","moved":b"\0"})
+
+    def test_changed_after_publish_no_success_no_deletion(self):
+        def changed(stage,dst):
+            stage.rename(dst)
+            (dst/"frame-001.png").write_bytes(b"Q")
+        with patch.object(review,"publish_stage",side_effect=changed),self.assertRaises(review.Invalid):
+            self.import_to_new()
+        dst=review.ROOT/"新 便携版"/"runs/desktop/supply-samples"/SID
+        self.assertEqual((dst/"frame-001.png").read_bytes(),b"Q")
+
+    @unittest.skipUnless(os.name=="nt","Windows handle disposition")
+    def test_force_exit_removes_only_the_current_uncommitted_writes(self):
+        # Only the isolated fixture process exits. No device, live history or CLI.
+        program=r"""
+import sys,os
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+import desktop_supply_review as review
+import desktop_supply_capture as capture
+review.ROOT=Path(sys.argv[2])
+capture.validated_size=lambda data:[1280,720]
+review.checked_pixels=lambda data:None
+sync,mark,publish=os.fsync,review.discard_on_close,review.publish_stage
+fault=sys.argv[4]
+writes=[]
+def flush(fd):
+    sync(fd)
+    writes.append(fd)
+    if fault=="copy" and len(writes)==3:
+        os._exit(72)
+def disposition(f,discard):
+    if fault=="validated" and not discard:
+        os._exit(72)
+    mark(f,discard)
+def commit(stage,dst):
+    if fault=="pre":
+        os._exit(72)
+    publish(stage,dst)
+    if fault=="post":
+        os._exit(72)
+os.fsync=flush
+review.discard_on_close=disposition
+review.publish_stage=commit
+review.import_session(sys.argv[3])
+"""
+        source=self.folder/"sample.json"
+        before={p.name:p.read_bytes() for p in self.folder.iterdir()}
+        for fault in ("copy","validated","pre","post"):
+            with self.subTest(fault=fault):
+                root=review.ROOT/fault
+                root.mkdir()
+                proc=subprocess.run([sys.executable,"-B","-X","utf8","-c",program,
+                                     str(APP/"tools"),str(root),str(source),fault],
+                                    cwd=root,capture_output=True,timeout=15)
+                self.assertEqual((proc.returncode,proc.stdout,proc.stderr),(72,b"",b""))
+                with patch.object(review,"ROOT",root):
+                    history=review.listing()
+                    self.assertEqual(history["pendingImports"],fault!="post")
+                    self.assertEqual([r["id"] for r in history["samples"]],[SID] if fault=="post" else [])
+                    staged=[p for d in review.samples().glob(".import-*") for p in d.iterdir()]
+                    if fault=="pre":
+                        self.assertEqual({p.name:p.read_bytes() for p in staged},before)
+                    else:
+                        self.assertEqual(staged,[])
+                self.assertEqual({p.name:p.read_bytes() for p in self.folder.iterdir()},before)
 
     def test_listing_reads_only_metadata(self):
         with patch.object(review,"image_bytes",side_effect=AssertionError), \

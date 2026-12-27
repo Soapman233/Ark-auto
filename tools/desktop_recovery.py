@@ -520,7 +520,49 @@ def _ready_navigation(session, options, *, waiting=False):
         ready["timeout"] = min(CLICK_TIMEOUT_MS, ready.get("timeout", CLICK_TIMEOUT_MS))
 
 
-def _close_ready_panel(flow, context, argv, expected, guard, deadline, *, mode, waiting=False, limit=215):
+class _WaitPanelClock:
+    """Keep the earliest HUD deadline within one WaitBattle task and round."""
+    def __init__(self, session, owner):
+        self.session, self.owner, self.state = session, owner, owner.state
+        self.identity = self._identity()
+        self.task = self.rnd = self.seconds = self.deadline = None
+
+    def _identity(self):
+        return (getattr(self.owner, "_desktop_ready_epoch", 0),
+                *(getattr(self.state, k, None) for k in ("game", "mode_id", "stage_id", "band_id", "round")))
+
+    def check(self):
+        if (getattr(self.session, "desktop_wait_owner", None) is not self.owner
+                or self.owner.state is not self.state or self.identity != self._identity()
+                or getattr(self.state, "reconnecting", False)):
+            raise RuntimeError("等待战斗时对局发生变化，已停止接管")
+
+    def observe(self, argv, rnd, started, seconds):
+        self.check()
+        task = getattr(getattr(argv, "task_detail", None), "task_id", None)
+        if type(task) is not int or task <= 0 or self.task not in (None, task):
+            raise RuntimeError("多人遮挡面板的等待任务已变化，已停止接管")
+        gd = getattr(self.owner, "gd", None)
+        limit = getattr(gd, "mode", {}).get("rounds", {}).get(str(rnd), {}).get("prepTime")
+        if (type(rnd) is not int or type(limit) is not int or not 0 < limit <= 215
+                or getattr(gd, "mode_id", self.state.mode_id) != self.state.mode_id
+                or (self.rnd is not None and rnd < self.rnd)
+                or (seconds is not None and (type(seconds) is not int or not 0 <= seconds <= limit))):
+            raise RuntimeError("多人面板回合或整备时限与本局不符，已停止接管")
+        if self.rnd != rnd:
+            self.deadline = self.seconds = None
+        elif self.seconds is not None and (seconds is None or seconds > self.seconds):
+            raise RuntimeError("多人面板倒计时丢失或回退，已停止接管")
+        self.task, self.rnd, self.seconds = task, rnd, seconds
+        if seconds is None:  # A current battle can hide the HUD.
+            return started
+        end = started + seconds
+        self.deadline = end if self.deadline is None else min(self.deadline, end)
+        return min(started, self.deadline - seconds)
+
+
+def _close_ready_panel(flow, context, argv, expected, guard, deadline, *, mode, waiting=False, limit=215,
+                       clock=None):
     guard()
     _ready_window(deadline, _MIN_READY)
     start = perf_counter()
@@ -532,16 +574,21 @@ def _close_ready_panel(flow, context, argv, expected, guard, deadline, *, mode, 
     # Waiting for the current wave can legitimately hide the prep clock.
     active = (waiting and rnd == expected and seconds is None
               and any(frame.hit(k) for k in ("Battle.MultiReadyWaiting", "Battle.InProgress", "Battle.LeaderActive")))
-    if (rnd not in rounds or any(frame.hit(k) for k in ("Recovery.Notice", "Battle.ReadyPrompt", "Board.FacingCancelIcon"))
+    if (type(rnd) is not int or rnd not in rounds
+            or any(frame.hit(k) for k in ("Recovery.Notice", "Battle.ReadyPrompt", "Board.FacingCancelIcon"))
             or (not active and (type(seconds) is not int or not _MIN_READY < seconds <= limit
                                 or seconds - (perf_counter()-start) <= _MIN_READY))):
         raise RuntimeError("未核实多人回合或倒计时，未关闭面板")
-    _ready_window(deadline, _MIN_READY)
     guard()
+    if clock is not None:
+        start = clock.observe(argv, rnd, start, seconds)
+    if seconds is not None:
+        deadline = start+seconds if deadline is None else min(start+seconds, deadline)
+    _ready_window(deadline, _MIN_READY)
     if waiting:
         return None  # The previous round's prep clock is disarmed during battle.
     # An unexpectedly short HUD reading applies to subsequent clicks too.
-    return start+seconds if deadline is None else min(start+seconds, deadline)
+    return deadline
 
 
 def _verify_next_prep(owner, link, frame, snapshot):
@@ -562,9 +609,21 @@ def _verify_next_prep(owner, link, frame, snapshot):
         raise RuntimeError("多人战斗后整备倒计时回退，已停止接管")
 
 
-def _observe_next_prep(flow, task, tasker, entry, override, owner, guard):
+def _standard_adb(owner):
+    req = getattr(owner, "req", None) or {}
+    return (req.get("device") == "adb" and req.get("mode") == "joint"
+            and (getattr(owner.state, "mode_id", None) or req.get("modeId")) == "mode_multi_funny")
+
+
+def _check_decision(frame, scene):
+    # Native screen_snapshot tests this anchor only when no main scene won.
+    if scene == "decisionCollapsed" or (scene == "preparation" and frame.hit("Screen.ReturnToDecision")):
+        raise RuntimeError("检测到折叠决策，已停止。请核对本轮选择和到账情况，回到整备后重新读取本局")
+
+
+def _observe_next_prep(flow, task, tasker, entry, override, owner, guard, *, check_folded=False):
     """Reuse the ordinary Observe.Scene capture, with no extra poll or input."""
-    link = owner._desktop_after_battle
+    link = getattr(owner, "_desktop_after_battle", None)
     nav = tasker.screen_recognizers._recognizers["ArkNavigation"].active
     analyze = nav.analyze
     checked = ended = False
@@ -579,7 +638,9 @@ def _observe_next_prep(flow, task, tasker, entry, override, owner, guard):
                 snapshot = result.detail["snapshot"]
                 # These exits must retain the native reconnect and result routes.
                 ended = snapshot.get("screen") in ("matchCompleted", "matchInterrupted")
-                if not ended and snapshot.get("screen") != "disconnect":
+                if check_folded and snapshot.get("screen") in ("decisionCollapsed", "preparation"):
+                    _check_decision(flow.Frame(context, argv.image), snapshot["screen"])
+                if link is not None and not ended and snapshot.get("screen") != "disconnect":
                     _verify_next_prep(owner, link, flow.Frame(context, argv.image), snapshot)
                     second = snapshot.get("prepSeconds")
                     checked = True
@@ -598,7 +659,7 @@ def _observe_next_prep(flow, task, tasker, entry, override, owner, guard):
         # observe_snapshot converts RuntimeError to "unknown". Keep the exact
         # reason visible to Live.run and the desktop report.
         raise ValueError(str(rejected)) from rejected
-    if (checked or ended) and job.finished("Observe.Observed"):
+    if link is not None and (checked or ended) and job.finished("Observe.Observed"):
         _, _, rnd, started, seconds = link
         if checked and seconds is not None:
             # Live.io_snapshot applies the second HUD next. The native timer
@@ -623,8 +684,9 @@ def _install_ready(flow, guard):
     def run(tasker, entry, override=None):
         if entry == "Observe.Scene":
             owner = getattr(getattr(tasker, "screen_recognizers", None), "desktop_wait_owner", None)
-            if getattr(owner, "_desktop_after_battle", None) is not None:
-                return _observe_next_prep(flow, task, tasker, entry, override, owner, guard)
+            folded = _standard_adb(owner)
+            if folded or getattr(owner, "_desktop_after_battle", None) is not None:
+                return _observe_next_prep(flow, task, tasker, entry, override, owner, guard, check_folded=folded)
             return task(tasker, entry, override)
         waiting = entry == "Battle.WaitBattle"
         if waiting:
@@ -648,6 +710,7 @@ def _install_ready(flow, guard):
         rejected = verified = proof = None
         session = tasker.screen_recognizers
         joint = not waiting and getattr(session, "desktop_expected_ready", None) is not None
+        panel_clock = _WaitPanelClock(session, owner) if waiting else None
         closed = set()
         closed_at = None
         hud_seconds = []
@@ -730,7 +793,7 @@ def _install_ready(flow, guard):
                     if name not in (_WAIT_PANELS if waiting else _READY_PANELS) or name in closed or verified:
                         raise RuntimeError("多人面板状态异常，未重复关闭")
                     deadline = _close_ready_panel(flow, context, argv, expected, guard, deadline,
-                                                  mode=mode, waiting=waiting, limit=limit)
+                                                  mode=mode, waiting=waiting, limit=limit, clock=panel_clock)
                     if joint:
                         before_input(_MIN_READY)
                     closed.add(name)
@@ -758,8 +821,10 @@ def _install_ready(flow, guard):
                             if rnd is None or result.detail["snapshot"].get("canReady") is not True:
                                 raise RuntimeError("多人战斗后整备回合不连续，已停止接管")
                             seconds = flow.integer(frame.text("Screen.PrepSeconds", min_score=.95))
-                            next_prep = (getattr(owner.state, "game", None), mode, rnd,
-                                         prep_started if prep_started is not None else started, seconds)
+                            at = prep_started if prep_started is not None else started
+                            if closed:
+                                at = panel_clock.observe(argv, rnd, at, seconds)
+                            next_prep = (getattr(owner.state, "game", None), mode, rnd, at, seconds)
                         except Exception as exc:
                             rejected = exc
                 return result
@@ -887,6 +952,8 @@ def _install_ready(flow, guard):
                 raise rejected
             if waiting:
                 guard()
+                if closed:
+                    panel_clock.check()
                 from desktop_draft import record_draft_exit
                 record_draft_exit(owner, expected, result)
                 pending = getattr(owner, "_desktop_first_prep", None)

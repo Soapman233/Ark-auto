@@ -1,9 +1,9 @@
 # Validate the exact single-file release using an isolated offline extraction.
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$name='ArkAuto-Joint067-Alliance13-win-x64'
+$name='ArkAuto-Joint068-Alliance13-win-x64'
 $exe="$root/dist/$name.exe"
-$replaysDir="$root/runs/desktop/assessment067"
+$replaysDir="$root/runs/desktop/assessment068"
 $output="$replaysDir/bundle"
 $null=New-Item -ItemType Directory -Path $output -Force
 $check=New-Item -ItemType Directory -Path "$root/.runtime/verify-alliance-$([guid]::NewGuid().ToString('N'))"
@@ -40,10 +40,13 @@ try {
         $modules.Name -notcontains 'desktop_final_guard.py' -or
         $modules.Name -notcontains 'desktop_reverse.py' -or
         $modules.Name -notcontains 'desktop_tactic_clock.py' -or
-        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.6.7') {throw 'Wrong build or missing recovery module'}
+        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.6.8') {throw 'Wrong build or missing recovery module'}
     foreach ($module in 'control','supply_capture','supply_review','supply_scene','shop_gate','shop_window','shop_field','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
                         'mumu_supply_view','mumu_supply_policy','phase_watch') {
         if ($modules.Name -notcontains "desktop_$module.py") {throw "Missing desktop_$module.py"}
+    }
+    if ((Get-FileHash "$dir/tools/ladder_vision.py").Hash -ne (Get-FileHash "$root/tools/ladder_vision.py").Hash) {
+        throw 'Wrong vision module'
     }
     foreach ($file in $modules) {
         if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath "$root/tools/$($file.Name)").Hash) {throw "Wrong module $($file.Name)"}
@@ -66,7 +69,7 @@ try {
         'supply_view','supply_view --frames','supply_confirm','supply_confirm --frames',
         'supply_model','supply_model --policy','supply_clock','supply_audit','supply_native',
         'supply_rack','supply_rack --replay','supply','supply --replay','supply_route','supply_route --replay',
-        'shop_window','shop_window --native','shop_field',
+        'shop_window','shop_window --native','shop_folded','shop_folded --native','core_carry','shop_field',
         'prep_link','prep_link --shop','prep_link --frames','draft_round','draft_round --record',
         'tactic_clock','draft --timing','scan56','scan56 --frames','reward_chain','reward_chain --record','reverse',
         'reward57','reward57 --record','clock57','clock57 --record','core57','core57 --record','skillful_pair',
@@ -74,7 +77,7 @@ try {
         'draft','nested_ready','nested_ready --frames','formation_audit','final_guard','final_guard --policy',
         'deployment_recovery','deployment_recovery --frames','move_unsent','move_unsent --frames',
         'joint_audit','move_audit','shop_audit','first_field','first_field --policy',
-        'ready_stall','ready_identity','empty_ready','recovery','recovery --frames','hud',
+        'ready_stall','ready_stall --frames','wait_clock','prep_cache','prep_cache --replay','ready_identity','empty_ready','recovery','recovery --frames','hud',
         'alliance','alliance --policy','frostleaf','frostleaf --frames','briefing','briefing --pool','squad','squad --policy',
         'core_guard','formation_guard','ready','clock','candidates','joint','reward','alliance --holdout'
     )

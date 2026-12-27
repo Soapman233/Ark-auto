@@ -36,10 +36,21 @@ class FrameReuse(unittest.TestCase):
                 self.calls += 1
                 if name == 'unavailable':
                     return None
-                leaf = SimpleNamespace(name='Rest.Text', algorithm='OCR', hit=True)
-                group = SimpleNamespace(sub_results=[leaf]) if name == 'Screen.Scene' else None
-                result = SimpleNamespace(name=name, best_result=group, hit=True,
+                result = SimpleNamespace(name=name, best_result=None, hit=True,
                                          algorithm='Custom' if name == 'callback' else 'OCR')
+                if name == 'Screen.Scene':
+                    def leaf(key, text):
+                        row = dict(box=[1, 1, 2, 2], text=text, score=.99)
+                        return SimpleNamespace(name=key, algorithm='OCR', hit=True,
+                                               raw_detail=dict(all=[row], filtered=[row], best=row))
+
+                    def group(key, kind, *children):
+                        return SimpleNamespace(name=key, algorithm=kind, hit=True,
+                                               best_result=SimpleNamespace(sub_results=children))
+
+                    choice = group('Or', 'Or', leaf('Prep.ReadyText', '准备就绪'))
+                    hud = group('Screen.PrepHud', 'And', leaf('Rest.Text', '休息一下'), choice)
+                    result = group('Screen.Scene', 'Or', hud)
                 if not override:
                     self.results[name] = result
                 return result
@@ -94,7 +105,7 @@ class FrameReuse(unittest.TestCase):
     def test_nested_hud_leaves_and_overrides(self):
         f = self.frame
         detail = f.node('Screen.Scene')
-        hud = detail.best_result.sub_results[0]
+        hud = detail.best_result.sub_results[0].best_result.sub_results[0]
         self.assertIs(f.node('Rest.Text'), hud)
         self.assertIsNot(f.node('Rest.Text', roi=[0, 0, 3, 3]), hud)
         f.image[:] = 2

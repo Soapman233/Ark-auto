@@ -76,7 +76,7 @@ def _draft_hud(owner, identity):
     from harness.screen.read import integer
     from harness.screen.session import run, task_recognition
     from harness.screen.state import screen_snapshot
-    from desktop_recovery import _joint_mode
+    from desktop_recovery import _check_decision, _joint_mode, _standard_adb
 
     game, mode, rnd, _ = identity
     name = "Desktop.DraftHud"
@@ -90,6 +90,8 @@ def _draft_hud(owner, identity):
             try:
                 frame = Frame(context, argv.image)
                 snap = screen_snapshot(frame)
+                if _standard_adb(owner):
+                    _check_decision(frame, snap.get("screen"))
                 if (snap.get("screen") != "preparation" or snap.get("canReady") is not True
                         or type(snap.get("round")) is not int or snap["round"] != rnd
                         or frame.hit("Recovery.Notice")):
@@ -179,21 +181,24 @@ class PrepLink:
         link = self._desktop_first_prep
         if entry != "Screen.ReadPreparation":
             return read(screen_tasks=screen_tasks, entry=entry)
+        from desktop_recovery import _check_decision, _joint_mode, _standard_adb
+        standard_adb = _standard_adb(self)
         shop = _next(self, "Prep.ShopNext")
+        initial = not shop and link is None
         reward, self._desktop_reward = self._desktop_reward, None
         if shop:
             identity = _identity(self)
             if link is not None or (self.state.prep_round != self.state.round and reward != identity):
                 raise RuntimeError("商店与整备回合不一致，未更新阵容")
             self.state.check_prep_time("joint shop")
-        elif link is None:
+        elif initial and not standard_adb:
             return read(screen_tasks=screen_tasks, entry=entry)
-        from desktop_recovery import _joint_mode
         from harness.screen.read import integer
         self.guard.check()
-        if not shop:
+        if link is not None:
             _check_owner(self, link)
-        _, mode, rnd, last = identity if shop else link
+        if not initial:
+            _, mode, rnd, last = identity if shop else link
         reader = self.reader
         local = "read" in vars(reader)
         original = reader.read
@@ -201,6 +206,12 @@ class PrepLink:
 
         @wraps(original)
         def checked(frame):
+            # Screen.ReadPreparation can bypass Live.Snapshot, including on
+            # the first unlinked read. Check this same image before card OCR.
+            if standard_adb:
+                _check_decision(frame, "preparation")
+            if initial:
+                return original(frame)
             # Reader.read_mode normally trusts its hint even when a different
             # mode is on screen. Check this image itself before reading cards.
             if frame.scene() != "preparation" or observations:
@@ -221,6 +232,8 @@ class PrepLink:
                 else:
                     del reader.read
             self.guard.check()
+            if initial:
+                return result
             if not shop:
                 _check_owner(self, link)
             current = result["match"].get("round")

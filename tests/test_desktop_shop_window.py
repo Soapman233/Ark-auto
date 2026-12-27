@@ -13,6 +13,7 @@ APP = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", ROOT)).resolve()
 KIT = APP / ".runtime/ark-full/ArkHarness"
 sys.path.insert(0, str(APP/"tools"))
 from desktop_prep_link import PrepLink
+from desktop_shop_recovery import ShopRecovery
 
 
 class Port:
@@ -26,6 +27,18 @@ class Port:
 
     def io_refresh(self):
         self.routes.append("refresh")
+
+    def io_freeze(self):
+        self.routes.append("freeze")
+
+    def io_level(self):
+        self.routes.append("level")
+
+    def io_equip(self):
+        self.routes.append("equip")
+
+    def io_destroy(self):
+        self.routes.append("destroy")
 
     def io_ready(self):
         self.routes.append("ready")
@@ -45,12 +58,13 @@ class Worker(PrepLink, Port):
         self.command = dict(name=name)
         if name == "buy":
             self.command.update(slot=1)
-        self.row = dict(decision="prep", commandId="a"*32, command=self.command,
+        self.row = dict(round=7, decision="prep", commandId="a"*32, command=self.command,
                         timeLeftSec=20, reserveSec=reserve, economyClock=dict(decision="continue"))
         self.model_state = dict(match=dict(round=7,stageId=self.state.stage_id),
                                 config=dict(modeId=self.state.mode_id),
                                 self=dict(canReady=True,deployCount=7,deployCap=8))
         self.observed = deepcopy(self.model_state)
+        self.row["state"] = self.model_state
         self.track = NS(deployed_chess_count=lambda:7)
         self.routes, self.opened = [], []
         self.destination = "Scene.RackVisible"
@@ -70,7 +84,82 @@ def enter(worker, start=100, end=104):
         worker.io_shop_entry("Shop.EnterExpanded")
 
 
+class Guarded(ShopRecovery, Worker):
+    pass
+
+
 class ShopWindowTests(unittest.TestCase):
+    def test_normal_dispatch_is_single_use(self):
+        for operation in ("buy","refresh","level","freeze","equip","destroy"):
+            for opened in (False, True):
+                with self.subTest(operation=operation,opened=opened):
+                    worker=Guarded(name=operation)
+                    if opened:
+                        enter(worker,end=101)
+                    else:
+                        worker.facts["previous"]="Prep.ShopNext"
+                    send=getattr(worker,"io_"+operation)
+                    with patch("desktop_shop_window.perf_counter",return_value=102):
+                        send()
+                        with self.assertRaises(RuntimeError):send()
+                    self.assertEqual(worker.routes,[operation])
+
+    def test_unchanged_solo_and_equipment_target(self):
+        worker=Guarded()
+        worker.clock=None
+        worker.io_refresh()
+        self.assertEqual(worker.routes,["refresh"])
+        worker=Guarded(name="equip")
+        worker.row["decision"]="target"
+        worker.io_equip()
+        self.assertEqual(worker.routes,["equip"])
+
+    def test_dispatch_after_open_and_direct_expiry(self):
+        for opened in (True,False):
+            for instant in (103.5,104,117):
+                worker=Guarded()
+                if opened:
+                    enter(worker,end=101)
+                else:
+                    worker.facts["previous"]="Prep.ShopNext"
+                with patch("desktop_shop_window.perf_counter",return_value=instant):
+                    with self.assertRaises(RuntimeError):worker.io_refresh()
+                self.assertEqual(worker.routes,[])
+                self.assertNotIn("result",worker.row)
+                self.assertEqual(worker.command,{"name":"refresh"})
+
+    def test_incompatible_and_duplicate_open(self):
+        for change in (lambda w:w.row.update(round=6),
+                       lambda w:w.row.update(timeLeftSec=9),
+                       lambda w:w.model_state["match"].update(round=6),
+                       lambda w:w.observed["match"].update(round=6),
+                       lambda w:setattr(w.state,"pending_action",{}),
+                       lambda w:setattr(w,"_ready_attempt",(2,7))):
+            worker=Guarded()
+            change(worker)
+            with self.assertRaises(RuntimeError):enter(worker,end=101)
+            self.assertEqual(worker.opened,[])
+        worker=Guarded()
+        enter(worker,end=101)
+        with self.assertRaises(RuntimeError):enter(worker,end=102)
+        self.assertEqual(len(worker.opened),1)
+
+    def test_open_changed_before_commit(self):
+        for change in (lambda w:w.row.update(commandId="b"*32),
+                       lambda w:w.row.update(round=6),
+                       lambda w:w.command.update(slot=3),
+                       lambda w:setattr(w.state,"_deadline",120.1),
+                       lambda w:setattr(w.state,"pending_action",{}),
+                       lambda w:setattr(w,"action",22),
+                       lambda w:setattr(w,"_desktop_ready_epoch",1),
+                       lambda w:w.row["shopOpenClock"].update(afterSec=20)):
+            worker=Guarded(name="buy")
+            enter(worker,end=101)
+            change(worker)
+            with patch("desktop_shop_window.perf_counter",return_value=102):
+                with self.assertRaises(RuntimeError):worker.io_buy()
+            self.assertEqual(worker.routes,[])
+
     def test_replay_rejects_changed_budget_or_route(self):
         from desktop_joint_audit import _clock_evidence
         def errors(row):
@@ -214,15 +303,15 @@ def native(prior):
             ("buy",24.1,90,98,False,"ready"), ("buy",24.1,90,95,False,"buy"),
             ("refresh",16.5,100,104,False,"ready"), ("refresh",16.5,100,101,False,"refresh"),
             ("refresh",16.5,100,104,True,None)):
-        w=Worker(reserve,name)
+        w=Worker(reserve,name) if prior else Guarded(reserve,name)
         w.tasker=port
-        w.action=4
-        w.row.update(action="proposed",timeLeftSec=120-start)
+        w.action=5 if name=="buy" else 1
+        w.row.update(action="proposed",actionId=w.action,timeLeftSec=120-start)
         w.replace_command=DesktopLive.replace_command.__get__(w)
         if changed:
             w.destination="Scene.LeftPreparation"
         with patch("desktop_prep_link.perf_counter" if prior else "desktop_shop_window.perf_counter",
-                   side_effect=[start,end]):
+                   side_effect=[start,end,end+.01]):
             assert live_bridge.dispatch(w, "Prep.OpenForCommand",w.facts)=="Live.Yield"
         assert w.opened==["Shop.EnterExpanded"]
         wanted=name if prior and not changed else expected

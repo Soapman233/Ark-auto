@@ -12,7 +12,7 @@ import re
 import stat
 import sys
 import time
-from tempfile import TemporaryDirectory
+from tempfile import mkdtemp
 
 ROOT = Path(__file__).resolve().parents[1]
 KIT = ROOT / ".runtime/ark-full/ArkHarness"
@@ -133,9 +133,15 @@ def listing():
     try:
         parent=samples()
     except FileNotFoundError:
-        return dict(samples=[])
+        return dict(samples=[],pendingImports=False)
     folders=[]
+    pending=False
     for sub in parent.iterdir():
+        if sub.name.startswith(".import-"):
+            # May belong to a running process or an older interrupted copy.
+            # Do not open, descend into or reclaim a stage discovered by name.
+            pending=True
+            continue
         if SESSION.fullmatch(sub.name):
             try:
                 stamp=regular(sub,directory=True).st_mtime
@@ -155,7 +161,7 @@ def listing():
             result.append(dict(**info,created=created,valid=True))
         except (OSError, ValueError, KeyError, TypeError, RecursionError):
             result.append(dict(id=sid,created=created,valid=False,reads=0,saved=0))
-    return dict(samples=result)
+    return dict(samples=result,pendingImports=pending)
 
 
 def image_bytes(folder,row):
@@ -236,6 +242,81 @@ def import_session(raw):
         return copy_session(src,parent,info,rows)
 
 
+def stage_file(path, *, create):
+    if os.name!="nt":
+        return path.open("x+b" if create else "r+b")
+    import ctypes as c
+    from ctypes import wintypes as w
+    import msvcrt
+    k=c.WinDLL("kernel32",use_last_error=True)
+    open_file=k.CreateFileW
+    open_file.argtypes=(w.LPCWSTR,w.DWORD,w.DWORD,w.LPVOID,w.DWORD,w.DWORD,w.HANDLE)
+    open_file.restype=w.HANDLE
+    # Exclusive handle with READ, WRITE and DELETE. Never truncate an existing
+    # file or follow a reparse point, including on the rollback path.
+    handle=open_file(str(path),0xC0010000,0,None,1 if create else 3,0x00200000,None)
+    if handle==w.HANDLE(-1).value:
+        raise c.WinError(c.get_last_error())
+    try:
+        fd=msvcrt.open_osfhandle(handle,os.O_RDWR|os.O_BINARY)
+    except BaseException:
+        k.CloseHandle(w.HANDLE(handle))
+        raise
+    return os.fdopen(fd,"r+b")
+
+
+def discard_on_close(stream,discard):
+    if os.name=="nt":
+        import ctypes as c
+        from ctypes import wintypes as w
+        import msvcrt
+        handle=w.HANDLE(msvcrt.get_osfhandle(stream.fileno()))
+        flag=w.BOOL(discard)
+        # FileDispositionInfo is reversible on this same open handle.
+        k=c.WinDLL("kernel32",use_last_error=True)
+        if not k.SetFileInformationByHandle(handle,4,c.byref(flag),c.sizeof(flag)):
+            raise c.WinError(c.get_last_error())
+
+
+def rollback_stage(stage,identity,owned):
+    # Only files this invocation created. No recursive cleanup or stale-stage scan.
+    try:
+        with ExitStack() as guard:
+            pin(guard,stage,True)
+            require(os.path.samestat(identity,regular(stage,directory=True)))
+            for path,(original,digest) in owned.items():
+                try:
+                    require(os.path.samestat(original,regular(path)))
+                    with stage_file(path,create=False) as f:
+                        current=os.fstat(f.fileno())
+                        require(current.st_nlink==1 and os.path.samestat(original,current))
+                        require(current.st_size<=MAX_FILE and sha256(f.read(MAX_FILE+1)).digest()==digest)
+                        if os.name=="nt":
+                            discard_on_close(f,True)
+                    if os.name!="nt" and os.path.samestat(original,regular(path)):
+                        path.unlink()
+                except (OSError,Invalid):
+                    continue
+        if os.path.samestat(identity,regular(stage,directory=True)):
+            stage.rmdir()  # Never remove unexpected contents.
+    except (OSError,Invalid):
+        pass  # Leave uncertain files alone. --list reports the pending directory.
+
+
+def publish_stage(stage,dst):
+    if os.name=="nt":
+        stage.rename(dst)  # MoveFile without replacement, even for empty directories.
+    elif sys.platform.startswith("linux"):
+        import ctypes as c
+        libc=c.CDLL(None,use_errno=True)
+        if not hasattr(libc,"renameat2"):
+            raise Invalid("本机不支持安全提交采样。")
+        if libc.renameat2(-100,os.fsencode(stage),-100,os.fsencode(dst),1):  # RENAME_NOREPLACE
+            raise OSError(c.get_errno(),"未能提交采样。")
+    else:
+        raise Invalid("本机不支持安全提交采样。")
+
+
 def copy_session(src,parent,info,rows):
     sid=src.name
     dst=parent/sid
@@ -260,26 +341,57 @@ def copy_session(src,parent,info,rows):
         require(manifest(sid)[1]==info)
         return dict(**info,imported=False)
 
-    # Keep partial copies out of the history even on failure. Windows rename
-    # refuses an existing target, including one created by a concurrent import.
-    with TemporaryDirectory(dir=parent,prefix=".import-") as tmp:
-        stage=Path(tmp)/sid
-        stage.mkdir()
-        def copy(name,data):
-            with (stage/name).open("xb") as f:
+    stage=Path(mkdtemp(dir=parent,prefix=".import-"))
+    identity=regular(stage,directory=True)
+    owned={}
+    try:
+        with ExitStack() as guard:
+            pin(guard,stage,True)
+            require(os.path.samestat(identity,regular(stage,directory=True)))
+            streams=[]
+
+            def copy(name,data):
+                path=stage/name
+                f=guard.enter_context(stage_file(path,create=True))
+                owned[path]=(os.fstat(f.fileno()),sha256(data).digest())
+                # Mark before the first sensitive byte. Forced termination while
+                # copying or validating closes only these Windows handles.
+                discard_on_close(f,True)
+                streams.append(f)
                 require(f.write(data)==len(data))
-        copy("sample.json",read(src/"sample.json",8192))
-        copy("frames.jsonl",read(src/"frames.jsonl",128*1024))
-        for row in rows:
-            data=image_bytes(src,row)
-            checked_pixels(data)
-            copy(row["file"],data)
-        require(manifest(sid,folder=stage,importing=True)[1]==info)
-        for row in rows:
-            require(sha256(read(stage/row["file"],MAX_FILE)).hexdigest()==row["sha256"])
-        unchanged()
-        require(not os.path.lexists(dst))
-        stage.rename(dst)
+                f.flush()
+                os.fsync(f.fileno())
+                f.seek(0)
+                require(f.read(len(data)+1)==data)
+
+            summary=read(src/"sample.json",8192)
+            events=read(src/"frames.jsonl",128*1024)
+            require(sha256(summary+b"\0"+events).hexdigest()==info["manifestSha"])
+            copy("sample.json",summary)
+            copy("frames.jsonl",events)
+            for row in rows:
+                data=image_bytes(src,row)
+                checked_pixels(data)
+                copy(row["file"],data)
+            unchanged()
+            require(not os.path.lexists(dst) and set(stage.iterdir())==set(owned))
+            # Windows cannot move a directory with open child handles. Defer
+            # clearing disposition until every byte is flushed and verified.
+            for f in streams:
+                discard_on_close(f,False)
+        require(os.path.samestat(identity,regular(stage,directory=True)))
+        publish_stage(stage,dst)
+    except BaseException:
+        rollback_stage(stage,identity,owned)
+        raise
+    # A successful rename is not a receipt for a different or changed record.
+    # Once published, never delete anything, even if final verification fails.
+    require(os.path.samestat(identity,regular(dst,directory=True)))
+    require(manifest(sid,importing=True)[1]==info)
+    for path,(original,_) in owned.items():
+        require(os.path.samestat(original,regular(dst/path.name)))
+    for row in rows:
+        require(sha256(read(dst/row["file"],MAX_FILE)).hexdigest()==row["sha256"])
     return dict(**info,imported=True)
 
 

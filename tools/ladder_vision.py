@@ -29,6 +29,7 @@ class _FrameCache:
         self.nodes = {}
         self.cards = {}
         self.nested = {}
+        self.prep_seen = False
 
     def matches(self, frame):
         # A controller may recycle a writable NumPy buffer. Never rely on
@@ -47,22 +48,74 @@ class _FrameCache:
         return np.array_equal(self.snapshot, image)
 
 
-def _prep_labels(detail):
-    """Retain only the named OCR leaves of the unmodified preparation HUD."""
-    if detail is None:
-        return
-    todo = [detail]
-    while todo:
-        parent = todo.pop()
-        if getattr(parent, 'name', None) in ('Rest.Text', 'Prep.ReadyText'):
-            if getattr(parent, 'hit', False) and str(parent.algorithm) == 'OCR':
-                yield parent
-        else:
-            todo.extend(getattr(getattr(parent, 'best_result', None), 'sub_results', ()))
-
-
 def _children(detail):
     return getattr(getattr(detail, 'best_result', None), 'sub_results', ())
+
+
+_PREP_TEXT = {'Rest.Text': '休息一下', 'Prep.ReadyText': '准备就绪'}
+
+
+def _prep_labels(detail, requested=None):
+    """Only the winning HUD can supply labels. Other branches can veto reuse."""
+    if detail is None or getattr(detail, 'hit', None) is not True:
+        return ()
+    try:
+        hud = detail
+        if detail.name == 'Screen.PrepHud':
+            if requested == 'Screen.Scene':
+                return ()
+        else:
+            # A one-off Or from _direct_scene has a generated name.
+            direct = detail.name.startswith('recognition/Or/') and detail.name != 'recognition/Or/'
+            if (requested == 'Screen.PrepHud' or str(detail.algorithm) != 'Or'
+                    or (detail.name != 'Screen.Scene' and not direct)):
+                return ()
+            *misses, hud = _children(detail)
+            if any(node.hit is not False or node.name == 'Screen.PrepHud' for node in misses):
+                return ()
+        if hud.name != 'Screen.PrepHud' or hud.hit is not True or str(hud.algorithm) != 'And':
+            return ()
+        rest, choice = _children(hud)
+        if (rest.name != 'Rest.Text' or rest.hit is not True or str(rest.algorithm) != 'OCR'
+                or choice.name != 'Or' or str(choice.algorithm) != 'Or' or choice.hit is not True):
+            return ()
+        ready, *other = _children(choice)
+        if ready.name != 'Prep.ReadyText' or str(ready.algorithm) != 'OCR':
+            return ()
+        labels = {rest.name: rest}
+        if ready.hit is True and not other:
+            labels[ready.name] = ready
+        elif (ready.hit is not False or len(other) != 1 or other[0].name != 'Screen.ShopFundsNotice'
+              or other[0].hit is not True or str(other[0].algorithm) != 'And'):
+            return ()
+
+        # CommandDetails can contain an earlier successful PrepHud even when
+        # Command.Panel failed. A conflicting observation requires a direct read.
+        todo = [detail]
+        seen = set()
+        while todo and labels:
+            node = todo.pop()
+            if id(node) in seen:
+                return ()
+            seen.add(id(node))
+            todo.extend(_children(node))
+            winner = labels.get(node.name)
+            if winner is None:
+                continue
+            if (node.hit is not True or str(node.algorithm) != 'OCR'
+                    or node.raw_detail != winner.raw_detail):
+                del labels[node.name]
+                continue
+            raw = node.raw_detail
+            best = raw['best']
+            if (best not in raw['filtered'] or best not in raw['all']
+                    or not isinstance(best['text'], str) or _PREP_TEXT[node.name] not in best['text']
+                    or (node.name == 'Rest.Text' and best['text'] != '休息一下')
+                    or type(best['score']) not in (int, float) or not .3 <= best['score'] <= 1):
+                del labels[node.name]
+        return tuple(labels.values())
+    except (AttributeError, KeyError, TypeError, ValueError, RuntimeError):
+        return ()
 
 
 def _branch_key(frame, branch, resource):
@@ -245,8 +298,13 @@ class _Hook:
                 return result
             if name in ('Screen.Scene', 'Screen.PrepHud') and name not in frame.results:
                 result = self.scenes.read(frame, self.original) if name == 'Screen.Scene' else self.original(frame, name)
-                for leaf in _prep_labels(result):
-                    memo.nested.setdefault(leaf.name, leaf)
+                previous = {k: memo.nested.pop(k, None) for k in _PREP_TEXT}
+                for leaf in _prep_labels(result, name):
+                    old = previous[leaf.name]
+                    if ((not memo.prep_seen and old is None)
+                            or (old is not None and getattr(old, 'raw_detail', None) == leaf.raw_detail)):
+                        memo.nested[leaf.name] = leaf
+                memo.prep_seen = True
                 return result
             return self.original(frame, name)
         params = _key(override)

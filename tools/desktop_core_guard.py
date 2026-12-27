@@ -188,7 +188,7 @@ def _slot_conflicts(changed, old, board, hand, chess, style):
 
     _record_conflicts brackets reconcile_holdings without an intervening
     transaction. Track._new allocates increasing UIDs. Only consider a
-    newly allocated occupant of the same slot or a unique rank loss.
+    newly allocated occupant of the same slot or a single lost elite.
     """
     changed = _without_summons(changed, old, board, hand, chess)
     if not changed or any(not _variant(chess, p) for pair in changed for p in pair if p):
@@ -202,20 +202,29 @@ def _slot_conflicts(changed, old, board, hand, chess, style):
     # movers may both receive new UIDs, so neither is a proven replacement.
     lost = Counter(a["id"] for a, _ in remaining if a)
     found = Counter(b["id"] for _, b in remaining if b)
-    arrivals = {b["id"]: b for a, b in remaining if not a}
+    arrivals = {}
+    for a, b in remaining:
+        if not a:
+            arrivals.setdefault(b["id"], []).append(b)
     conflicts = {}
     for a, b in remaining:
         if not a:
             continue
         name = _name(chess, a)
         if not b:
-            # The old slot emptied. Pair only one missing elite with one
-            # new ordinary copy of its own family, even if a neighbor changed.
+            # With the old slot empty, either of two fresh ordinary copies
+            # may be the missing elite. Never include a known stationary spare.
             (base, elite), golden = _variant(chess, a)
-            if (not golden or lost[elite] != 1 or found[elite] or lost[base]
-                    or found[base] != 1 or base not in arrivals):
+            candidates = arrivals.get(base, ())
+            if (not golden or name not in style["core"] or lost[elite] != 1
+                    or found[elite] or lost[base] or found[base] != len(candidates)
+                    or len(candidates) not in (1, 2)):
                 continue
-            b = arrivals[base]
+            if all(_unique_uid(q, board, hand) and q["uid"] > highest
+                   and _downgraded(chess, a, q) and _rescan_items_match(a, q)
+                   for q in candidates):
+                conflicts.update((q["uid"], name) for q in candidates)
+            continue
         if (name not in style["core"] or not _unique_uid(b, board, hand) or b["uid"] <= highest
                 or not _rescan_items_match(a, b)):
             continue
@@ -557,8 +566,16 @@ def _checked_roster(live, view):
     return tiles, cap, summons, set(ids)
 
 
+def _tracked_mover(piece, roster):
+    if not piece:
+        return True
+    other = roster.get(piece["uid"])
+    return other is not None and all(piece.get(k) == other.get(k)
+                                     for k in ("kind", "id", "items", "ownerUid", "count"))
+
+
 def _follow_reserve_sale(live):
-    """A failed sale can trigger a second scan after shop reconciliation.
+    """A failed sale or purchase can trigger a second recovery scan.
 
     Bind the old reserve to that one unsubmitted request. Reconciliation
     assigns fresh IDs when two matching pieces move at once.
@@ -574,23 +591,33 @@ def _follow_reserve_sale(live):
     state = live.state
     turn = state.game, state.round
     key = (*turn, state.stage_id, state.mode_id, state.band_id, getattr(state, "actions", None))
-    recovered = getattr(live, "_desktop_recovery", None) == turn
-    if not pending and (recovered or live.command.get("name") != "sell"):
+    sale = getattr(live, "_desktop_recovery", None) == turn
+    shop = (*turn, "shop_confirmation") in getattr(live, "_recovery_attempts", ())
+    cmd = live.command.get("name")
+    arm = (cmd == "sell" and not sale) or (cmd == "buy" and not shop)
+    if not pending and not arm:
         return
     own = live.track.to_screen(include_overflow=True)["self"]
     hand = own["hand"]
     if len(hand) != 10:
         return
-    held = {p["uid"] for p in own["board"] + hand if p}
-    if pending and recovered:
-        tracker, previous, uid, before, known = pending
-        request = getattr(live, "_removal", None)
-        if (tracker is not live.track or key != previous or not request or hasattr(request, "receipt")
-                or request.rnd != state.round or request.stage != state.stage_id or request.piece.uid != uid
-                or request.loc.get("area") != "hand" or request.loc.get("piece") is not request.piece
-                or live.facts.get("holdingsApplied") is not True or state.dirty_areas
-                or state.holdings_round != state.round):
-            return
+    held = {p["uid"]: p for p in own["board"] + hand if p}
+    verified = False
+    if pending:
+        tracker, previous, operation, uid, before, known = pending
+        if operation == "sell" and sale:
+            request = getattr(live, "_removal", None)
+            verified = (request and not hasattr(request, "receipt")
+                        and request.rnd == state.round and request.stage == state.stage_id
+                        and request.piece.uid == uid and request.loc.get("area") == "hand"
+                        and request.loc.get("piece") is request.piece)
+        elif operation == "buy" and shop:
+            selected = getattr(live, "_unconfirmed_card", None)
+            verified = (selected and selected[:2] == turn and selected[3] == uid
+                        and not getattr(live, "_shop_rescan", None))
+    if (verified and tracker is live.track and key == previous
+            and live.facts.get("holdingsApplied") is True and not state.dirty_areas
+            and state.holdings_round == state.round):
         for i, old in enumerate(before):
             if not old or old["uid"] in held:
                 continue
@@ -603,15 +630,21 @@ def _follow_reserve_sale(live):
                         or piece["uid"] in live.core_conflicts):
                     continue
                 # A new identity in the disputed slot remains disputed.
-                # For a move, only consider new namesakes in formerly empty slots.
-                if i != j and (hand[i] or before[j] or _name(live.gd.raw["chess"], piece) != name):
-                    continue
+                # A known mover (including an owned summon) can occupy the
+                # old slot or vacate the new one. Do not follow a fresh elite.
+                if i != j:
+                    chess = live.gd.raw["chess"]
+                    variant = _variant(chess, piece)
+                    if (not _tracked_mover(hand[i], known) or not _tracked_mover(before[j], held)
+                            or not variant or variant[1] or _name(chess, piece) != name
+                            or piece["uid"] <= max(known) or not _rescan_items_match(old, piece)):
+                        continue
                 live.core_conflicts[piece["uid"]] = name
                 origins[piece["uid"]] = origin
-    elif not recovered and live.command.get("name") == "sell":
-        uid = live.command.get("uid")
-        if any(p and p["uid"] == uid for p in hand):
-            live._core_sale_scan = (live.track, key, uid, hand, held)
+    if arm:
+        uid = live.command.get("uid" if cmd == "sell" else "slot")
+        if type(uid) is int and (cmd == "buy" or any(p and p["uid"] == uid for p in hand)):
+            live._core_sale_scan = (live.track, key, cmd, uid, hand, held)
 
 
 def _current_conflicts(live, view, conflicts):

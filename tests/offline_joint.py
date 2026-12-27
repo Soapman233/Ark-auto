@@ -15,6 +15,9 @@ SUITES = {
     "supply_model": ["SupplyTests"],
     "supply": ["GuardTests"],
     "supply_review": ["ReviewTests","SceneTests"],
+    "wait_clock": ["WaitClockTests"],
+    "core_carry": ["CarryTests"],
+    "shop_folded": ["TestFoldedShop"],
     "shop_window": ["ShopWindowTests"],
     "shop_gate": ["ShopGateTests"],
     "supply_capture": ["CaptureTests"],
@@ -57,6 +60,9 @@ SUITES = {
     ],
     "briefing": ["BriefingTests"],
     "joint_audit.AuditTests": [
+        "test_068_rechecks_unchanged_briefing_style",
+        "test_068_style_evidence_is_bound_to_each_preparation",
+        "test_068_briefing_rejects_wrong_context_and_missing_pool",
         "test_067_sale_uid_is_spent_once_per_match",
         "test_067_new_purchase_does_not_restore_a_sold_uid",
         "test_067_missing_sale_action_with_native_witness",
@@ -118,7 +124,7 @@ def main():
               "test_ark_standard_fit.StandardFit"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 280)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 312)
 
 
 if __name__ == "__main__":

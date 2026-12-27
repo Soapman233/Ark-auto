@@ -45,6 +45,13 @@ public static class ReviewTests
         var sample=new JsonObject{["id"]=id,["manifestSha"]=manifest,["valid"]=true,["created"]="2026-01-01",
             ["reads"]=1,["saved"]=1,["elapsedMs"]=500,["partial"]=false};
         var list=Packet();
+        Check(!SupplyReviewData.PendingImports(list),"legacy list has no temporary import warning");
+        list["pendingImports"]=false;
+        Check(!SupplyReviewData.PendingImports(list),"no pending imports");
+        list["pendingImports"]="true";
+        Check(!SupplyReviewData.PendingImports(list),"wrong warning type");
+        list["pendingImports"]=true;
+        Check(SupplyReviewData.PendingImports(list),"pending imports warning");
         list["samples"]=new JsonArray(sample);
         var session=SupplyReviewData.Sessions(list).Single();
         Check(session.Valid&&session.Id==id&&session.Manifest==manifest,"selected manifest");

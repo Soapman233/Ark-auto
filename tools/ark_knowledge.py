@@ -79,6 +79,40 @@ def build():
              f"扩至 76 个开局，包含前 36 个。{len(eligible)} 对购买或奖励分歧覆盖 13 个流派。基线、原候选、宽保护、窄保护的主线胜局为 "
              +'、'.join(str(r['win']) for r in counts)+'，隐藏战胜局为 '
              +'、'.join(str(r['hidden']) for r in counts)+'，成型通关均为 9 局。两种保护仍会漏掉奖励改选后的失胜。保留基线，下一批独立复核免费奖励，不直接更换权重。',extended)
+    # A forced change in a development replay is not a production recommendation.
+    paired=ROOT/"runs/desktop/assessment068/root-eval/comparison.json"
+    diagnosis=paired.parents[1]/"root-next-model/diagnosis.json"
+    if paired.is_file() and diagnosis.is_file():
+        assert checksum(paired)=="af256e5ee791bd53c19fe3ee9e5581725d507283715c78a798be0fa0212b8c5c"
+        assert checksum(diagnosis)=="3f31c90bd5d604ef55b8df590f1248542ed399ac8195ebf5cbe5ee546c161533"
+        study,detail=get(paired),get(diagnosis)
+        assert study["mode"]=="mode_multi_funny" and study["offline"] and not study["deployed"]
+        assert not study["formalValidation"] and detail["diagnosticOnly"] and not detail["modelFit"]
+        metrics=study["metrics"]
+        base,forced=metrics["base"],metrics["eligible"]
+        assert metrics["frozen"]["applied"]==metrics["protected"]["applied"]==0
+        assert study["openings"]==base["win"]==forced["win"]==20
+        assert len(detail["rows"])==forced["applied"]==2
+        assert {p["prediction"]["seed"] for p in study["opportunities"]}=={r["seed"] for r in detail["rows"]}
+        for row in detail["rows"]:
+            choice=row["visibleAtChoice"]
+            assert choice["name"]=="折光" and choice["round"] in (12,13)
+            assert 0<row["postActionOnly"]["first"]["saleCommand"]-choice["decision"]<=2
+        fact("多人 四人 标准模拟 杰西卡 莱塔尼亚 折光 复奏 抓牌 反售 成型",
+             "独立开发 20 局，只有两次首次判定可付费改购。强制买折光后，两次都在随后两步内选择卖出该牌。"
+             f"通关均为 20 局，最终成型 {base['formed']}→{forced['formed']}。核对能否上场及撤下复奏后的羁绊。"
+             "出售指令不能证明到账。样本不足以禁买折光，结果仅供训练复盘。",diagnosis)
+    follow=diagnosis.with_name("uid_followup.json")
+    if follow.is_file():
+        assert checksum(follow)=="a049a76eb3da398f12d74a7c58f0cc8040cfa728357ff131b057a1c41879b312"
+        doc=get(follow)
+        t=doc["training"]["totals"]
+        assert doc["diagnosticOnly"] and doc["training"]["inspected"]==40
+        assert t["n"]==t["purchaseConfirmed"]==8 and t["deployedSelections"]==0
+        assert t["soldAnyRound"]==t["saleSelectionsWithoutReceipt"]==7
+        fact("多人 标准模拟 杰西卡 莱塔尼亚 抓牌 购买 部署 合成 反售",
+             "40 个训练开局有 8 次可比的强制改购。按卡牌编号复核，7 次后来选择过出售，未见部署指令。"
+             "未核实卖出到账和最终持有情况。后续对照应先检查可执行的上场或合成计划。",follow)
     lessons=[]
     skills={s['id'] for s in ops['skills']}
     for s in ops['skills']:

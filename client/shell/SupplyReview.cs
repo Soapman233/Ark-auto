@@ -18,6 +18,79 @@ internal sealed partial class Controller
 {
     readonly object reviewGate=new();
     CancellationTokenSource? reviewing;
+    TaskCompletionSource<bool>? supplyDone;
+    Process? unconfirmedSupply;
+    bool unconfirmedSample;
+
+    // Only the original Process owns the handle. Never infer exit from a PID or pipe EOF.
+    bool SupplyExitedLocked()
+    {
+        if(unconfirmedSupply==null)return true;
+        try{
+            if(!unconfirmedSupply.HasExited)return false;
+        }catch(Exception ex) when(ex is InvalidOperationException or System.ComponentModel.Win32Exception){
+            return false;
+        }
+        unconfirmedSupply.Dispose();
+        unconfirmedSupply=null;
+        if(unconfirmedSample)probing=false;
+        unconfirmedSample=false;
+        return true;
+    }
+
+    void BeginSupply(CancellationTokenSource cancel,bool sample)
+    {
+        lock(reviewGate){
+            if(supplyDone!=null)throw new InvalidOperationException("已有补给采样或复核正在进行。");
+            if(!SupplyExitedLocked())throw new IOException("尚未确认上次补给程序已退出，请稍后重试。");
+            if(sample){
+                if(smoke||!Equipped||CatalogOnly||worker!=null||probing||launching)
+                    throw new InvalidOperationException("请先结束当前任务。");
+                probing=true;verified=null;sampling=cancel;
+            }else reviewing=cancel;
+            supplyDone=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+    }
+
+    void EndSupply()
+    {
+        lock(reviewGate){
+            if(sampling!=null&&unconfirmedSupply==null)probing=false;
+            sampling=reviewing=null;
+            supplyDone!.TrySetResult(unconfirmedSupply==null);
+            supplyDone=null;
+        }
+    }
+
+    internal Task<bool>? StopSupplyForClose()
+    {
+        lock(reviewGate){
+            if(supplyDone==null)return SupplyExitedLocked()?null:Task.FromResult(false);
+            var completion=supplyDone.Task;
+            sampling?.Cancel();
+            reviewing?.Cancel();
+            return completion;
+        }
+    }
+
+    async Task FinishSupplyProcess(Process process,bool sample)
+    {
+        try{
+            if(!process.HasExited){
+                try{process.Kill(entireProcessTree:true);}
+                catch(InvalidOperationException) when(process.HasExited){}
+                using var cleanup=new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                await process.WaitForExitAsync(cleanup.Token).ConfigureAwait(false);
+            }
+        }catch(Exception ex){
+            lock(reviewGate){
+                unconfirmedSupply=process;
+                unconfirmedSample=sample;
+            }
+            throw new IOException(sample?"未能确认采样程序已退出。":"未能确认复核程序已退出。",ex);
+        }
+        process.Dispose();
+    }
 
     internal void StopReview()
     {
@@ -105,11 +178,12 @@ internal sealed partial class Controller
         }
     }
 
-    static async Task<JsonObject> RunSupplyReview(ProcessStartInfo info,bool image,CancellationToken token)
+    async Task<JsonObject> RunSupplyReview(ProcessStartInfo info,bool image,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        using var process=new Process{StartInfo=info};
-        if(!process.Start())throw new IOException("无法启动本地复核。");
+        var process=new Process{StartInfo=info};
+        try{if(!process.Start())throw new IOException("无法启动本地复核。");}
+        catch{process.Dispose();throw;}
         try {
             var output=ReviewOutput(process.StandardOutput.BaseStream,image?16*1024*1024+65536:1024*1024,true,token);
             var errors=ReviewOutput(process.StandardError.BaseStream,256*1024,false,token);
@@ -122,13 +196,7 @@ internal sealed partial class Controller
             if(process.ExitCode!=0)throw new InvalidDataException("复核程序异常退出。");
             return ParseSupplyReview(text);
         }finally{
-            if(!process.HasExited){
-                try {process.Kill(entireProcessTree:true);}
-                catch(InvalidOperationException) when(process.HasExited){}
-                using var cleanup=new CancellationTokenSource(TimeSpan.FromSeconds(3));
-                try {await process.WaitForExitAsync(cleanup.Token).ConfigureAwait(false);}
-                catch(OperationCanceledException){throw new IOException("未能确认复核程序已退出。");}
-            }
+            await FinishSupplyProcess(process,false).ConfigureAwait(false);
         }
     }
 
@@ -137,10 +205,7 @@ internal sealed partial class Controller
     {
         using var cancel=new CancellationTokenSource();
         using var limit=CancellationTokenSource.CreateLinkedTokenSource(cancel.Token);
-        lock(reviewGate){
-            if(reviewing!=null)throw new InvalidOperationException("已有采样复核正在进行。");
-            reviewing=cancel;
-        }
+        BeginSupply(cancel,false);
         try {
             limit.CancelAfter(TimeSpan.FromSeconds(75));
             var response=await Task.Run(()=>{
@@ -154,7 +219,7 @@ internal sealed partial class Controller
         }catch(System.ComponentModel.Win32Exception ex){
             throw new IOException("无法启动或停止本地复核，请检查引擎。",ex);
         }finally{
-            lock(reviewGate) reviewing=null;
+            EndSupply();
         }
     }
 }
@@ -384,6 +449,9 @@ internal static class SupplyReviewData
         return sessions.ToArray();
     }
 
+    internal static bool PendingImports(JsonObject data)=>
+        data["pendingImports"] is JsonValue flag&&flag.TryGetValue<bool>(out var pending)&&pending;
+
     internal static Session[] AfterImport(Session[] listed,Session item,bool imported)
     {
         // The backend lists only the newest 50 folders. A verified duplicate
@@ -468,6 +536,45 @@ internal static class SupplyReviewData
 
 public partial class Shell
 {
+    bool waitingSupplyClose,finishSupplyClose;
+
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        // The existing Closing handler stops the worker immediately. Raise it only once.
+        if(finishSupplyClose)return;
+        if(waitingSupplyClose){e.Cancel=true;return;}
+        base.OnClosing(e);
+        if(e.Cancel)return;
+        var exit=control?.StopSupplyForClose();
+        if(exit==null||exit.IsCompletedSuccessfully&&exit.Result)return;
+        e.Cancel=true;
+        waitingSupplyClose=true;
+        IsEnabled=false;
+        FinishSupplyClose(exit);
+    }
+
+    async void FinishSupplyClose(Task<bool> exit)
+    {
+        // Close must not re-enter the original Closing callback.
+        await Task.Yield();
+        bool ended;
+        try{ended=await exit.WaitAsync(TimeSpan.FromSeconds(10));}
+        catch(TimeoutException){ended=false;}
+        waitingSupplyClose=false;
+        if(ended){
+            finishSupplyClose=true;
+            Close();
+            return;
+        }
+        closing=false;
+        IsEnabled=true;
+        if(running)poll.Start();
+        Buttons();
+        if(page=="records"&&!busy&&!running)Go("records");
+        MessageBox.Show(this,"尚未确认补给程序已退出。窗口已保留，请稍后再次关闭。","卫戍助手",
+                        MessageBoxButton.OK,MessageBoxImage.Warning);
+    }
+
     Task<JsonObject>? listingSupply;
 
     // The history page requests metadata only. Re-entering it reuses an in-flight list.
@@ -486,13 +593,15 @@ public partial class Shell
         row.Children.Add(entry);
         async Task<bool> Refresh(SupplyReviewData.Session? added=null,bool imported=false){
             if(preview||closing||!row.IsLoaded)return false;
-            import.IsEnabled=false;
+            import.IsEnabled=sample.IsEnabled=false;
             Task<JsonObject>? request=null;
             try{
                 request=listingSupply??=control.ReviewSupply();
                 var data=await request;
                 if(closing||!row.IsLoaded)return false;
                 var listed=SupplyReviewData.Sessions(data);
+                if(SupplyReviewData.PendingImports(data))
+                    Log("检测到导入暂存项。若导入曾中断，记录目录可能仍有截图副本。","warn");
                 sessions=added==null?listed:SupplyReviewData.AfterImport(listed,added,imported);
                 entry.Visibility=sessions.Any(s=>s.Valid)?Visibility.Visible:Visibility.Collapsed;
                 if(sessions.Length>0&&entry.Visibility==Visibility.Collapsed)
@@ -506,7 +615,7 @@ public partial class Shell
                 }
             }finally{
                 if(listingSupply==request)listingSupply=null;
-                import.IsEnabled=!closing;
+                import.IsEnabled=sample.IsEnabled=!closing;
             }
             return false;
         }
@@ -694,6 +803,7 @@ public partial class Shell
                 }
             }catch(OperationCanceledException){cancelled=true;}
             catch(Exception error){
+                cancelled=false;
                 if(Stale())return;
                 status.Text=error is IOException or InvalidDataException?error.Message:picture?"截图无法核验，请重新分析。":"无法核对这份记录，请换一份重试。";
                 if(picture)ResetPhoto();

@@ -196,7 +196,7 @@ class JointRecoveryTests(unittest.TestCase):
             observed["hand"][0]["id"] = live.gd.golden_id_of(base)
         elif outcome == "twins":
             observed["hand"][0] = None
-            observed["hand"][2] = observed["hand"][3] = dict(id=base)
+            observed["hand"][2:4] = [dict(id=base), dict(id=base)]
         result = self.scan(live, old, observed)
         if change == "loss":
             self.assertFalse(any(p and p.kind == "token" for p in track.hand))
@@ -255,18 +255,83 @@ class JointRecoveryTests(unittest.TestCase):
                 self.assertIn("owner unresolved", result["issues"][0])
                 self.assertEqual(live.track.to_screen(), before)
 
-    def test_summon_operator_swap_and_two_unlocated_copies_do_not_imply_a_target(self):
-        for change, outcome, slot in (("swap", "same", 9), ("move", "twins", 2), ("move", "twins", 3)):
-            with self.subTest(change=change, slot=slot):
-                live, old, result = self.summon_scan("leithanien", change, outcome)
-                self.assertNotIn("coreConflicts", result)
-                uid = live.track.hand[slot].uid
-                if change == "swap":
-                    self.assertEqual(uid, old["track"]["hand"][0]["uid"])
-                    self.assertEqual([i.id for i in live.track.hand[slot].items], [HAMMER])
-                else:
-                    self.assertEqual(set(result["newPiecesAt"]), {"hand:2", "hand:3"})
-                self.assertEqual(live.choose("sell", uid), dict(name="sell", uid=uid))
+    def test_summon_operator_swap_keeps_identified_equipped_operator(self):
+        live, old, result = self.summon_scan("leithanien", "swap", "same")
+        self.assertNotIn("coreConflicts", result)
+        uid = live.track.hand[9].uid
+        self.assertEqual(uid, old["track"]["hand"][0]["uid"])
+        self.assertEqual([i.id for i in live.track.hand[9].items], [HAMMER])
+        self.assertEqual(live.choose("sell", uid), dict(name="sell", uid=uid))
+
+    def test_empty_equipped_slot_disputes_both_new_copies_beside_summon(self):
+        for style in RULES:
+            for change in ("stable", "move", "gain", "loss"):
+                for slot in (2, 3):
+                    with self.subTest(style=style, change=change, slot=slot):
+                        live, old, result = self.summon_scan(style, change, "twins")
+                        original = old["track"]["hand"][0]
+                        self.assertTrue(live.gd.is_golden(original["id"]))
+                        self.assertEqual(original["items"], [HAMMER])
+                        self.assertIsNone(live.track.hand[0])
+                        self.assertTrue({"hand:2", "hand:3"}.issubset(result["newPiecesAt"]))
+                        pair = [live.track.hand[i] for i in (2, 3)]
+                        self.assertEqual(len({p.uid for p in pair}), 2)
+                        self.assertEqual({p.id for p in pair}, {live.gd.base_id_of(original["id"])})
+                        uid = live.track.hand[slot].uid
+                        with self.assertRaisesRegex(ValueError, "身份冲突"):
+                            live.choose("sell", uid)
+                        expected = {p.uid: live.style["core"][0] for p in pair}
+                        self.assertEqual(result["coreConflicts"], expected)
+                        self.assertEqual(live.core_conflicts, expected)
+
+    def test_lost_elite_and_new_namesakes_respect_existing_identities(self):
+        for style in RULES:
+            core = STYLES_BY_ID[style]["core"][0]
+            cid = card(core, 0)["id"]
+            # Purchases 2/3/4 yield two normals, an elite, or an elite plus a normal.
+            # Every subsequent sale proposal starts from a fresh tracker.
+            cases = (
+                # scenario, purchases, normal slots, disputed slots
+                ("vacant", 3, (2, 3), (2, 3)),
+                ("located", 3, (9, 3), (9,)),
+                ("stableNormal", 4, (8, 3), (3,)),
+                ("sameRank", 2, (2, 3), ()),
+                ("eliteMoved", 3, (2, 3), ()),
+            )
+            for case, purchases, slots, disputed in cases:
+                for target in slots:
+                    with self.subTest(style=style, case=case, target=target):
+                        live = roster(MODES[1], style, False, [], fixture=JointSelection)
+                        prepare_joint(live)
+                        live.model_state["self"]["board"][0]["id"] = card("杰克", 0)["id"]
+                        live.track = Track(live.gd)
+                        live.track.calibrate(live.model_state)
+                        offer = dict(kind="chess", id=cid, sold=False, price=CHESS[cid]["price"])
+                        for _ in range(purchases):
+                            self.assertTrue(live.track.apply(ACT["BUY"], dict(self=dict(shop=dict(slots=[offer])))))
+                        old = _before_scan(live)
+                        source = old["track"]["hand"][9]
+                        self.assertEqual(live.gd.is_golden(source["id"]), purchases >= 3)
+                        observed = live.track.to_screen()["self"]
+                        observed["hand"] = [dict(id=cid) if i in slots else None for i in range(10)]
+                        if case == "eliteMoved":
+                            observed["hand"][6] = dict(id=source["id"])
+                        result = self.scan(live, old, observed, shop=True)
+                        hand = live.track.hand
+                        if case == "stableNormal":
+                            self.assertEqual(hand[8].uid, old["track"]["hand"][8]["uid"])
+                        elif case == "eliteMoved":
+                            self.assertEqual(hand[6].uid, source["uid"])
+                        if case == "vacant":
+                            self.assertIsNone(hand[9])
+                            self.assertEqual(set(result["newPiecesAt"]), {"hand:2", "hand:3"})
+                        uid = hand[target].uid
+                        if target in disputed:
+                            with self.assertRaisesRegex(ValueError, "身份冲突"):
+                                live.choose("sell", uid)
+                        else:
+                            self.assertEqual(live.choose("sell", uid), dict(name="sell", uid=uid))
+                        self.assertEqual(result.get("coreConflicts", {}), {hand[i].uid: core for i in disputed})
 
     def reread(self, style, case, *, elite_spare=False, previous_round=False):
         field = case in ("single", "board", "swap")

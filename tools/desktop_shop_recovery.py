@@ -7,6 +7,7 @@ from copy import copy
 
 from desktop_rescan_budget import full_window
 import desktop_shop_field
+import desktop_shop_window
 
 _AREAS = {"board", "hand", "temp"}
 
@@ -307,6 +308,79 @@ def _rescan_conflicts(live, before, view, result):
                 live._reserve_origins = origins
 
 
+def _reserve_pair(live, view):
+    """Snapshot only an existing disputed normal pair, never a prior turn's plan."""
+    origins=getattr(live,"_reserve_origins",None)
+    conflicts=getattr(live,"core_conflicts",None)
+    if not origins or not conflicts or len(conflicts)<2:
+        return None
+    state=live.state
+    if (not live.a.multi or live.req.get("mode")!="joint" or live.style.get("status")!="rules"
+            or state.holdings_round not in (state.round-1,state.round)
+            or state.mode_id!=live.gd.mode_id or state.stage_id!=view["match"].get("stageId")
+            or state.round!=view["match"].get("round") or type(state.actions) is not int
+            or view.get("config",{}).get("modeId") not in (None,state.mode_id)
+            or not state.band_id or view["self"].get("bandId") not in (None,state.band_id)):
+        return None
+    from desktop_core_guard import _name, _variant
+    chess=live.gd.raw["chess"]
+    before=live.track.to_screen(include_overflow=True)["self"]
+    hand=before["hand"]
+    pair=[p for p in hand if p and p["uid"] in conflicts]
+    if (len(hand)!=10 or len(pair)!=2 or pair[0]["id"]!=pair[1]["id"]
+            or any(p and p["uid"] in conflicts for p in before["board"]+before["temp"])):
+        return None
+    name=_name(chess,pair[0])
+    variant=_variant(chess,pair[0])
+    origin=(live.track,state.game,state.mode_id,state.band_id,name)
+    if (not variant or variant[1] or name not in live.style["core"]
+            or any(p.get("kind")!="chess" or p.get("items")!=[] or conflicts[p["uid"]]!=name
+                   or origins.get(p["uid"])!=origin for p in pair)):
+        return None
+    return origin,state.round,state.stage_id,state.actions,live.style["id"],before,pair
+
+
+def _carry_pair(live,view,baseline,result):
+    """Retain ambiguity across one atomic hand + field read, not a transaction."""
+    origin,rnd,stage,actions,style,before,pair=baseline
+    tracker,game,mode,band,name=origin
+    state=live.state
+    if (tracker is not live.track or (game,mode,band,rnd,stage,actions,style)!=(
+            state.game,state.mode_id,state.band_id,state.round,state.stage_id,state.actions,live.style["id"])
+            or state.holdings_round!=rnd or state.dirty_areas or live.facts.get("holdingsApplied") is not True
+            or result.get("applied") is False or result.get("boardSource")!="screen"
+            or not {"hand","board"}.issubset(result.get("reads",{}))
+            or view["match"].get("round")!=rnd or view["match"].get("stageId")!=stage):
+        return
+    after=tracker.to_screen(include_overflow=True)["self"]
+    if (len(after["hand"])!=10 or before["board"]!=after["board"] or before["temp"]!=after["temp"]
+            or any(old and new and old!=new for old,new in zip(before["hand"],after["hand"]))):
+        return
+    def held(roster):
+        return [p for k in ("board","hand","temp") for p in roster[k] if p]
+    old,new=held(before),held(after)
+    for roster in (old,new):
+        ids=[p["uid"] for p in roster]
+        if any(type(uid) is not int or uid<=0 for uid in ids) or len(set(ids))!=len(ids):
+            return
+    previous={p["uid"]:p for p in old}
+    current={p["uid"]:p for p in new}
+    lost=previous.keys()-current.keys()
+    added=current.keys()-previous.keys()
+    if (lost!={p["uid"] for p in pair} or len(added)!=2 or min(added)<=max(previous)
+            or any(previous[u]!=current[u] for u in previous.keys() & current.keys())
+            or any(live.core_conflicts.get(u)!=name or live._reserve_origins.get(u)!=origin for u in lost)
+            or any(u in live.core_conflicts or current[u].get("kind")!="chess" or current[u]["id"]!=pair[0]["id"]
+                   or current[u].get("items")!=[] or current[u].get("boughtRound") for u in added)):
+        return
+    # Preserve the old UIDs for the existing checked-roster expiry path. Never
+    # assert which card was the original elite, or generate a sale/ready input.
+    for uid in sorted(added):
+        live.core_conflicts[uid]=name
+        live._reserve_origins[uid]=origin
+    result["coreCarry"]=dict(removed=sorted(lost),protected=sorted(added))
+
+
 class ShopRecovery:
     """Keep a stale roster out of the policy until the native ledger commits."""
     _shop_rescan = None
@@ -358,7 +432,11 @@ class ShopRecovery:
     def refresh_holdings(self, s, board, **kwargs):
         desktop_shop_field.invalidate(self)
         if self._shop_rescan is None:
-            return super().refresh_holdings(s, board, **kwargs)
+            pair=_reserve_pair(self,s)
+            result=super().refresh_holdings(s,board,**kwargs)
+            if pair:
+                _carry_pair(self,s,pair,result)
+            return result
         self.guard.check()
         self._check_shop_rescan(s)
         from desktop_recovery import _remaining
@@ -440,6 +518,30 @@ class ShopRecovery:
         if getattr(self, "_shop_field_move", None) is not None or (row.get("alphaArk") or {}).get("shopField"):
             desktop_shop_field.before_move(self)
         return super().io_move()
+
+    def io_buy(self):
+        desktop_shop_window.dispatch(self, "buy")
+        return super().io_buy()
+
+    def io_refresh(self):
+        desktop_shop_window.dispatch(self, "refresh")
+        return super().io_refresh()
+
+    def io_level(self):
+        desktop_shop_window.dispatch(self, "level")
+        return super().io_level()
+
+    def io_freeze(self):
+        desktop_shop_window.dispatch(self, "freeze")
+        return super().io_freeze()
+
+    def io_equip(self):
+        desktop_shop_window.dispatch(self, "equip")
+        return super().io_equip()
+
+    def io_destroy(self):
+        desktop_shop_window.dispatch(self, "destroy")
+        return super().io_destroy()
 
     def io_ready(self):
         if (getattr(getattr(self, "_shop_field_end", None), "row", None) is not None
