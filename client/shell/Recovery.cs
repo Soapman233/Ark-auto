@@ -6,6 +6,81 @@ namespace ArkAuto;
 
 internal static partial class Recovery
 {
+    // A UI can outlive its package directory. This is a non-blocking
+    // preflight only. The worker owns the exclusive handle through shutdown.
+    private static IEnumerable<string> LocalRuntimes()
+    {
+        using var current=Process.GetCurrentProcess();
+        foreach(var python in Process.GetProcessesByName("python")){
+            string? image=null;
+            using(python){
+                try {
+                    if(python.SessionId==current.SessionId)image=python.MainModule?.FileName;
+                } catch(Exception ex) when(ex is InvalidOperationException or System.ComponentModel.Win32Exception){
+                    // Exited or not accessible. Never identify a worker by its name alone.
+                }
+            }
+            if(image!=null)yield return image;
+        }
+    }
+
+    internal static void CheckWorkerAvailable(string? localAppData=null,IEnumerable<string>? runtimes=null)
+    {
+        var home=localAppData??Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if(!Path.IsPathFullyQualified(home))
+            throw new InvalidOperationException("无法定位用户任务目录，未开始接管。");
+        try {
+            var folder=Directory.CreateDirectory(Path.Combine(home,"ArkAuto"));
+            using var guard=File.Open(Path.Combine(folder.FullName,"worker.lock"),
+                                      FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
+            // Older portable builds only know the lock beside their runtime.
+            // Probe that file, not the command line or the user's game data.
+            const string suffix=@"\.runtime\ark-full\ArkHarness\runtime\python.exe";
+            foreach(var image in runtimes??LocalRuntimes()){
+                if(!Path.IsPathFullyQualified(image)||!image.EndsWith(suffix,StringComparison.OrdinalIgnoreCase))continue;
+                var path=Path.Combine(image[..^suffix.Length],"runs/desktop/worker.lock");
+                if(File.Exists(path)){
+                    using var prior=File.Open(path,FileMode.Open,FileAccess.Read,FileShare.None);
+                }
+            }
+        } catch(IOException ex) when((ex.HResult & 0xffff) is 32 or 33) {
+            throw new InvalidOperationException("另一任务尚未退出。请先在原窗口停止任务，退出后重新读取本局。",ex);
+        } catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
+            throw new InvalidOperationException("无法核对任务锁，请检查用户目录的读写权限。",ex);
+        }
+    }
+
+    internal static void BindOwner(JsonObject request)
+    {
+        using var process=Process.GetCurrentProcess();
+        request["ownerPid"]=process.Id;
+        request["ownerCreatedUtcFileTime"]=process.StartTime.ToUniversalTime().ToFileTimeUtc();
+    }
+
+    // Do not label another session's receipt as ours when adding UI fields.
+    internal static JsonObject CheckSession(JsonObject status,string expected)
+    {
+        if(status.Count==0||status["session"] is JsonValue id&&
+            id.TryGetValue<string>(out var actual)&&actual==expected)return status;
+        return new JsonObject{["state"]="unknown",["session"]=expected,["unverified"]=true,
+            ["message"]="无法核对运行记录的任务编号，请核对原窗口与本局记录。"};
+    }
+
+    internal static JsonObject CheckHistory(JsonObject status,JsonObject request,string session)
+    {
+        status=CheckSession(status,session);
+        // Check the actual receipt before the view adds request metadata. Earlier
+        // start errors can lack optional fields, a completion must carry its own.
+        foreach(var key in new[]{"device","mode","clientVersion","buildId"}){
+            if(status[key]==null&&status["state"]?.ToString()!="done")continue;
+            if(status[key] is JsonValue value&&value.TryGetValue<string>(out var actual)&&
+                !string.IsNullOrWhiteSpace(actual)&&JsonNode.DeepEquals(status[key],request[key]))continue;
+            return new JsonObject{["session"]=session,["state"]="unknown",["unverified"]=true,
+                ["message"]="运行回执与启动信息不一致，请核对设备和版本。"};
+        }
+        return status;
+    }
+
     public static string Marker(string root,string device)=>Path.Combine(root,".runtime",device=="pc"?"STOP-PC":"STOP-MUMU");
     public static IEnumerable<string> Sessions(string runs)=>Directory
         .EnumerateDirectories(runs,"*",new EnumerationOptions{AttributesToSkip=FileAttributes.ReparsePoint})
@@ -23,6 +98,7 @@ internal static partial class Recovery
     {
         if(status["state"]?.ToString() is not (null or "starting" or "running"))return;
         var path=Path.Combine(dir,"status.json");
+        status["session"]??=Path.GetFileName(dir);
         status["state"]=stopped?"stopped":"interrupted";
         status["message"]=stopped?"已按请求停止。":"控制进程已退出，未收到结算回执。";
         status["recoveredAt"]=DateTimeOffset.Now.ToString("O");

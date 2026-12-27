@@ -358,8 +358,20 @@ internal sealed class Controller
     JsonObject StartWorker(JsonObject p,JsonObject req)
     {
         if(smoke||!Equipped)throw new InvalidOperationException("当前无法启动接管。");
+        // Shared by normal, training and prewarmed starts. Do this before
+        // consuming an unlock or creating a session, including on UAC paths.
+        try {
+            Recovery.CheckWorkerAvailable();
+            Recovery.BindOwner(req);
+        } catch {
+            verified=null;
+            throw;
+        }
         var device=req["device"]!.GetValue<string>();
-        if(!Recovery.Reconcile(root))throw new Exception("上一次任务尚未退出或停止标记仍在恢复，请稍后再试。");
+        if(!Recovery.Reconcile(root)){
+            verified=null;
+            throw new Exception("无法确认上次任务已退出或恢复停止标记。请检查旧窗口和运行记录，保持停止状态。");
+        }
         var marker=Marker(device);
         var unlock=File.Exists(marker);
         if(unlock&&p["unlock"]?.GetValue<bool>()!=true)throw new Exception("仍有停止标记，请重新读取本局并确认解除。");
@@ -383,7 +395,13 @@ internal sealed class Controller
             var started=worker;
             started.Exited+=(_,_)=>{
                 if(window.Dispatcher.HasShutdownStarted)return;
-                try {window.Dispatcher.BeginInvoke(()=>{if(worker==started)Status();});}
+                try {window.Dispatcher.BeginInvoke(()=>{
+                    if(worker!=started)return;
+                    try {Status();}
+                    catch(Exception e) when(e is IOException or UnauthorizedAccessException) {
+                        // Keep ownership until the next poll retries the recovery write.
+                    }
+                });}
                 catch(InvalidOperationException) { /* Window already closed. */ }
             };
             started.EnableRaisingEvents=true;
@@ -393,7 +411,7 @@ internal sealed class Controller
             if(worker!=null)Stop();
             else {
                 Restore();
-                Save(Path.Combine(RunDir,"status.json"),new JsonObject{["state"]="error",["message"]=ex.Message});
+                Save(Path.Combine(RunDir,"status.json"),new JsonObject{["session"]=session,["state"]="error",["message"]=ex.Message});
             }
             throw;
         }
@@ -415,11 +433,24 @@ internal sealed class Controller
     {
         // Check exit first so a final receipt written during polling cannot be replaced.
         var exited=worker?.HasExited==true;
-        var status=session==null?new JsonObject():Read(Path.Combine(RunDir,"status.json")) as JsonObject??new();
+        var status=new JsonObject();
+        if(session!=null){
+            var path=Path.Combine(RunDir,"status.json");
+            var row=Read(path) as JsonObject;
+            if(exited&&row==null&&File.Exists(path)){
+                // The final atomic replacement may have raced the first read.
+                // Never replace an unreadable settlement with an invented interruption.
+                row=Read(path) as JsonObject??new JsonObject{
+                    ["session"]=session,["state"]="unknown",["unverified"]=true,
+                    ["message"]="任务已退出，暂时无法读取结束记录。请打开运行记录核对。"};
+            }
+            if(row!=null)status=row;
+        }
+        if(session!=null)status=Recovery.CheckSession(status,session);
         if(worker!=null&&exited){
-            worker.Dispose();worker=null;
             Restore();
             Recovery.Interrupt(RunDir,status,stopping);
+            worker.Dispose();worker=null;
         }
         status["session"]=session;
         status["active"]=worker!=null;
@@ -435,6 +466,8 @@ internal sealed class Controller
         foreach(var dir in Recovery.Sessions(runs).Take(50)){
             if(Read(Path.Combine(dir,"request.json")) is not JsonObject req)continue;
             var record=Read(Path.Combine(dir,"status.json")) as JsonObject??new();
+            if(req["session"]?.ToString()!=Path.GetFileName(dir))continue;
+            record=Recovery.CheckHistory(record,req,Path.GetFileName(dir));
             foreach(var k in new[]{"session","mode","device","clientVersion","buildId","start"})record[k]=req[k]?.DeepClone();
             if(req["squad10"] is JsonValue model&&model.TryGetValue<bool>(out var enabled)&&enabled)
                 record["squad10Requested"]=true;
@@ -445,7 +478,7 @@ internal sealed class Controller
             else record["style"]=req["style"]?.DeepClone();
             if(dir!= (session==null?"":RunDir)||worker==null) {
                 if(record["state"]?.ToString() is not ("stopped" or "done" or "error" or "interrupted")){
-                    record["state"]="unknown";record["message"]="没有收到结束回执";
+                    record["state"]="unknown";record["message"]??="没有收到结束回执";
                 }
             }
             list.Add(record);

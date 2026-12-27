@@ -340,6 +340,19 @@ public partial class Shell
         Log($"回放 {info["label"]} 第 {info["round"]} 回合，未连接设备。");
         Log("推荐 "+Val(Best?["style"],"name")+"　"+Words(Values(Best?["reasons"])),"ok");
     }
+    static string HistoryNotice(JsonNode? row){
+        if(row is not JsonObject record||Unverified(record))
+            return "无法核实这条回执，请核对原窗口与本局记录。";
+        var message=ReportText(record,"message");
+        if(ReportText(record,"state")!="done")return message;
+        if(ReportText(record,"outcome") is not ("completed" or "interrupted" or "unknown"))
+            message="结算结果待核对，请查看本局记录。";
+        if(record["stopReason"]==null)return message;
+        var reason=ReportText(record,"stopReason").Trim();
+        if(reason.Length==0)reason="停止原因不明，请核对本局";
+        if(message.Contains(reason,StringComparison.Ordinal))return message;
+        return message.Length==0?reason:reason+"\n"+message;
+    }
     void Records(){
         var panel=new StackPanel();
         panel.Children.Add(Label("历史回放",15,true));
@@ -423,7 +436,7 @@ public partial class Shell
             if(r["styleSummary"]!=null)panel.Children.Add(Label(Val(r,"styleSummary"),13,false,"Text",4));
             if(r["rewardBiases"]!=null)panel.Children.Add(Label($"免费招募改选 {r["rewardBiases"]}　异常重读 {r["recoveries"]??0}",12,false,"Muted",4));
             if(r["pivot"] is JsonObject turn)panel.Children.Add(Label($"第 {turn["round"]} 回合转为 {Val(styles.FirstOrDefault(s=>Val(s,"id")==Val(turn,"target")),"name")}　已有 {Words(Values(turn["held"]),"、")}"));
-            panel.Children.Add(Label(Val(r,"message"),13,false,"Muted",4));
+            panel.Children.Add(Label(HistoryNotice(r),13,false,Unverified(r)||r["stopReason"]!=null?"Warning":"Muted",4));
             if(Equipped&&Val(r,"mode")=="joint")AddJointAudit(panel,Val(r,"session"));
             panel.Children.Add(Divider(8));
         }

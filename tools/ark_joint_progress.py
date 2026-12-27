@@ -142,11 +142,14 @@ def assess(folder, version, build=None, *, check_entry=False):
         # can only qualify through an opening it actually offers.
         from desktop_briefing import requested, STANDARD
         playable = _briefing_styles()
+        bound_owner = tuple(map(int,version.lstrip("v").split("."))) >= (0,6,1)
         for request, report in zip(requests, data, strict=True):
             try:
                 # Controller.BriefingRequest has no prior map, round or commander.
                 # These switches are either omitted or JSON false in a real request.
                 supported = (report["modeId"] == STANDARD and requested(request)
+                             and (not bound_owner or all(type(request.get(key)) is int and request[key] > 0
+                                  for key in ("ownerPid","ownerCreatedUtcFileTime")))
                              and request.get("style") in playable
                              and type(request.get("boardEvidence", False)) is bool
                              and all(request.get(k) is None for k in ("round","commander","modeId","stageId"))

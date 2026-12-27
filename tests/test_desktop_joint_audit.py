@@ -1,4 +1,5 @@
 """Synthetic log fixtures and read-only negative controls. No device imports."""
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 import gzip
 import json
@@ -11,7 +12,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT",ROOT)) / "tools"))
-from desktop_joint_audit import (MODES, _deployment_fallback, _early_layout, _settlement,
+from desktop_joint_audit import (MODES, _deployment_fallback, _early_layout, _round, _settlement,
                                  audit_session, audit_sessions, native_events, prep_limit)
 from desktop_joint import scan_window
 
@@ -310,6 +311,135 @@ class AuditTests(unittest.TestCase):
         report = s.run()
         self.assertIn("lateReady",report["rounds"][0]["flags"])
         self.assertFalse(report["accepted"])
+
+    def ready_061(self, *, before=21, elapsed=1250, hud=(21, 21), budget=20500,
+                  initial=None, confirm=None, wrong_task=None, strict=True, preceding=(), rank=False):
+        """Millisecond lifecycle events, including the click origin at 500 ms."""
+        mode = "mode_multi_funny"
+        view = dict(config=dict(modeId=mode), match=dict(stageId="map", round=3),
+                    self=dict(deployCount=1, deployCap=8, board=[dict(kind="chess", uid=2)], canReady=True))
+        proof = dict(round=3, signal="Battle.InProgress", modeId=mode, hudSeconds=list(hud),
+                     clickBudgetMs=budget, clicks=1, confirmedPrompt=confirm is not None)
+        timing = dict(beforeSec=before, elapsedMs=elapsed)
+        if initial is not None:
+            timing["initialBeforeSec"] = initial
+        end = START + elapsed/1000
+        rows = [dict(t=end, decision="starting battle", round=3, readyTiming=timing),
+                dict(t=end+.01, round=3, decision="prep", action="ready", command=dict(name="ready"),
+                     commandId="R3", decisionSource="clock", state=view, timeLeftSec=21, reserveSec=30,
+                     result=dict(readyProof=proof, startedRound=3, submitted=True))]
+        if rank:
+            board = dict(modeId=mode, bandId="band_bonus", stageId="map", round=3, deployed=1,
+                         cap=8, lp=25, funds=10, canReady=True)
+            rows[1] = dict(t=end+.01, mode="auto", round=3, screen="preparation", timeLeftSec=21,
+                           decision="prep recovery",
+                           result=dict(reason="rank_unverified", continuation="ready", inputReplayed=False,
+                                       deployed=1, ready=rows[1]["result"], verifiedBoard=board))
+        steps = [("ReadyOnce", 125, None), ("ClickReady", 500, [1192, 121])]
+        if confirm is not None:
+            steps.append(("ConfirmReady", confirm, [960, 483]))
+        steps.append(("ReadySubmitted", elapsed, None))
+        actions, done, starts = [], {}, {}
+        for idx, (step, ms, point) in enumerate(steps, 1):
+            name, task, t = "Battle."+step, 78 if step == wrong_task else 77, START+ms/1000
+            node = dict(name=name, action_id=idx)
+            actions.append((t, dict(node, action="Click" if point else "DoNothing", success=True,
+                                    detail={"point": point} if point else {})))
+            starts[idx] = [(t, dict(node, task_id=task, reco_id=idx, parent=dict(kind="node", id=idx)))]
+            done[idx] = [(t, dict(node, completed=True, node_id=idx, reco_id=idx), task)]
+        return _round(3, [*preceding, *rows], [START+.5], Counter(), require_proof=True, mode=mode, require_identity=True,
+                      require_candidates=True, native_ready=(actions, done, starts, "adb"), strict_ready=strict)
+
+    def test_ready_061_rank_needs_current_calibration(self):
+        # Same fields as an unapplied board scan. The dirty path logs a summary too.
+        reads = dict(board="initial calibration", hand="initial calibration", temp="initial calibration")
+        unit = dict(row=9, col=8, kind=None, name="温蒂", id=None, baseId="chess_char_4_05_a",
+                    candidateIds=["chess_char_4_05_a", "chess_char_4_05_b"], facing="RIGHT")
+        details = dict(applied=False, reads=reads, unresolvedBoard=[unit],
+                       issues=["board:9,8: exact identity unresolved"])
+        scan = dict(t=START-.5, mode="auto", screen="preparation", decision="calibration", round=3, result=details)
+        summary = dict(applied=False, reads=reads, scanMs=2100)
+        dirty = dict(scan, t=START-.4, decision="holdings refresh", result=summary)
+        for preceding in ([scan], [scan, dirty]):
+            valid = self.ready_061(rank=True, preceding=preceding)
+            self.assertEqual(valid["flags"], [])
+            self.assertTrue(valid["readyReceipt"])
+            self.assertEqual(valid["readyTask"], 77)
+        self.assertEqual(self.ready_061(rank=True, strict=False)["flags"], [])
+        cases = [[], [dirty], [dict(scan, round=2)], [dict(scan, t=START+.3)],
+                 [dict(scan, screen="battle")], [dict(scan, commandId="new-command")],
+                 [scan, dict(dirty, round=2)], [scan, dict(dirty, result=dict(summary, applied=True))],
+                 [scan, dict(dirty, result=dict(summary, reads=dict(board="fresh")))],
+                 [scan, dict(dirty, decision="prep start")], [scan, dirty, dirty]]
+        for change in (dict(applied=True), dict(reads={}), dict(issues=[]),
+                       dict(issues=details["issues"] + ["hand identity unresolved"]),
+                       dict(issues=["board:9,9: exact identity unresolved"]), dict(unresolvedBoard=[]),
+                       dict(unresolvedBoard=[unit, unit])):
+            cases.append([dict(scan, result=dict(details, **change))])
+        for change in (dict(id=unit["baseId"]), dict(kind="token"), dict(name=""), dict(row=True),
+                       dict(candidateIds=[unit["baseId"], "chess_char_4_04_b"]),
+                       dict(candidateIds=[unit["baseId"], unit["baseId"]])):
+            cases.append([dict(scan, result=dict(details, unresolvedBoard=[dict(unit, **change)]))])
+        for idx, preceding in enumerate(cases):
+            with self.subTest(case=idx):
+                report = self.ready_061(rank=True, preceding=preceding)
+                self.assertIn("recoveryBoard", report["flags"])
+                self.assertFalse(report["readyReceipt"])
+                self.assertIsNone(report["readyTask"])
+
+    def test_ready_061_breaks_interrupt(self):
+        for i, kind in enumerate(("disconnect", "unresolved mimic recruit")):
+            event = dict(t=START-.25, mode="auto", screen="preparation", decision=kind, round=3)
+            report = self.ready_061(preceding=[event])
+            self.assertIn("roundInterrupted", report["flags"])
+            self.assertFalse(report["readyReceipt"])
+            self.assertIsNone(report["readyTask"])
+            for worker_only in (True, False):
+                with self.subTest(decision=kind, worker_only=worker_only):
+                    session = self.example(f"break{i}-{worker_only}", device="adb")
+                    if worker_only:
+                        self.assertTrue(session.run()["accepted"])
+                        with (session.path/"worker.log").open("a", encoding="utf8") as stream:
+                            stream.write(json.dumps(event)+"\n")
+                        audit = audit_session(session.path)
+                        self.assertIn("workerMismatch", audit["flags"])
+                    else:
+                        session.rows.insert(-1, dict(event, t=session.rows[-1]["t"]-1, round=14))
+                        audit = session.run()
+                        self.assertNotIn("workerMismatch", audit["flags"])
+                    self.assertIn("interruption", audit["flags"])
+                    self.assertFalse(audit["accepted"] or audit["continuous"])
+
+    def test_ready_061_deadline_and_confirmation(self):
+        for change in (dict(elapsed=5999), dict(confirm=2500, elapsed=7999)):
+            with self.subTest(change=change):
+                result = self.ready_061(**change)
+                self.assertEqual(result["flags"], [])
+                self.assertEqual(result["readyTask"], 77)
+        for change in (dict(elapsed=6000), dict(elapsed=16865), dict(confirm=2501, elapsed=3000),
+                       dict(confirm=2500, elapsed=8000), dict(wrong_task="ReadySubmitted"),
+                       dict(confirm=900, wrong_task="ConfirmReady"),
+                       dict(confirm=1000, before=4, hud=(4,4), budget=3500)):
+            with self.subTest(change=change):
+                result = self.ready_061(**change)
+                self.assertFalse(result["readyReceipt"])
+                self.assertIsNone(result["readyTask"])
+                self.assertIn("readySequence", result["flags"])
+        self.assertEqual(self.ready_061(elapsed=16865, strict=False)["flags"], [])
+
+    def test_ready_061_budget_and_identity(self):
+        short = dict(hud=(4,4), budget=3500)
+        valid = self.ready_061(**short, before=4, initial=18)
+        self.assertEqual((valid["marginSec"], valid["flags"]), (2.75, []))
+        self.assertEqual(self.ready_061(**short, before=4, elapsed=3999)["flags"], [])
+        for change in (dict(**short, before=18), dict(**short, before=18, elapsed=4010),
+                       dict(**short, before=4, elapsed=4000), dict(**short, before=4, initial=4),
+                       dict(**short, before=3.49), dict(hud=(4,4), budget=3950, before=4.45)):
+            with self.subTest(change=change):
+                result = self.ready_061(**change)
+                self.assertFalse(result["readyReceipt"])
+                self.assertIn("readySequence", result["flags"])
+        self.assertEqual(self.ready_061(**short, before=18, strict=False)["flags"], [])
 
     def unsent(self, name, device="adb"):
         s = self.with_ready_identity(self.example(name,device=device,scan=False),"v0.5.4")
@@ -940,6 +1070,26 @@ class AuditTests(unittest.TestCase):
                 s = self.example(str(i))
                 change(s)
                 self.assertFalse(s.run()["accepted"])
+
+    def test_battle_wait_cannot_be_backfilled_by_later_ready(self):
+        def wait(rnd,at):
+            return dict(mode="auto",decision="waiting for battle result",screen="battle",t=START+at,round=rnd)
+        for device in ("pc","adb"):
+            s = self.example(device,device=device)
+            s.rows[5:5] = [wait(1,40), wait(1,42)]
+            self.assertTrue(s.run()["accepted"])
+            s.rows.insert(7,wait(3,170))
+            result = s.run()
+            self.assertFalse(result["continuous"])
+            self.assertIn("receiptOrder", result["flags"])
+            s.rows.pop(7)
+            s.rows.insert(8,wait(2,198.005))
+            self.assertIn("receiptOrder", s.run()["flags"])
+            s.rows.pop(8)
+            self.assertTrue(s.run()["accepted"])
+            with (s.path/"worker.log").open("a",encoding="utf8") as log:
+                log.write(json.dumps(wait(14,1431))+"\n")
+            self.assertIn("workerMismatch", audit_session(s.path)["flags"])
 
     def test_mixed_sessions_and_aborts(self):
         for i, change in enumerate((

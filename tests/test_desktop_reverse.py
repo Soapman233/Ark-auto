@@ -421,6 +421,9 @@ class TestReverse(unittest.TestCase):
             s.sold(LOGOS)
             s.state.sold_bases.append(LOGOS)
             self.assertEqual(s.own["funds"], sold)
+            if after == 15:
+                self.assertEqual(s.step(), dict(name="refresh"))
+                s.receipt(s.control("refresh"))
         s.step()
         self.assertEqual((s.reverse.trades, s.reverse.profit), (2, 0))
 

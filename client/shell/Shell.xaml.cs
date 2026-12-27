@@ -65,6 +65,7 @@ public partial class Shell : Window
             Width=Math.Min(Width,area.Width);Height=Math.Min(Height,area.Height);
         }
         StateChanged+=(_,_)=>{
+            ClearHandoffBadge();
             MaxBtn.Content=WindowState==WindowState.Maximized?"\uE923":"\uE922";
             Frame.Margin=WindowState==WindowState.Maximized?new Thickness(7):new Thickness(0);
         };
@@ -172,7 +173,7 @@ public partial class Shell : Window
         After.IsEnabled=!Replay&&!Guided;
         WaitJoint.Visibility=CanWaitJoint&&!running?Visibility.Visible:Visibility.Collapsed;
         WaitJoint.IsEnabled=!running&&!busy&&!stopping&&Equipped;
-        JointHint.Visibility=awaitingJoint&&running?Visibility.Visible:Visibility.Collapsed;
+        JointHint.Visibility=awaitingJoint&&running&&!stopRequested?Visibility.Visible:Visibility.Collapsed;
         foreach(var n in navigation.Values)n.IsEnabled=!busy&&!running;
         Start.IsEnabled=!stopping&&!busy;
         ThemeButton.IsEnabled=!busy&&!running;
@@ -306,10 +307,13 @@ public partial class Shell : Window
         finally {busy=false;Buttons();}
     }
     async void StartClick(object sender,RoutedEventArgs e){
-        if(busy||stopping||preview)return;
+        if(busy||stopping||preview||closing)return;
         if(running){
-            stopping=true;Buttons();Log(awaitingJoint?"已请求停止等待。":"已请求停止，将保留当前对局。");
-            try{await Call("stop");}catch(Exception ex){stopping=false;Buttons();Log(ex.Message,"warn");}
+            stopRequested=stopping=true;Buttons();LampState("正在停止");
+            Log(awaitingJoint?"已请求停止等待。":"已请求停止，将保留当前对局。");
+            try{await Call("stop");}catch(Exception ex){
+                stopping=false;Buttons();LampState("待核对");Log("停止请求未能确认，请核对任务状态。"+ex.Message,"warn");
+            }
             return;
         }
         if(Replay){Reset();return;}
@@ -328,22 +332,26 @@ public partial class Shell : Window
         if(style==null||closing)return;
         busy=true;Buttons();
         try{
-            var result=(await Call("start",new JsonObject{["device"]=Device,["token"]=target,["mode"]=Val(live,"mode"),
+            var mode=Val(live,"mode");
+            var result=(await Call("start",new JsonObject{["device"]=Device,["token"]=target,["mode"]=mode,
                 ["style"]=style,["confirm"]=true,["unlock"]=unlock,["allowPivot"]=allowPivot,["preferReward"]=preferReward,
                 ["reverse"]=reverse,["boardEvidence"]=boardEvidence,["squad10"]=squad10,["alliance13"]=alliance13}))!.AsObject();
-            running=Flag(result,"active");lastReport="";
-            Log("本局选择 "+Val(FindStyle(style),"name")+"。");
+            TrackRun(result,mode);
+            Log("本局选择 "+Val(ReportStyle(style),"name")+"。");
             if(squad10)Log("已请求 squad-10。实际评分和采纳情况见本局记录。");
             if(alliance13)Log("已开启 13 流派试评，建议仅写入运行记录。");
             if(reverse)Log("本局已请求自动搭阵与电表倒转。买卖核实后计入运行记录。");
-            if(running){CoreLine.Text="";LampState("接管中",true);poll.Start();}
-            else {Log(Val(result,"message"),"warn");LampState("已停止");}
-        }catch(Exception ex){Log(ex.Message,"warn");LampState("启动中断");}
+            if(!running){await FinishRun(result);return;}
+            CoreLine.Text="";poll.Start();
+            if(Unverified(result)||!ReportFlag(result,"active"))ShowHandoff("待核对","未确认控制进程状态，请勿重复启动。");
+            else if(Val(result,"state") is "done" or "error" or "stopped" or "interrupted" or "unknown")LampState("等待退出");
+            else LampState("接管中",true);
+        }catch(Exception ex){ShowHandoff("启动中断",ex.Message+" 请先检查任务状态，勿重复启动。");}
         finally{live=null;busy=false;Buttons();}
     }
     static string ReverseMetrics(JsonNode s) {
         var summary=Val(s,"reverseSummary");
-        if(Val(s,"mode")=="joint"||(!Flag(s,"reverseRequested")&&summary==""&&
+        if(Val(s,"mode")=="joint"||(!ReportFlag(s,"reverseRequested")&&summary==""&&
            (s["reverseTrades"]?.ToString()??"0")=="0"))return "";
         return Words(["倒转已核实 "+(s["reverseTrades"]??0)+" 次买卖",summary],"　");
     }
@@ -356,31 +364,38 @@ public partial class Shell : Window
         return $"{capture}　就绪 {n} 次　超时保护 {s["cutoffs"]??0} 次　重读 {s["recoveries"]??0} 次";
     }
     async Task UpdateStatus(){
-        if(!running)return;
+        if(!running||closing||updatingStatus)return;
+        updatingStatus=true;
         try{
             var s=(await Call("status"))!.AsObject();
-            bool active=Flag(s,"active");
+            if(closing||!running)return;
+            if(s["active"] is not JsonValue flag||!flag.TryGetValue<bool>(out var active))
+                throw new InvalidDataException("缺少有效的进程状态。");
+            if(!active&&!lessonActive){
+                await FinishRun(s);
+                return;
+            }
+            if(!lessonActive&&!CanShowProgress(s))throw new InvalidDataException("控制进程仍在运行，无法核实本次回执。");
             var message=Words([s["round"]!=null?"第 "+Val(s,"round")+" 回合":"",Val(s,"message")]);
-            if(message!=lastReport){Log(message,Val(s,"state")=="error"?"warn":Flag(s,"waitingBriefing")?"ok":"");lastReport=message;}
+            bool pending=active&&Val(s,"state") is ("starting" or "running" or "");
+            if((lessonActive||pending&&!stopRequested)&&message.Length>0&&message!=lastReport){
+                Log(message,Val(s,"state")=="error"?"warn":ReportFlag(s,"waitingBriefing")?"ok":"");lastReport=message;
+            }
             if(lessonActive){
                 RenderLessonStatus(s,active);
                 if(!active)db["records"]=await Call("history");
                 return;
             }
-            if(jointPlan!=null&&active&&RenderJoint(s))return;
-            var finalStyle=Val(s,"style")==""?jointPlan??Id(Current):Val(s,"style");
-            if(jointPlan!=null&&!active){jointPlan=null;awaitingJoint=false;RefreshPlan();}
-            Brief.Text=Val(FindStyle(finalStyle),"name")+"   ·   "+(active?"运行中":"已结束");
-            Desc.Text="操作回执 "+(s["actions"]??0)+"　流派改购 "+(s["biases"]??0)+"　最近推理 "+(s["inferMs"]?.ToString()??"—")+" ms";
-            CoreLine.Text=Words([ReverseMetrics(s),Val(s,"squad10Summary"),Val(s,"alliance13Summary"),SessionMetrics(s),Val(s,"styleSummary"),preferReward?"免费招募改选 "+(s["rewardBiases"]??0):""],"\n");
-            if(!active){
-                bool settled=!stopping&&Val(s,"state")=="done";
-                poll.Stop();running=stopping=awaitingJoint=false;
-                LampState(settled?(Val(s,"outcome") switch {
-                    "interrupted"=>"模拟中断","completed"=>"已结算",_=>"结果待核对"
-                }):"已停止");Buttons();db["records"]=await Call("history");
-                if(settled)AfterSettlement();
+            if(jointPlan!=null&&RenderJoint(s))return;
+            LampState(stopRequested?"正在停止":pending?"接管中":"等待退出",pending&&!stopRequested);
+            RenderRunDetails(s,true);
+        }catch(Exception ex){
+            if(lastReport!=ex.Message){
+                lastReport=ex.Message;
+                awaitingJoint=false;Buttons();
+                LampState("待核对");
+                Log("任务状态读取失败，尚未确认退出。请勿重复操作。"+ex.Message,"warn");
             }
-        }catch(Exception ex){if(lastReport!=ex.Message){lastReport=ex.Message;Log(ex.Message,"warn");}}
+        }finally{updatingStatus=false;}
     }
 }

@@ -69,6 +69,70 @@ def populate(root, device, hidden=None, *, with_supply=False):
 
 
 class JointReview(unittest.TestCase):
+    def test_061_review_rejects_stale_margin_despite_matching_status(self):
+        with TemporaryDirectory() as tmp, patch.object(fixture, "MULTI", "mode_multi_funny"):
+            root = Path(tmp)
+            version, build = "v0.6.1", "A"*16
+            populate(root, "adb")
+            for name in NAMES:
+                folder = root/name
+                request = dict(device="adb", token="127.0.0.1:16384", mode="joint", start="jointBriefing",
+                               style="leithanien", clientVersion=version, buildId=build, session=name, ownerPid=1234,
+                               ownerCreatedUtcFileTime=134270000000000001,
+                               allowPivot=False, preferReward=False, boardEvidence=False)
+                (folder/"request.json").write_text(json.dumps(request), encoding="utf8")
+                status = json.loads((folder/"status.json").read_bytes())
+                status.update(clientVersion=version, buildId=build, modeId=fixture.MULTI, supplyPicks=0,
+                              supplyHandoffs=0, minReadyMarginSec=2.5)
+                (folder/"status.json").write_text(json.dumps(status), encoding="utf8")
+                path = folder/"live/alpha-ark/game00/decisions.jsonl"
+                rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+                # ClickReady is 1 second into R1's 2-second Ready, with 3500 ms
+                # remaining. The second observation tightens the initial 38 s.
+                rows[3]["readyTiming"].update(initialBeforeSec=38, beforeSec=4.5)
+                rows[4]["result"]["ready"]["readyProof"]["hudSeconds"] = [5, 4]
+                for row in rows[5:]:
+                    if row["decision"] == "prep":
+                        row["result"]["readyProof"]["clickBudgetMs"] = 18700
+                path.write_text("".join(json.dumps(r)+"\n" for r in rows), encoding="utf8")
+                (folder/"worker.log").write_text("".join(
+                    json.dumps({k:r[k] for k in WORKER_FIELDS if k in r})+"\n" for r in rows), encoding="utf8")
+            clean = progress.assess(root, version, build, check_entry=True)
+            self.assertTrue(clean["reviewCandidate"], clean)
+            self.assertEqual(clean["readySummary"]["leastMargin"]["marginSec"], 2.5)
+            middle = root/NAMES[1]/"status.json"
+            original = json.loads(middle.read_bytes())
+            for flag in (dict(stopReason="focus lost"),dict(unverified=True)):
+                with self.subTest(flag=flag):
+                    middle.write_text(json.dumps(dict(original, **flag)), encoding="utf8")
+                    failed = progress.assess(root, version, build, check_entry=True)
+                    self.assertEqual(failed["lastSessions"], NAMES[2:])
+                    self.assertIn("interruption",failed["failures"][0]["flags"])
+            middle.write_text(json.dumps(original), encoding="utf8")
+            request_path = root/NAMES[1]/"request.json"
+            request = json.loads(request_path.read_bytes())
+            for bad in (dict(ownerPid=0),dict(ownerCreatedUtcFileTime=None),dict(ownerCreatedUtcFileTime=True)):
+                with self.subTest(bad=bad):
+                    request_path.write_text(json.dumps(dict(request,**bad)),encoding="utf8")
+                    failed = progress.assess(root,version,build,check_entry=True)
+                    self.assertEqual(failed["lastSessions"], NAMES[2:])
+                    self.assertIn("unsupportedOpening",failed["failures"][0]["flags"])
+            request_path.write_text(json.dumps(request),encoding="utf8")
+            # Restoring the original budget in both logs cannot outweigh Maa evidence.
+            folder = root/NAMES[1]
+            path = folder/"live/alpha-ark/game00/decisions.jsonl"
+            rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+            rows[3]["readyTiming"] = dict(beforeSec=38, elapsedMs=2000)
+            path.write_text("".join(json.dumps(r)+"\n" for r in rows), encoding="utf8")
+            status = json.loads((folder/"status.json").read_bytes())
+            status.update(minReadyMarginSec=18.5)
+            (folder/"status.json").write_text(json.dumps(status), encoding="utf8")
+            bad = progress.assess(root, version, build, check_entry=True)
+            self.assertFalse(bad["reviewCandidate"])
+            self.assertEqual(bad["lastSessions"], NAMES[2:])
+            self.assertEqual(bad["failures"][0]["rounds"], [1])
+            self.assertEqual(bad["failures"][0]["flags"], ["readySequence", "roundChecks"])
+
     def test_collect_accepts_only_supported_standard_briefings(self):
         # Match Controller.BriefingRequest + StartWorker on the single-file path.
         # Give the extracted path valid PC logs of the *same* standard mode to

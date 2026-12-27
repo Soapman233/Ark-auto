@@ -22,6 +22,31 @@ def _name(chess, piece):
     return (chess.get(piece.get("id")) or {}).get("name")
 
 
+def _variant(chess, piece):
+    """Return a catalog pair and its rank. A shop tier or sale price cannot distinguish variants."""
+    if not piece or piece.get("kind") != "chess":
+        return None
+    cid = piece.get("id")
+    data = chess.get(cid) or {}
+    base, elite, golden = data.get("baseId"), data.get("goldenId"), data.get("isGolden")
+    if (not isinstance(base, str) or not base or not isinstance(elite, str) or not elite
+            or base == elite or type(golden) is not bool or cid != (elite if golden else base)):
+        return None
+    return (base, elite), golden
+
+
+def _downgraded(chess, old, new):
+    """Only a known elite read back as its normal counterpart is a rank conflict."""
+    prior = _variant(chess, old)
+    return bool(prior and prior[1] and _variant(chess, new) == (prior[0], False))
+
+
+def _unique_uid(piece, board, hand):
+    uid = piece.get("uid")
+    return (type(uid) is int and uid > 0
+            and sum(p.get("uid") == uid for p in [*board.values(), *hand] if p) == 1)
+
+
 def _reserve_conflict(old, now, board, chess, style, mode):
     """Only a single occupied reserve slot changed during a joint rescan."""
     from harness.core.modes import MULTI_MODES
@@ -40,17 +65,16 @@ def _reserve_conflict(old, now, board, chess, style, mode):
         return {}
     a, b = changed[0]
     name, observed = _name(chess, a), _name(chess, b)
-    if (not name or name not in style["core"] or not observed or observed == name
-            or a.get("items") != b.get("items")):
+    if (not name or name not in style["core"] or not observed or a.get("items") != b.get("items")
+            or not _unique_uid(b, board, current)):
         return {}
     # Never compare local tracker UIDs across the scan. Only the new UID
     # can be the target of the next sale. Do not infer the true identity.
-    held = list(board.values()) + [p for p in current if p]
-    uid = b.get("uid")
-    if (type(uid) is not int or uid <= 0 or sum(p.get("uid") == uid for p in held) != 1
-            or any(_name(chess, p) == name for p in held)):
+    if observed == name:
+        return {b["uid"]: name} if _downgraded(chess, a, b) else {}
+    if any(_name(chess, p) == name for p in [*board.values(), *current]):
         return {}
-    return {uid: name}
+    return {b["uid"]: name}
 
 
 def reconnect_conflicts(checkpoint, view, chess, style):
@@ -88,6 +112,10 @@ def reconnect_conflicts(checkpoint, view, chess, style):
         return {}
     prior, current = changed[0]
     name = _name(chess, prior)
+    if (name in style["core"] and name == _name(chess, current)
+            and _downgraded(chess, prior, current) and prior.get("items") == current.get("items")
+            and _unique_uid(current, board, now["hand"])):
+        return {current["uid"]: name}
     if (name in style["core"] and current.get("kind") == "chess"
             and name != _name(chess, current) and type(current.get("uid")) is int):
         return {current["uid"]: name}
@@ -217,11 +245,18 @@ def _loss(live, own, uid, name, conflicts):
         return _joint_loss(live, own, uid, name, conflicts)
     core, main = set(live.style["core"]), live.style["main"]
     board, hand, chess = own["board"], own["hand"], live.gd.raw["chess"]
-    if len(core) != 4 or name not in core or not any(p["uid"] == uid for p in board):
+    target = next((p for p in board if p["uid"] == uid), None)
+    if len(core) != 4 or name not in core or target is None:
         return
     members = {_name(chess, p) for p in board if p["uid"] not in conflicts} & core
-    if any(p and p["uid"] != uid and _name(chess, p) == name for p in board + hand):
-        return
+    original = _variant(chess, target)
+    for piece in board + hand:
+        if (not piece or piece["uid"] == uid or piece["uid"] in conflicts
+                or _name(chess, piece) != name):
+            continue
+        spare = _variant(chess, piece)
+        if original and spare and original[0] == spare[0] and (not original[1] or spare[1]):
+            return
     active = [b for b in own["bonds"] if b and b.get("bondId") == main]
     if len(active) != 1 or active[0].get("active") is not True:
         return

@@ -52,7 +52,14 @@ def run(*,deployment=False,native=False):
         folder.mkdir(parents=True)
         (root/".runtime").mkdir()
         req=request("preview_bison")
-        req.update(ownerPid=os.getppid(),session="fixture-043")
+        import _winapi
+        import desktop_control
+        pid = os.getppid()
+        handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE | 0x1000, False, pid)
+        try:
+            req.update(ownerPid=pid,ownerCreatedUtcFileTime=desktop_control.created_at(handle),session="fixture-043")
+        finally:
+            _winapi.CloseHandle(handle)
         if deployment:
             req.update(firstDeployment=True,session="fixture-047")
         session=folder/req["session"]
@@ -125,6 +132,7 @@ def run(*,deployment=False,native=False):
 
         try:
             with patch.object(worker,"RUNS",folder),patch.object(worker,"ROOT",root),patch.object(sys,"argv",args), \
+                 patch.dict(os.environ,LOCALAPPDATA=tmp), \
                  patch.object(worker,"find_adb",return_value=Path(sys.executable)), \
                  patch("desktop_capture.renderer",return_value=None),patch("ladder_adb.local_server",return_value=True), \
                  patch("ladder_adb.foreground",return_value=b"topResumedActivity= com.hypergryph.arknights/test"), \

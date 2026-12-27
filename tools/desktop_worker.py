@@ -23,6 +23,8 @@ STYLES = ROOT / "client" / "data" / "styles.json"
 sys.path.insert(0, str(TOOLS))  # The portable Python uses a restricted ._pth.
 import desktop_policy as policy
 import desktop_briefing
+import desktop_control
+import desktop_phase_watch
 import desktop_diagnostics as diagnostics
 from desktop_pivot import Pivot
 from desktop_clock import remaining_seconds, start_layout_worker, timed_layout
@@ -305,6 +307,8 @@ class Guard:
         self.token = req["token"]
         self.event = threading.Event()
         self.reason = None
+        self._owner_lock = threading.Lock()
+        self._owner_handle = None
         marker = "STOP-PC" if self.pc else "STOP-MUMU"
         self.markers = (directory / "STOP", ROOT / ".runtime" / marker)
 
@@ -321,8 +325,29 @@ class Guard:
             except Exception as exc:
                 self.reason = self.reason or str(exc)
                 self.event.set()
+        # The idle watchdog can be half a second behind the UI. Recheck the
+        # original process synchronously at the input gate, without waiting.
+        if not self.event.is_set():
+            self._check_owner()
         if self.event.is_set():
             raise RuntimeError(self.reason or "已停止")
+
+    def _check_owner(self):
+        # Other input and foreground checks can outlive the owner watcher.
+        # Keep the zero-time wait and handle retirement mutually exclusive.
+        with self._owner_lock:
+            if self._owner_handle is None:
+                return
+            import _winapi
+            try:
+                if _winapi.WaitForSingleObject(self._owner_handle, 0) == _winapi.WAIT_TIMEOUT:
+                    return
+                reason = "桌面助手已退出，已停止接管"
+            except OSError:
+                reason = "无法核对桌面助手状态，已停止接管"
+            self.reason = self.reason or reason
+            self.event.set()
+            raise RuntimeError(self.reason)
 
     def watch(self, check, interval):
         while not self.event.wait(interval):
@@ -333,25 +358,31 @@ class Guard:
                 self.event.set()
 
     @contextlib.contextmanager
-    def watch_owner(self, pid):
+    def watch_owner(self, pid, created):
         """Wait on the original UI process, even when UAC changes the direct parent."""
         import _winapi
         if type(pid) is not int or not 0 < pid <= 0xffffffff or pid == os.getpid():
             raise ValueError("桌面助手进程编号无效，未接管")
+        if type(created) is not int or created <= 0:
+            raise ValueError("缺少桌面助手启动时间，请重新读取本局")
         try:
-            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+            # SYNCHRONIZE and PROCESS_QUERY_LIMITED_INFORMATION. Query and
+            # monitor one handle so a reused PID cannot impersonate the UI.
+            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE | 0x1000, False, pid)
         except OSError as exc:
             raise RuntimeError("无法确认桌面助手仍在运行，未接管") from exc
 
-        def owner_alive():
-            if _winapi.WaitForSingleObject(handle, 0) != _winapi.WAIT_TIMEOUT:
-                self.reason = self.reason or "桌面助手已退出，已停止接管"
-                self.event.set()
-                raise RuntimeError(self.reason)
-
         try:
-            owner_alive()
-            watcher = threading.Thread(target=self.watch, args=(owner_alive, .5), daemon=True)
+            try:
+                actual = desktop_control.created_at(handle)
+            except OSError as exc:
+                raise RuntimeError("无法核对桌面助手的启动时间，未接管") from exc
+            if actual != created:
+                raise RuntimeError("原桌面助手进程已变化，未接管，请重新读取本局")
+            with self._owner_lock:
+                self._owner_handle = handle
+            self._check_owner()
+            watcher = threading.Thread(target=self.watch, args=(self._check_owner, .5), daemon=True)
             watcher.start()
             try:
                 yield
@@ -359,6 +390,9 @@ class Guard:
                 self.event.set()
                 watcher.join()
         finally:
+            self.event.set()
+            with self._owner_lock:
+                self._owner_handle = None
             _winapi.CloseHandle(handle)
 
     def start(self, report, adb):
@@ -532,6 +566,10 @@ class DesktopLive(PrepLink):
                      "gameHome", "title", "difficultySelection", "squadSelection", "strategySelection"}:
             raise ValueError("已离开对局，禁止继续或开新局")
 
+    def io_phase(self):
+        desktop_phase_watch.before_phase(self)
+        return super().io_phase()
+
     def io_attach_state(self):
         check_match(self.req, self._attach_observation, self._verified_band, self.multi_modes)
         self.guard.check()
@@ -597,6 +635,8 @@ class DesktopLive(PrepLink):
         super().io_phase_entry(entry, override)
 
     def log(self, row):
+        if desktop_phase_watch.is_break(row):
+            desktop_phase_watch.interrupt(self, row)
         if row.get("decision") == "match start" and self.req.get("start") == "jointBriefing":
             if not self.state.band_id or self.state.mode_id != desktop_briefing.STANDARD:
                 raise ValueError("未能确认标准模拟指挥官")
@@ -640,6 +680,7 @@ class DesktopLive(PrepLink):
             raise RuntimeError("本轮就绪已请求或回合已变化，不重复提交")
         session = (self.tasker if screen_tasks is None else screen_tasks).screen_recognizers
         self._ready_attempt = key
+        origin = desktop_phase_watch.segment(self)
         session.desktop_expected_ready = expected
         session.desktop_ready_mode = getattr(self.state, "mode_id", None) or (getattr(self, "req", None) or {}).get("modeId")
         session.desktop_ready_deadline = self.prep_deadline() if getattr(self, "clock", None) is not None else None
@@ -650,7 +691,8 @@ class DesktopLive(PrepLink):
             proof = session.desktop_ready_proof
             if (not isinstance(result, dict) or result.get("submitted") is not True
                     or type(result.get("startedRound")) is not int or result["startedRound"] != expected
-                    or not proof or proof["round"] != expected or (self.state.game, self.state.round) != key):
+                    or not proof or proof["round"] != expected or desktop_phase_watch.segment(self) != origin
+                    or getattr(self.state,"reconnecting",False)):
                 raise RuntimeError("本轮多人就绪回执无效")
             # Use the same timestamp for accepting a receipt and logging it.
             # A shorter HUD budget must also reach the report and offline audit.
@@ -1019,22 +1061,22 @@ def launch(req, report, guard):
 
 
 def run(req, directory):
+    with contextlib.ExitStack() as locks:
+        return _run_locked(req, directory, locks)
+
+
+def _run_locked(req, directory, locks):
     report = Report(directory, req)
     guard = Guard(req, directory)
     report.write("starting", "正在核对单局请求")
     try:
         guard.check()
-        # This lock releases on process exit, including an abnormal exit.
-        import msvcrt
-        with (RUNS / "worker.lock").open("a+b") as lock:
-            try:
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-            except OSError:
-                raise ValueError("已有桌面控制任务正在运行") from None
-            with guard.watch_owner(req.get("ownerPid")):
-                result = launch(req, report, guard)
-                if req.get("mode") == "training" and result in ("manual", "deployment", "deployed", "inspectDeployment"):
-                    return 0
+        desktop_control.claim(locks, RUNS, ROOT)
+        with guard.watch_owner(req.get("ownerPid"), req.get("ownerCreatedUtcFileTime")):
+            guard.check()
+            result = launch(req, report, guard)
+            if req.get("mode") == "training" and result in ("manual", "deployment", "deployed", "inspectDeployment"):
+                return 0
     except SystemExit as exc:
         # ArkHarness.main signals normal completion as SystemExit(0) as well.
         if exc.code and not report.error:
@@ -1047,6 +1089,8 @@ def run(req, directory):
     finally:
         guard.event.set()
     if report.done:
+        if guard.reason:
+            report.doc["stopReason"] = guard.reason
         report.finish()
     elif guard.reason:
         report.write("stopped", guard.reason)

@@ -1,9 +1,9 @@
 # Validate the exact single-file release using an isolated offline extraction.
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$name='ArkAuto-Joint060-Alliance13-win-x64'
+$name='ArkAuto-Joint061-Alliance13-win-x64'
 $exe="$root/dist/$name.exe"
-$replaysDir="$root/runs/desktop/assessment060"
+$replaysDir="$root/runs/desktop/assessment061"
 $output="$replaysDir/bundle"
 $null=New-Item -ItemType Directory -Path $output -Force
 $check=New-Item -ItemType Directory -Path "$root/.runtime/verify-alliance-$([guid]::NewGuid().ToString('N'))"
@@ -40,8 +40,8 @@ try {
         $modules.Name -notcontains 'desktop_final_guard.py' -or
         $modules.Name -notcontains 'desktop_reverse.py' -or
         $modules.Name -notcontains 'desktop_tactic_clock.py' -or
-        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.6.0') {throw 'Wrong build or missing recovery module'}
-    foreach ($module in 'supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
+        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.6.1') {throw 'Wrong build or missing recovery module'}
+    foreach ($module in 'control','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
                         'mumu_supply_view','mumu_supply_policy','phase_watch') {
         if ($modules.Name -notcontains "desktop_$module.py") {throw "Missing desktop_$module.py"}
     }
@@ -58,6 +58,7 @@ try {
     }
     $startedAt=[DateTime]::UtcNow
     $tests=@(
+        'lifecycle','elite_guard','reverse_funds','course_worker --native-deployment',
         'ready_deadline','opening','opening --frames',
         'phase_watch','phase_watch --frames','mumu_supply_view','mumu_supply_view --frames',
         'mumu_supply_policy','mumu_supply_policy --policy',
@@ -90,6 +91,15 @@ try {
     }
     foreach ($file in 'STOP-PC','STOP-MUMU') {
         if (!(Test-Path -LiteralPath "$dir/.runtime/$file")) {throw "Missing $file"}
+    }
+    $lessonFile="$output/course-worker/native-bundle.json"
+    if((Get-Item -LiteralPath $lessonFile).LastWriteTimeUtc -lt $startedAt){throw 'Stale worker lesson evidence'}
+    $lesson=Get-Content -Encoding utf8 -Raw -LiteralPath $lessonFile|ConvertFrom-Json
+    if($lesson.offline -ne $true -or $lesson.deviceInputs -ne 0 -or $lesson.transport -ne "OfflineController" -or
+       !$lesson.stoppedBeforeLaunch -or !$lesson.duplicateRejected -or $lesson.controls -ne 2 -or
+       $lesson.pendingLesson -ne 'deploy' -or $lesson.handoff -ne 'inspectDeployment' -or
+       $lesson.verifiedDeployment -ne $false -or $lesson.drag[-1][0] -ne 'up' -or $lesson.drag[-1][1] -ne 'foreignHeld'){
+        throw 'Expected one cancelled offline deployment without a repeated request'
     }
     $peerFile="$replaysDir/mumu-supply/bundle.json"
     $maskFile="$replaysDir/mumu-supply/policy-bundle.json"
@@ -235,6 +245,7 @@ try {
         budgetIntervals=($budget.pc.intervals+$budget.mumu.intervals);budgetUnderpriced=($budget.pc.underpriced+$budget.mumu.underpriced)
         sequenceCases=$sequence.synthetic.Count;sequenceFalseAccepts=$sequence.falseAccepted;historicalNativeOnly=$sequence.nativeOnly.Count
         probeMatched=$probe.matched;probeCpuMs=$probe.cpuTotalMs;probeMedianMs=$probe.medianMs.elapsedMs
+        lessonHandoff=$lesson.handoff;duplicateRequestBlocked=$lesson.duplicateRejected
         checks=$tests.Count;mumuOpeningSeconds=$opening.prepSeconds;mumuOpeningVirtualInputs=$opening.virtualInputs.Count
         mumuPhaseCases=@($phase.cases.psobject.Properties).Count
         mumuPeerFrames=$peers.observations.Count;mumuOfflineMasks=$masks.cases.Count;mumuOwnChoiceVerified=$false

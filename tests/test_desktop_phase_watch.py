@@ -45,6 +45,74 @@ def owner():
 
 
 class PhaseWatch(unittest.TestCase):
+    def test_direct_battle_cannot_advance_or_skip_an_unconfirmed_round(self):
+        live = owner()
+        live.facts["screen"] = "battle"
+        live._observation = dict(screen="battle", round=3, canReady=False)
+        watch.before_phase(live)
+        for rnd in (None, True, 1, 4, 7, 3.0):
+            with self.subTest(rnd=rnd), self.assertRaises(RuntimeError):
+                live._observation.update(round=rnd)
+                watch.before_phase(live)
+            self.assertEqual(live.state.round,3)
+        live._observation.update(round=3)
+        live.state.pending_mimic_recruit = {"round":3}
+        with self.assertRaises(RuntimeError):
+            watch.before_phase(live)
+        live.state.pending_mimic_recruit = None
+        live._desktop_verified_ready = None
+        with self.assertRaises(RuntimeError):
+            watch.before_phase(live)
+
+    def test_unknown_map_does_not_bypass_phase_check(self):
+        for stage in (None, "", "act3autochess_m02"):
+            live = owner()
+            live.state.stage_id = stage
+            live.facts["screen"] = "battle"
+            live._observation = dict(screen="battle",round=7,canReady=False)
+            with self.subTest(stage=stage), self.assertRaisesRegex(RuntimeError,"地图"):
+                watch.before_phase(live)
+            self.assertEqual(live.state.round,3)
+
+    def test_break_drops_credit_without_resetting_the_attempt(self):
+        for decision in sorted(watch.BREAKS):
+            live = owner()
+            origin = watch.segment(live)
+            watch.interrupt(live,dict(decision=decision))
+            self.assertIsNone(live._scan_check)
+            self.assertFalse(live.facts["readyBeforeScan"])
+            self.assertNotEqual(watch.segment(live),origin)
+            self.assertEqual(live._ready_attempt,(7,3))
+            for rnd in (3,4):
+                live._observation = waiting(rnd)
+                with self.subTest(decision=decision,rnd=rnd), self.assertRaises(RuntimeError):
+                    watch.verify_waiting(live)
+        live = owner()
+        watch.interrupt(live,dict(decision="reconnect",round=3,result=dict(after=dict(screen="battle",round=3))))
+        live.facts["screen"] = "battle"
+        live._observation = dict(screen="battle",round=3,canReady=False)
+        watch.before_phase(live)
+        self.assertIsNone(live._desktop_verified_ready)
+        live.facts["screen"] = "readyWaiting"
+        live._observation = waiting(3)
+        with self.assertRaises(RuntimeError):
+            watch.before_phase(live)
+
+    def test_leader_and_original_settlement_are_still_observable(self):
+        live = owner()
+        live.state.round = live.gd.boss_round = 14
+        live._ready_attempt = (7,14)
+        live._desktop_verified_ready = (7,MODE,14)
+        live.facts["screen"] = "battle"
+        live._observation = dict(screen="battle",round=None,leaderBattle=True,canReady=False)
+        watch.before_phase(live)
+        live._desktop_verified_ready = None
+        with self.assertRaises(RuntimeError):
+            watch.before_phase(live)
+        live.facts["screen"] = "settlement"
+        live._observation = dict(screen="settlement")
+        watch.before_phase(live)
+
     def test_outside_scope(self):
         for change in (lambda o:o.req.update(device="pc"), lambda o:o.req.update(mode="solo"),
                        lambda o:o.req.update(token="other"), lambda o:o.facts.update(start="attach"),
@@ -205,8 +273,9 @@ def frames():
         live._ready_attempt = (7,rnd)
         live._desktop_verified_ready = (7,MODE,rnd)
         ctl.queue, ctl.captures = list(sequence), []
-        with patch.object(watch, "verify_waiting", return_value=None) if previous else patch.object(
-                watch, "verify_waiting", wraps=watch.verify_waiting) as probe:
+        # The historical control predates both waiting and pre-mutation checks.
+        with patch.object(watch, "before_phase", wraps=None if previous else watch.before_phase), \
+             patch.object(watch, "verify_waiting", wraps=None if previous else watch.verify_waiting) as probe:
             assert live_bridge.dispatch(live,"Live.Step",live.facts) == "Live.Yield"
             probe.assert_called_once_with(live)
         assert ctl.inputs == 0

@@ -32,7 +32,10 @@ internal static class Program
                     var path=other.MainModule?.FileName;
                     if(SameClient(path,Environment.ProcessPath)){
                         ShowWindow(other.MainWindowHandle,9);
-                        SetForegroundWindow(other.MainWindowHandle);
+                        if(!SetForegroundWindow(other.MainWindowHandle)){
+                            MessageBox.Show("卫戍助手已在运行，请从任务栏切换到原窗口。","卫戍助手");
+                            return 3;
+                        }
                         return 0;
                     }
                     MessageBox.Show($"另一份卫戍助手正在运行。为避免重复接管，本次 {Version} 未启动。\n\n当前程序\n{path}\n\n请在任务停止后关闭原窗口，再打开新版。","卫戍助手 · 版本冲突",
@@ -45,7 +48,7 @@ internal static class Program
         return 3;
     }
     public static bool HasEngine(string root) =>
-        new[]{"tools/desktop_worker.py","tools/desktop_probe.py","tools/desktop_policy.py","tools/desktop_pivot.py","tools/desktop_clock.py","tools/ladder_adb.py",
+        new[]{"tools/desktop_worker.py","tools/desktop_control.py","tools/desktop_probe.py","tools/desktop_policy.py","tools/desktop_pivot.py","tools/desktop_clock.py","tools/ladder_adb.py",
               "tools/desktop_capture.py","tools/desktop_core_guard.py","tools/desktop_recovery.py","tools/desktop_solo_perf.py",
                 "tools/desktop_joint.py","tools/desktop_briefing.py","tools/desktop_terrain.py","tools/desktop_roster.py",
                 "tools/desktop_facing.py","tools/desktop_read_timing.py","tools/desktop_board_evidence.py",

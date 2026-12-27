@@ -3,6 +3,7 @@ from collections import deque
 from math import ceil, isfinite
 
 from desktop_clock import remaining_seconds
+from desktop_phase_watch import invalidate_scan, is_break
 
 NATIVE = ["Prep.EndDirty", "Prep.EndResume", "Prep.DeployDelta", "Prep.Init"]
 EARLY = "Desktop.ReadyBeforeScan"
@@ -183,11 +184,14 @@ class JointTiming:
 
     def io_watch(self, entry, message=None):
         if (self.a.multi and entry == "Live.Wait" and self.facts.get("screen") == "preparation"
-                and self.facts.get("holdingsApplied") is False and self._failed_scan):
-            row, self._failed_scan = self._failed_scan, None
-            if unresolved_ready(self, row):
-                return
-            raise RuntimeError("本回合无法核对场上干员或部署状态，请立即手动接管")
+                and self.facts.get("holdingsApplied") is False):
+            if self._failed_scan:
+                row, self._failed_scan = self._failed_scan, None
+                if unresolved_ready(self, row):
+                    return
+                raise RuntimeError("本回合无法核对场上干员或部署状态，请立即手动接管")
+            if message is None and self.facts.get("multi") is True and self.facts.get("start") == "current":
+                raise RuntimeError("本回合缺少整备校准记录，请立即手动接管")
         return super().io_watch(entry, message)
 
     def io_ledger(self):
@@ -219,7 +223,10 @@ class JointTiming:
         self.facts["screen"] = "battle"
 
     def log(self, row):
-        if row.get("decision") == "calibration":
+        if is_break(row) or row.get("decision") in ("prep start", "starting battle", "match start", "match attached"):
+            # Reconnecting in the same round still invalidates the earlier inventory.
+            invalidate_scan(self)
+        elif row.get("decision") == "calibration":
             self._failed_scan = row
         elif row.get("decision") == "holdings refresh":
             # refresh_dirty_holdings logs its duration even on failure, between
@@ -227,8 +234,6 @@ class JointTiming:
             if ((row.get("result") or {}).get("applied") is not False or not self._failed_scan
                     or self._failed_scan.get("round") != row.get("round")):
                 self._failed_scan = None
-        elif row.get("decision") in ("prep start", "starting battle", "match start", "match attached", "match end"):
-            self._failed_scan = None
         if self.clock and row.get("decision") in ("prep start", "holdings refresh"):
             start = row["decision"] == "prep start"
             elapsed = (row.get("result") or {}).get("prepMs" if start else "scanMs")

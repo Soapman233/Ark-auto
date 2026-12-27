@@ -1,0 +1,159 @@
+using System.Windows;
+using System.Windows.Shell;
+
+namespace ArkAuto;
+
+public partial class Shell
+{
+    string runSession="",runMode="",runDevice="";
+    bool stopRequested,updatingStatus;
+    TaskbarItemInfo? handoffBadge;
+
+    static bool Exited(JsonObject row)=>row["active"] is JsonValue active&&active.TryGetValue<bool>(out var value)&&!value;
+    static bool ReportFlag(JsonNode row,string key)=>row[key] is JsonValue item&&item.TryGetValue<bool>(out var value)&&value;
+    static bool Unverified(JsonNode? row)=>row is JsonObject obj&&obj["unverified"] is {} flag&&
+        (flag is not JsonValue item||!item.TryGetValue<bool>(out var value)||value);
+    static string ReportText(JsonObject row,string key)=>row[key] is JsonValue item&&item.TryGetValue<string>(out var value)?value:"";
+    JsonObject ReportStyle(string id)=>styles.OfType<JsonObject>().FirstOrDefault(x=>Val(x,"id")==id)
+        ??new JsonObject{["id"]=id,["name"]="未知流派"};
+
+    void TrackRun(JsonObject result,string mode)
+    {
+        runSession=ReportText(result,"session");
+        runDevice=Device;runMode=mode;
+        stopRequested=false;lastReport="";
+        running=!Exited(result);
+    }
+
+    // Status identifies the worker. History also checks the request directory.
+    // Neither lookup here can recover fields replaced upstream.
+    static bool MatchesRun(JsonObject row,string session,string device,string mode,string version,string buildId)=>
+        !string.IsNullOrWhiteSpace(session)&&!string.IsNullOrWhiteSpace(version)&&!string.IsNullOrWhiteSpace(buildId)&&
+        device is ("pc" or "adb")&&mode is ("solo" or "joint")&&ReportText(row,"session")==session&&
+        ReportText(row,"device")==device&&ReportText(row,"mode")==mode&&ReportText(row,"clientVersion")==version&&
+        ReportText(row,"buildId")==buildId&&!Unverified(row);
+
+    // A prewarm receipt can ask the user to match before the worker exits.
+    bool CanShowProgress(JsonObject row)=>!Unverified(row)&&
+        (!ReportFlag(row,"waitingBriefing")||jointPlan!=null&&runMode=="joint"&&
+         MatchesRun(row,runSession,runDevice,runMode,Program.Version,Program.BuildId(packageRoot)));
+
+    bool HistoryConfirms(JsonArray records)
+    {
+        var matches=records.OfType<JsonObject>().Where(row=>ReportText(row,"session")==runSession).Take(2).ToArray();
+        if(matches.Length!=1)return false;
+        var row=matches[0];
+        return MatchesRun(row,runSession,runDevice,runMode,Program.Version,Program.BuildId(packageRoot))&&
+            ReportText(row,"state")=="done"&&ReportText(row,"outcome")=="completed"&&
+            row["stopReason"]==null&&(row["active"]==null||Exited(row));
+    }
+
+    internal static (string Label,string Advice,bool Settle) RecoveryNotice(
+        JsonObject s,bool stopping,string session,string device,string mode,string version,string buildId)
+    {
+        if(!Exited(s))return ("","",false);
+        const string review="请核对游戏画面和「运行记录」，勿重复操作。";
+        const string read=" 如需重新接管，请先在本局整备页点「读取本局」核对。";
+        if(Unverified(s))return ("待核对","无法核实本次任务的回执。"+review,false);
+        var state=ReportText(s,"state");
+        var reason=ReportText(s,"message");
+        if(state=="done"&&!MatchesRun(s,session,device,mode,version,buildId))
+            return ("待核对","结算回执与本次任务无法核对。"+review,false);
+        if(stopping||s["stopReason"]!=null){
+            var cause=ReportText(s,"stopReason").Trim().TrimEnd('。');
+            return ("已停止",(cause.Length>0?cause+"。":"已停止接管。")+
+                (state=="done"?"有结算回执，请在「运行记录」核对结果，勿重复操作。":review),false);
+        }
+        if(state=="done"){
+            return ReportText(s,"outcome") switch {
+                "completed"=>("已结算","",true),
+                "interrupted"=>("模拟中断","本局模拟中断。"+review,false),
+                _=>("待核对","结算结果无法确认。"+review,false)
+            };
+        }
+        return (state,reason) switch {
+            ("stopped","已收到停止请求" or "已按请求停止。")=>("已停止","已停止接管，不会自动恢复。请手动核对本局。",false),
+            ("stopped","游戏窗口已失焦或变更，已停止")=>("请接手","游戏已失焦或窗口已变更。请核对原窗口和最后一次操作，勿重复点击。"+read,false),
+            ("stopped" or "error","模拟器当前前台不是官服明日方舟，已停止")=>("请接手","模拟器前台已变化。请先核对原窗口和本局画面，勿重复操作。"+read,false),
+            ("error","等待开局超时，未提交匹配")=>("等待超时","助手已停止等待。请核对是否已手动匹配，勿重复匹配。",false),
+            ("error","Ready round changed or unreadable")=>("请接手","未核实本回合就绪。请查看倒计时和就绪状态，勿重复点击。",false),
+            ("error",_) when reason.StartsWith("Purchase confirmation did not open",StringComparison.Ordinal)=>
+                ("请接手","购卡结果待核对。请先检查资金、手牌和确认框，勿重复购买。",false),
+            ("error" or "stopped",_)=>("请接手","接管已结束。"+review+read,false),
+            _=>("待核对","未能核实结束回执。"+review,false)
+        };
+    }
+
+    void ClearHandoffBadge()
+    {
+        if(WindowState==WindowState.Minimized||handoffBadge==null)return;
+        if(TaskbarItemInfo==handoffBadge)TaskbarItemInfo=null;
+        handoffBadge=null;
+    }
+
+    void ShowHandoff(string label,string advice)
+    {
+        LampState(label);
+        if(advice.Length==0)return;
+        Log(advice,"warn");
+        if(!running&&!preview&&!closing&&Device=="pc"&&WindowState==WindowState.Minimized&&TaskbarItemInfo==null)
+            TaskbarItemInfo=handoffBadge=new TaskbarItemInfo {
+                Description=label+" · 卫戍助手",ProgressValue=1,
+                ProgressState=label=="已停止"?TaskbarItemProgressState.Paused:TaskbarItemProgressState.Error
+            };
+    }
+
+    void RenderRunDetails(JsonObject s,bool active)
+    {
+        var plan=jointPlan;
+        if(!active&&plan!=null){jointPlan=null;RefreshPlan();}
+        if(Unverified(s)){
+            Brief.Text="回执待核对";Desc.Text="请先核对游戏画面和运行记录。";CoreLine.Text="";
+            return;
+        }
+        var finalStyle=Val(s,"style")==""?plan??Id(Current):Val(s,"style");
+        Brief.Text=Val(ReportStyle(finalStyle),"name")+"   ·   "+(active?"运行中":"已结束");
+        Desc.Text="操作回执 "+(s["actions"]??0)+"　流派改购 "+(s["biases"]??0)+"　最近推理 "+(s["inferMs"]?.ToString()??"—")+" ms";
+        CoreLine.Text=Words([ReverseMetrics(s),Val(s,"squad10Summary"),Val(s,"alliance13Summary"),SessionMetrics(s),Val(s,"styleSummary"),preferReward?"免费招募改选 "+(s["rewardBiases"]??0):""],"\n");
+    }
+
+    async Task FinishRun(JsonObject status)
+    {
+        if(closing||!Exited(status))return;
+        var notice=RecoveryNotice(status,stopping||stopRequested,runSession,runDevice,runMode,
+            Program.Version,Program.BuildId(packageRoot));
+        var wasRunning=running;
+        poll.Stop();running=stopping=awaitingJoint=false;
+        var wasBusy=busy;busy=true;
+        try {
+            // A stale plan or broken summary must not keep the poller alive.
+            if(wasRunning){
+                try {RenderRunDetails(status,false);}
+                catch(Exception ex){
+                    notice=("待核对","任务已退出，界面信息未能刷新。请核对「运行记录」，勿重复操作。",false);
+                    Log(ex.Message,"warn");
+                }
+            }
+            Buttons();
+            var message=ReportText(status,"message");
+            if(!notice.Settle){
+                if(!Unverified(status)&&ReportText(status,"state")=="error"&&message.Length>0)
+                    Log("错误详情　"+message,"warn");
+                ShowHandoff(notice.Label,notice.Advice);
+            }
+            if(await Call("history") is not JsonArray records)throw new InvalidDataException("记录格式异常。");
+            db["records"]=records;
+            if(!notice.Settle||closing||running)return;
+            if(stopRequested||!HistoryConfirms(records)){
+                ShowHandoff("待核对","未找到唯一且一致的结算记录。请核对「运行记录」与游戏画面，勿重复操作。");
+                return;
+            }
+            if(message.Length>0)Log(message,"ok");
+            LampState(notice.Label);
+            AfterSettlement();
+        } catch(Exception ex){
+            if(notice.Settle)ShowHandoff("待核对","未能核实本局结算记录，请手动核对。");
+            Log("任务已结束，界面更新失败。请在「运行记录」打开记录目录核对。"+ex.Message,"warn");
+        } finally {busy=wasBusy;Buttons();}
+    }
+}

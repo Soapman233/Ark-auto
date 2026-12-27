@@ -79,7 +79,7 @@ function Copy-EngineTree([string]$Relative) {
     }
 }
 function Add-EngineBundle {
-    foreach ($file in 'desktop_worker.py','desktop_policy.py','desktop_probe.py','desktop_pivot.py','desktop_clock.py',
+    foreach ($file in 'desktop_worker.py','desktop_control.py','desktop_policy.py','desktop_probe.py','desktop_pivot.py','desktop_clock.py',
                        'desktop_resolution.py','desktop_candidates.py','desktop_candidates.mjs','desktop_operator_details.py',
                        'desktop_economy.py','desktop_hand_guard.py','desktop_fastview.py','desktop_portrait.py','desktop_funds.py','desktop_shop.py','desktop_reward.py',
                        'desktop_capture.py','desktop_core_guard.py','desktop_final_guard.py','desktop_recovery.py','desktop_solo_perf.py',

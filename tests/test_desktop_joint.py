@@ -99,6 +99,7 @@ class UnresolvedRankTests(unittest.TestCase):
     def test_failed_initial_or_dirty_scan_keeps_same_board_and_calls_ready_once(self):
         for dirty in (False, True):
             c = RankClient()
+            c.facts["start"] = "current"
             c.log(c.calibration)
             if dirty:
                 c.log(dict(round=10, decision="holdings refresh", result=dict(applied=False, scanMs=3100)))
@@ -115,6 +116,40 @@ class UnresolvedRankTests(unittest.TestCase):
             c.facts["screen"] = "preparation"
             self.assertFalse(joint.unresolved_ready(c, c.calibration))
             self.assertEqual(c.trace, ["ready", "battle"])
+
+    def test_missing_or_stale_current_scan_stops_before_reading_or_submitting(self):
+        for decision in (None, "disconnect", "reconnect", "manual takeover", "operator observed roster",
+                         "match attached", "match resumed", "match reattached", "interrupted action",
+                         "prep interrupted", "ready unverified", "prep cutoff", "deployment unverified",
+                         "stop", "match end", "unresolved mimic recruit"):
+            with self.subTest(decision=decision):
+                c = RankClient()
+                c.facts["start"] = "current"
+                if decision:
+                    c.log(c.calibration)
+                    c.log(dict(round=10, decision=decision))
+                    c.log(dict(round=10, decision="holdings refresh", result=dict(applied=False)))
+                self.assertIsNone(c._failed_scan)
+                with self.assertRaisesRegex(RuntimeError, "缺少整备校准.*手动接管"):
+                    c.io_watch("Live.Wait")
+                c.read_observation.assert_not_called()
+                self.assertFalse(c.trace)
+
+    def test_missing_scan_leaves_other_waits_unchanged(self):
+        for multi, facts, entry, message in (
+                (False, {}, "Live.Wait", None), (True, {"multi": False}, "Live.Wait", None),
+                (True, {"start": "attach"}, "Live.Wait", None), (True, {"start": None}, "Live.Wait", None),
+                (True, {"screen": "battle"}, "Live.Wait", None), (True, {"holdingsApplied": True}, "Live.Wait", None),
+                (True, {"holdingsApplied": None}, "Live.Wait", None), (True, {}, "Other", None),
+                (True, {}, "Live.Wait", "native")):
+            with self.subTest(multi=multi, facts=facts, entry=entry, message=message):
+                c = RankClient()
+                c.a.multi = multi
+                c.facts["start"] = "current"
+                c.facts.update(facts)
+                c.io_watch(entry, message)
+                self.assertEqual(c.trace, [("watch", entry, message)])
+                c.read_observation.assert_not_called()
 
     def test_malformed_unknown_or_other_issues_stop_without_submission(self):
         for mutate in (lambda data, row: data.update(applied=True),
@@ -277,6 +312,24 @@ class JointBudgetTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             c.io_budget_ready()
 
+    def test_break_consumes_scan_even_if_same_game_round_and_funds(self):
+        for row in (dict(decision="reconnect"),dict(decision="unresolved mimic recruit"),
+                    dict(screen="disconnect"),dict(result=dict(screen="leaveConfirm"))):
+            with self.subTest(row=row):
+                c = Client()
+                c.io_ledger()
+                self.assertTrue(c.facts["readyBeforeScan"])
+                c.log(row)
+                self.assertFalse(c.facts["readyBeforeScan"])
+                self.assertIsNone(c._scan_identity)
+                self.assertIsNone(c._scan_check)
+                with self.assertRaises(RuntimeError):
+                    c.io_budget_ready()
+                self.assertEqual(c.trace, ["ledger"])
+                c.io_ledger()
+                c.io_budget_ready()
+                self.assertEqual(c.trace, ["ledger","ledger","ready"])
+
     def test_single_ready_and_explicit_same_round_receipt_required(self):
         for invalid in (None, {}, dict(startedRound=1, submitted=False),
                         dict(startedRound=True, submitted=True), dict(startedRound=2, submitted=True)):
@@ -316,6 +369,27 @@ class JointBudgetTests(unittest.TestCase):
 @unittest.skipUnless(Path(sys.executable).resolve().parent == KIT / "runtime",
                      "Use the ArkHarness portable Python to exercise MaaFramework")
 class NativeBudgetTests(unittest.TestCase):
+    def test_empty_mimic_slot_invalidates_board_calibration(self):
+        with patch.object(sys, "path", [str(KIT), *sys.path]):
+            from harness.runtime.rewards import LiveRewardMixin
+            for stale in (False, True):
+                c = RankClient()
+                c.facts.update(start="current", holdingsApplied=True)
+                if stale:
+                    c.log(c.calibration)
+                c.state.pending_mimic_recruit = dict(handSlot=1, tier=2)
+                c.tasker, c.save = object(), Mock()
+                read = Mock(return_value=dict(slots=[dict(status="empty", screenSlot=1)]))
+                with patch.dict(sys.modules, {"harness.screen.hand": NS(read_hand=read)}):
+                    LiveRewardMixin.io_mimic_read(c)
+                self.assertIs(c.facts["holdingsApplied"], False)
+                self.assertEqual(c.rows[-1]["decision"], "unresolved mimic recruit")
+                self.assertIsNone(c._failed_scan)
+                with self.assertRaisesRegex(RuntimeError, "缺少整备校准.*手动接管"):
+                    c.io_watch("Live.Wait")
+                c.read_observation.assert_not_called()
+                self.assertFalse(c.trace)
+
     def test_real_maa_resources_and_data_only_budget_route(self):
         with patch.dict(os.environ, PATH=str(KIT / "runtime") + os.pathsep + os.environ["PATH"]), \
                 patch.object(sys, "path", [str(KIT), *sys.path]):

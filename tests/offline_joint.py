@@ -59,11 +59,16 @@ SUITES = {
         "test_early_layout_rechecks_receipts_budget_and_counts",
         "test_missing_duplicated_or_late_ready",
         "test_mixed_sessions_and_aborts",
+        "test_battle_wait_cannot_be_backfilled_by_later_ready",
         "test_new_ready_identity_on_both_devices_and_all_receipt_shapes",
         "test_no_input_recovery_needs_two_distinct_current_board_frames",
         "test_partial_active_control_not_counted",
         "test_ready_after_delay_checks_the_matching_recovery_branch",
         "test_ready_hud_budget_can_shorten_but_cannot_extend_the_deadline",
+        "test_ready_061_deadline_and_confirmation",
+        "test_ready_061_breaks_interrupt",
+        "test_ready_061_rank_needs_current_calibration",
+        "test_ready_061_budget_and_identity",
         "test_ready_identity_needs_two_ordered_integer_reads_and_consistent_budget",
         "test_recovery_cannot_follow_ready_or_overlap_its_click_window",
         "test_reject_joined_stages_and_reward_command_reuse",
@@ -83,7 +88,7 @@ def main():
     names += ["test_ark_joint_progress", "test_joint_review"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 130)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 143)
 
 
 if __name__ == "__main__":

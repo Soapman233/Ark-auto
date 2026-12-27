@@ -233,6 +233,33 @@ class HandConflictTests(unittest.TestCase):
                     self.assertEqual(guard.reconnect_conflicts(old, view, CHESS, live.style),
                                      {10: "佩佩"} if fault == "clean" else {})
 
+    def test_only_downgraded_reserve_uid_is_disputed(self):
+        for mode in sorted(MULTI_MODES):
+            for previous, current in ((True, False), (False, False), (True, True), (False, True)):
+                with self.subTest(mode=mode, priorElite=previous, currentElite=current):
+                    live, old = basic()
+                    view = live.model_state
+                    hand = view["self"]["hand"]
+                    view["config"]["modeId"] = old["state"]["mode_id"] = live.state.mode_id = mode
+                    old["track"]["hand"][8] = card("佩佩", 90, previous)
+                    hand[8] = card("佩佩", 10, current)
+                    # A second, untouched copy does not resolve the new UID's identity.
+                    old["track"]["hand"][9] = hand[9] = card("佩佩", 11)
+                    report = {}
+                    _record_conflicts(live, old, view, report)
+                    if not previous or current:
+                        self.assertEqual(report, {})
+                        continue
+                    self.assertEqual(report, {"coreConflicts": {10: "佩佩"}})
+                    self.assertIs(live._reserve_origins[10][0], live.track)
+                    live.command = dict(name="sell", uid=10)
+                    with self.assertRaisesRegex(ValueError, "身份冲突"):
+                        guard.protect_core(live)
+                    live.command = dict(name="sell", uid=11)
+                    self.assertFalse(guard.protect_core(live))
+                    self.assertEqual(hand[8], card("佩佩", 10))
+                    live.guard.check.assert_not_called()
+
 
 if __name__ == "__main__":
     if sys.argv[1:] in (["--record"], ["--prior"]):

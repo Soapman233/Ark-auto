@@ -10,14 +10,86 @@ MODE = "mode_multi_funny"
 STAGE = "act3autochess_m01"
 MAX_SECONDS = 4
 UNKNOWN = "多人等待画面未核实，已停止接管，请检查本轮就绪状态"
+BREAKS = frozenset(("disconnect","reconnect","manual takeover","operator observed roster",
+                    "match resumed","match reattached","interrupted action","prep interrupted",
+                    "ready unverified","prep cutoff","deployment unverified","stop","match end",
+                    "unresolved mimic recruit"))
 
 
-def _scope(owner):
+def is_break(row):
+    result = row.get("result")
+    screens = ("disconnect","leaveConfirm","abandonConfirm")
+    return (row.get("decision") in BREAKS or row.get("screen") in screens
+            or isinstance(result,dict) and result.get("screen") in screens)
+
+
+def invalidate_scan(owner):
+    owner._scan_check = owner._scan_identity = owner._failed_scan = None
+    if getattr(owner,"facts",None) is not None:
+        owner.facts["readyBeforeScan"] = False
+
+
+def segment(owner):
+    s = owner.state
+    return (getattr(owner,"_desktop_ready_epoch",0),s.game,getattr(s,"mode_id",None),
+            getattr(s,"stage_id",None),s.round)
+
+
+def interrupt(owner, row):
+    """Invalidate credit, never the one-attempt lock for this game and round."""
+    owner._desktop_ready_epoch = getattr(owner,"_desktop_ready_epoch",0) + 1
+    owner._desktop_verified_ready = owner._desktop_recovered_battle = None
+    invalidate_scan(owner)
+    if row.get("decision") != "reconnect":
+        return
+    s = owner.state
+    after = (row.get("result") or {}).get("after")
+    if (isinstance(after, dict) and after.get("screen") == "battle"
+            and type(after.get("round")) is int and after["round"] == row.get("round") == s.round
+            and not s.reconnecting):
+        # A recovered battle can only wait. It never merits a Ready receipt.
+        owner._desktop_recovered_battle = segment(owner)
+
+
+def before_phase(owner):
+    """Live.io_phase writes state.round before waiting. Validate its source first."""
+    if (owner.facts.get("screen") not in ("battle","readyWaiting","settlement")
+            or not _current_joint(owner)):
+        return
+    owner.guard.check()
+    if getattr(owner.state,"stage_id",None) != STAGE:
+        raise RuntimeError("多人地图与当前模拟不一致，已停止接管，请核对地图和回合")
+    s, snap = owner.state, owner._observation
+    screen = owner.facts["screen"]
+    rnd = snap.get("round")
+    if (s.reconnecting or screen != snap.get("screen") or type(s.round) is not int
+            or not 1 <= s.round <= 15 or owner.clock is None
+            or rnd is not None and (type(rnd) is not int or rnd != s.round)):
+        raise RuntimeError("多人战斗回合与本轮不一致，未改写回合，请手动核对")
+    if screen == "settlement":
+        return
+    own = (getattr(owner,"_ready_attempt",None) == (s.game,s.round)
+           and getattr(owner,"_desktop_verified_ready",None) == (s.game,s.mode_id,s.round))
+    leader = (screen == "battle" and snap.get("leaderBattle") is True
+              and s.round == getattr(owner.gd,"boss_round",None) and own)
+    recovered = screen == "battle" and getattr(owner,"_desktop_recovered_battle",None) == segment(owner)
+    if (rnd is None and not leader or not (own or recovered) or snap.get("canReady") is not False
+            or s.pending_action is not None or getattr(s,"pending_mimic_recruit",None) is not None
+            or any(getattr(owner,k,None) is not None for k in
+                   ("_desktop_first_prep","_desktop_after_battle","_draft_binding","_tactic_pending","_supply_pending"))):
+        raise RuntimeError(UNKNOWN)
+
+
+def _current_joint(owner):
     req, facts = owner.req, owner.facts
-    return (facts.get("screen") == "readyWaiting" and facts.get("start") == "current"
+    return (facts.get("start") == "current"
             and facts.get("multi") is True and owner.a.multi and not owner.guard.pc
             and req.get("device") == "adb" and req.get("token") == "127.0.0.1:16384"
             and req.get("mode") == "joint" and owner.state.mode_id == MODE)
+
+
+def _scope(owner):
+    return owner.facts.get("screen") == "readyWaiting" and _current_joint(owner)
 
 
 def _identity(owner):

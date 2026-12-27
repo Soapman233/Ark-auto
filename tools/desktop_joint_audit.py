@@ -33,6 +33,7 @@ READY_SIGNALS = ("Battle.MultiReadyWaiting", "Battle.InProgress", "Battle.Leader
 ENTRY = {"match start", "match attached"}
 MANUAL_ROSTER = "operator observed roster"
 FAILURES = {"stop", "prep cutoff", "ready unverified", "match resumed", "manual takeover",
+            "disconnect", "unresolved mimic recruit",
             "prep interrupted", "reconnect", "match reattached", "interrupted action", "deployment unverified"}
 BREAK_SCREENS = {"disconnect", "leaveConfirm", "abandonConfirm"}
 BREAK_INPUTS = {"Recovery.Acknowledge", "Recovery.Resume", "Recovery.ResumeAgain",
@@ -153,7 +154,7 @@ TACTIC_NODES = ("Desktop.TacticRead", "Desktop.TacticSubmit", "Desktop.TacticPic
 _READY_STEPS = ("Battle.ReadyOnce", "Battle.ClickReady", "Battle.ConfirmReady", "Battle.ReadySubmitted")
 
 
-def _native_ready(actions, done, starts, device, first, last, click, proof):
+def _native_ready(actions, done, starts, device, first, last, click, proof, *, deadline=None):
     """Pair Maa actions with completed nodes of a single task in this Ready interval."""
     steps = sorted((event for event in actions if first-.05 <= event[0] <= last+.05),
                    key=lambda event: (event[0], event[1]["action_id"]))
@@ -163,6 +164,7 @@ def _native_ready(actions, done, starts, device, first, last, click, proof):
     if [node["name"] for _, node in steps] != required or steps[1][0] != click:
         return None
     task, prior_id, prior_end = None, 0, first-.05
+    began_at = {}
     for when, node in steps:
         index, name = node["action_id"], node["name"]
         if (index <= prior_id or when < prior_end or node.get("success") is not True
@@ -185,7 +187,28 @@ def _native_ready(actions, done, starts, device, first, last, click, proof):
                 or not when <= finished <= last+.05 or not positive(owner)
                 or task is not None and owner != task):
             return None
+        began_at[name] = began
         prior_id, prior_end, task = index, finished, owner
+    if deadline is not None:
+        from desktop_ready import TERMINAL_TIMEOUT_MS
+        # Native lifecycle timestamps share the same millisecond clock. A
+        # prompt may restart the node timeout, never the original HUD budget.
+        pressed = began_at["Battle.ClickReady"]
+        latest_input = began_at.get("Battle.ConfirmReady", pressed)
+        budget = proof["clickBudgetMs"]
+        if proof["confirmedPrompt"]:
+            delay = round((latest_input - pressed)*1000)
+            if delay > 2000 or budget - delay <= 3000:
+                return None
+        if (round((prior_end - latest_input)*1000) >= TERMINAL_TIMEOUT_MS
+                or round((prior_end - pressed)*1000) >= budget):
+            return None
+        # The worker records a monotonic interval against wall-clock log time.
+        # Both pre-click observations precede their native action starts. Even
+        # the latest possible HUD deadline must cover the reported margin.
+        upper = min(began_at["Battle.ReadyOnce"] + proof["hudSeconds"][0], pressed + budget/1000)
+        if deadline > upper + .05:
+            return None
     return task
 
 
@@ -410,6 +433,50 @@ def _deployment_fallback(row):
             and ready["hudSeconds"][0] <= prior
             and ready["clickBudgetMs"] <= row["timeLeftSec"]*1000 + 1
             and 150 <= checks[1]["atMs"] - checks[0]["atMs"] <= 4000)
+
+
+def _rank_calibration(records, start, ready_start, deployed):
+    """The failed board read must still be current when Ready starts.
+
+    A dirty scan logs a second summary. Do not filter by round first, since
+    that could join calibration to Ready across another round or session.
+    The full name/catalog check stays in desktop_joint._only_rank_issues.
+    """
+    if not positive(deployed) or not epoch(ready_start):
+        return False
+    end = next((i for i, event in enumerate(records) if event is start), 0)
+    if not end:
+        return False
+    dirty = records[end-1].get("decision") == "holdings refresh"
+    first = end - (2 if dirty else 1)
+    if first < 0 or records[first].get("decision") != "calibration":
+        return False
+    result = obj(records[first].get("result"))
+    reads = obj(result.get("reads"))
+    if not _identity(reads.get("board")):
+        return False
+    for event in records[first:end]:
+        details = obj(event.get("result"))
+        if (not positive(event.get("round")) or event["round"] != start.get("round")
+                or event.get("screen") != "preparation" or _interrupted(event)
+                or not epoch(event.get("t")) or event["t"] > ready_start + .05
+                or any(k in event for k in ("commandId", "command", "action"))
+                or details.get("applied") is not False or details.get("reads") != reads):
+            return False
+    board = result.get("unresolvedBoard")
+    if not isinstance(board, list) or not 0 < len(board) <= deployed:
+        return False
+    issues = []
+    for piece in board:
+        unit = obj(piece)
+        base, ids = unit.get("baseId"), unit.get("candidateIds")
+        if (unit.get("kind") not in (None, "chess") or unit.get("id") is not None
+                or not _identity(unit.get("name")) or not _identity(base) or not base.endswith("_a")
+                or not isinstance(ids, list) or len(ids) != 2 or base not in ids or base[:-1]+"b" not in ids
+                or any(type(unit.get(k)) is not int or unit[k] < 0 for k in ("row", "col"))):
+            return False
+        issues.append(f"board:{unit['row']},{unit['col']}: exact identity unresolved")
+    return len(set(issues)) == len(issues) and issues == result.get("issues")
 
 
 def _recovery_evidence(row):
@@ -995,11 +1062,35 @@ def _clock_evidence(rows, ready_start, before, errors, require_budget, limit):
         errors.add("clockMismatch")
 
 
+def _battle_waits_ok(rows):
+    """Only a preceding start and Ready receipt can explain a battle wait.
+
+    _round verifies the receipt and its native input separately. A future
+    receipt in the same file must not retroactively authorize a wait.
+    """
+    started = confirmed = None
+    for row in rows:
+        kind, rnd = row.get("decision"), row.get("round")
+        if kind in ENTRY or kind in ("match end", "prep start", MANUAL_ROSTER) or _interrupted(row):
+            started = confirmed = None
+        elif kind == "starting battle":
+            started, confirmed = rnd, None
+        elif kind in ("prep", "prep recovery"):
+            if started != rnd:
+                started = None
+            confirmed = started if _is_ready(row) or _recovery_request(row) else None
+        elif kind == "waiting for battle result":
+            if type(rnd) is not int or not 1 <= rnd <= 15 or rnd != confirmed:
+                return False
+    return True
+
+
 def _worker_trace(rows):
     return [{k: row[k] for k in ("decision", "round", "action", "result", "screen") if k in row}
             for row in rows if row.get("decision") in ENTRY | FAILURES | {
                 MANUAL_ROSTER, "prep", "starting battle", "match end", "boss timing", "prep recovery",
-                "tactic draft", "tactic handoff", "supply draft", "supply handoff"}]
+                "tactic draft", "tactic handoff", "supply draft", "supply handoff",
+                "waiting for battle result", "prep start", "calibration", "holdings refresh"}]
 
 
 def _interrupted(row):
@@ -1134,7 +1225,7 @@ def _prep_intervals(rows, ready_start):
 
 
 def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures=(), require_candidates=False,
-           require_identity=False, style_id=None, native_ready=None):
+           require_identity=False, style_id=None, native_ready=None, strict_ready=False):
     errors = set()
     rows = [r for r in records if r.get("round") == rnd]
     if not _facing_evidence(rows):
@@ -1243,10 +1334,16 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
     if "initialBeforeSec" in timing:
         initial = timing["initialBeforeSec"]
         if (not number(initial) or not number(before) or not before <= initial <= 600
+                or (strict_ready and initial == before)
                 or (number(row.get("timeLeftSec")) and initial > row["timeLeftSec"] + .1)):
             errors.add("clockMismatch")
     ready_start = at-elapsed/1000 if valid else None
-    _clock_evidence(rows, ready_start, before, errors, require_proof, prep_limit(mode, rnd))
+    if (strict_ready and recovered and result.get("reason") == "rank_unverified"
+            and (not positive(result.get("deployed")) or not _rank_calibration(records, start, ready_start, deployed))):
+        errors.add("recoveryBoard")
+    original = timing.get("initialBeforeSec") if strict_ready else None
+    _clock_evidence(rows, ready_start, original if number(original) else before,
+                    errors, require_proof, prep_limit(mode, rnd))
     # A re-scan/re-decision is an input to Ready, never an event after it.
     # The only recovery logged after 'starting battle' is its own Ready receipt.
     for i, event in enumerate(rows):
@@ -1274,7 +1371,7 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
         # that entire interval after the click must cover the boundary.
         if verified and require_identity:
             budget = proof["clickBudgetMs"]/1000
-            if budget > before + .05:
+            if budget > before + (0 if strict_ready else .05):
                 errors.add("clockMismatch")
             if len(matched) == 1 and at > matched[0] + budget + .05:
                 errors.add("lateReady")
@@ -1284,8 +1381,11 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
         errors.add("deviceReadyCount")
     task = None
     if native_ready is not None:
-        if verified and len(matched) == 1:
-            task = _native_ready(*native_ready, ready_start, at, matched[0], proof)
+        if (verified and len(matched) == 1
+                and not (strict_ready and errors.intersection({"clockMismatch", "lateReady",
+                                                               "roundInterrupted", "recoveryBoard"}))):
+            task = _native_ready(*native_ready, ready_start, at, matched[0], proof,
+                                 deadline=ready_start+before if strict_ready else None)
         if task is None:
             errors.add("readySequence")
             success = False
@@ -1335,6 +1435,8 @@ def audit_session(directory):
     worker = read_rows(path / "worker.log", errors, True) if not raw else []
     if not raw and _worker_trace(rows) != _worker_trace(worker):
         errors.add("workerMismatch")
+    if not _battle_waits_ok(rows):
+        errors.add("receiptOrder")
     # A bad request is evidence of a failed attempt. Never propagate a list
     # or object to the set used to deduplicate a batch of attempts.
     session, device = _identity(req.get("session")), _identity(req.get("device"))
@@ -1371,7 +1473,8 @@ def audit_session(directory):
         errors.add("noSettlement")
     if any(r.get("decision") == MANUAL_ROSTER for r in rows + worker):
         errors.add("operatorAssisted")
-    if any(_interrupted(r) for r in rows + worker):
+    if (status.get("stopReason") is not None or status.get("unverified", False) is not False
+            or any(_interrupted(r) for r in rows + worker)):
         errors.add("interruption")
     times = [r.get("t") for r in rows]
     if not times or not all(map(epoch, times)) or times != sorted(times):
@@ -1504,7 +1607,8 @@ def audit_session(directory):
     required = current or status.get("readyEvidence") == "same-round-v1" or (joint and fresh)
     require_candidates = (joint and release >= (0, 4, 2)) or "candidateChanges" in status
     rounds = [_round(n, rows, clicks, gestures, required, mode_id, other, require_candidates,
-                     require_identity=release >= (0, 4, 8), style_id=req.get("style"), native_ready=native_ready)
+                     require_identity=release >= (0, 4, 8), style_id=req.get("style"), native_ready=native_ready,
+                     strict_ready=release >= (0, 6, 1))
               for n in sorted(set(ordered))]
     if native_ready is not None:
         total = 3*len(rounds) + sum(r["confirmedPrompt"] is True for r in rounds)

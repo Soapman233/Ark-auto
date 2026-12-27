@@ -2,16 +2,63 @@ namespace ArkAuto;
 
 internal static partial class Recovery
 {
-    // All fixtures are synthetic, with no access to a real process, marker or game directory.
+    // All files are synthetic. Process identity is tested only on this UI.
     public static void SelfTest()
     {
         var root=Directory.CreateTempSubdirectory("ArkAuto-Recovery-").FullName;
         try {
             static void Check(bool ok,string what){if(!ok)throw new Exception("恢复验收失败　"+what);}
             static bool Gone(int pid,DateTime stamp)=>false;
+            CheckWorkerAvailable(root,[]);
+            var shared=Path.Combine(root,"ArkAuto","worker.lock");
+            using(var other=File.Open(shared,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){
+                bool rejected=false;
+                try{CheckWorkerAvailable(root,[]);}catch(InvalidOperationException ex){rejected=ex.Message.Contains("另一任务");}
+                Check(rejected,"跨版本任务尚未退出");
+            }
+            CheckWorkerAvailable(root,[]);
+            foreach(var old in new[]{"source-root","portable-copy"}){
+                var previous=Path.Combine(root,old);
+                var image=Path.Combine(previous,@".runtime\ark-full\ArkHarness\runtime\python.exe");
+                var locks=Directory.CreateDirectory(Path.Combine(previous,"runs/desktop"));
+                using(var held=File.Create(Path.Combine(locks.FullName,"worker.lock"))){
+                    CheckWorkerAvailable(root,[Path.Combine(previous,"other","python.exe")]);
+                    bool rejected=false;
+                    try{CheckWorkerAvailable(root,[image]);}catch(InvalidOperationException ex){rejected=ex.Message.Contains("另一任务");}
+                    Check(rejected,"旧目录任务互斥 "+old);
+                }
+                CheckWorkerAvailable(root,[image]);
+            }
+            using(var owner=System.Diagnostics.Process.GetCurrentProcess()){
+                var request=new JsonObject();
+                BindOwner(request);
+                var savedRequest=JsonNode.Parse(request.ToJsonString())!;
+                Check(savedRequest["ownerPid"]!.GetValue<int>()==owner.Id&&
+                      savedRequest["ownerCreatedUtcFileTime"]!.GetValue<long>()==owner.StartTime.ToUniversalTime().ToFileTimeUtc(),
+                      "原桌面窗口进程和启动时间");
+            }
             Directory.CreateDirectory(Path.Combine(root,".runtime"));
             var runs=Path.Combine(root,"runs/desktop");
             const string session="20260101-010000-test";
+            var matching=new JsonObject{["session"]=session,["state"]="done"};
+            Check(ReferenceEquals(CheckSession(matching,session),matching),"保留同任务回执");
+            var requestInfo=new JsonObject{["device"]="adb",["mode"]="joint",["clientVersion"]="0.6.1",["buildId"]="test"};
+            var receipt=requestInfo.DeepClone().AsObject();
+            receipt["session"]=session;receipt["state"]="done";receipt["outcome"]="completed";
+            Check(ReferenceEquals(CheckHistory(receipt,requestInfo,session),receipt),"保留来源一致的结算");
+            foreach(var key in new[]{"device","mode","clientVersion","buildId"}){
+                var conflict=receipt.DeepClone().AsObject();
+                conflict[key]="other";
+                Check(CheckHistory(conflict,requestInfo,session)["unverified"]?.GetValue<bool>()==true,"历史来源冲突 "+key);
+                conflict.Remove(key);
+                Check(CheckHistory(conflict,requestInfo,session)["outcome"]==null,"历史来源缺失 "+key);
+            }
+            foreach(var wrong in new JsonNode?[]{null,JsonValue.Create("other"),JsonValue.Create(12)}){
+                var stale=new JsonObject{["session"]=wrong,["state"]="done",["outcome"]="completed"};
+                var flagged=CheckSession(stale,session);
+                Check(flagged["unverified"]?.GetValue<bool>()==true&&flagged["outcome"]==null&&
+                    flagged["state"]?.ToString()=="unknown"&&stale["state"]?.ToString()=="done","拒绝串局回执");
+            }
             var dir=Directory.CreateDirectory(Path.Combine(runs,session)).FullName;
             var saved=Path.Combine(dir,"prior-stop");
             var file=Path.Combine(dir,"status.json");

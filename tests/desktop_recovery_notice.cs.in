@@ -1,0 +1,403 @@
+using System;
+using System.IO;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json.Nodes;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Shell;
+
+namespace System.Windows {
+    public enum WindowState { Normal, Minimized }
+    public sealed class RoutedEventArgs {}
+}
+namespace System.Windows.Shell {
+    public enum TaskbarItemProgressState { Error, Paused }
+    public sealed class TaskbarItemInfo {
+        public string Description="";
+        public double ProgressValue;
+        public TaskbarItemProgressState ProgressState;
+    }
+}
+namespace ArkAuto {
+public partial class Shell {
+    // All awaited requests complete synchronously. No application, dispatcher or worker exists.
+    const string sessionId="offline-run", packageRoot="fake";
+    static class Program {
+        public const string Version="v-test";
+        public static string BuildId(string root)=>"test-build";
+    }
+    static class Strategy {
+        public static string LaunchBlock(params object[] values)=>"";
+    }
+    sealed class Timer {
+        public int starts, stops;
+        public void Start()=>starts++;
+        public void Stop()=>stops++;
+    }
+    sealed class Widget {
+        public string Text="";
+        public int SelectedIndex=2;
+    }
+    readonly Timer poll=new();
+    readonly Widget After=new(), Brief=new(), Desc=new(), CoreLine=new();
+    readonly List<string> calls=new(), entries=new();
+    readonly JsonObject db=new(), Current=new();
+    readonly JsonArray styles=new(new JsonObject { ["id"]="test",["name"]="示例" });
+    JsonObject info=new() { ["at"]=Environment.TickCount64 };
+    JsonObject? live=new() { ["ready"]=true,["mode"]="solo" };
+    JsonObject startResult=new() { ["session"]=sessionId,["active"]=true }, status=new() { ["active"]=false };
+    string Device="pc", lamp="", lastReport="", target="", port="16384";
+    string? jointPlan;
+    bool running, stopping, awaitingJoint, busy, closing, preview, lessonActive, failHistory, failStop, failStart, failRefresh;
+    bool boardEvidence, squad10, alliance13, reverse, allowPivot, preferReward;
+    bool Replay=false, CanLesson=false, Guided=false, Equipped=true, CanWaitJoint=true;
+    WindowState WindowState=WindowState.Normal;
+    TaskbarItemInfo? TaskbarItemInfo;
+    Action? onStatus, onHistory;
+    JsonArray? historyOverride;
+    int closes;
+    void Close()=>closes++;
+    void Buttons(){}
+    void RefreshPlan(){if(failRefresh)throw new InvalidOperationException("fixture refresh");}
+    void LampState(string text,bool on=false)=>lamp=text;
+    void Log(string text,string tone="")=>entries.Add(text);
+    void Reset(){}
+    void Go(string page)=>calls.Add(page);
+    string Confirm(bool unlock)=>"test";
+    string ConfirmJoint(bool unlock)=>"test";
+    bool RenderJoint(JsonObject s)=>false;
+    void RenderLessonStatus(JsonObject s,bool active)=>calls.Add("lesson");
+    Task StartLesson()=>throw new InvalidOperationException();
+    Task<bool> ReadMatch(){calls.Add("read");return Task.FromResult(false);}
+    static JsonObject HistoryRow(JsonObject source) {
+        var row=source.DeepClone().AsObject();
+        row.Remove("active");
+        return row;
+    }
+    JsonArray HistorySample() {
+        if(historyOverride!=null)return historyOverride;
+        var early=startResult["active"] is JsonValue v&&v.TryGetValue<bool>(out var active)&&!active;
+        return new JsonArray(HistoryRow(early?startResult:status));
+    }
+    Task<JsonNode?> Call(string action,JsonObject? payload=null) {
+        calls.Add(action);
+        if(action=="status"&&onStatus!=null){var hook=onStatus;onStatus=null;hook();}
+        if(action=="history"&&onHistory!=null){var hook=onHistory;onHistory=null;hook();}
+        JsonNode? result=action switch {
+            "status"=>status,
+            "start" or "waitJoint" when !failStart=>startResult,
+            "history" when !failHistory=>HistorySample(),
+            "stop" when !failStop=>null,
+            _=>throw new InvalidOperationException("fixture "+action)
+        };
+        return Task.FromResult(result);
+    }
+
+    // INSERT_SHELL_METHODS
+
+    static JsonObject Receipt(string state="done",string message="",string outcome="completed")=>new(){
+        ["active"]=false,["session"]=sessionId,["clientVersion"]=Program.Version,
+        ["buildId"]=Program.BuildId(packageRoot),["device"]="pc",["mode"]="solo",
+        ["state"]=state,["message"]=message,["outcome"]=outcome,["style"]="test"
+    };
+    static (string Label,string Advice,bool Settle) Decide(JsonObject s,bool stop=false)=>
+        RecoveryNotice(s,stop,sessionId,"pc","solo",Program.Version,Program.BuildId(packageRoot));
+    void StartFixture(bool joint=false) {
+        if(joint){Device="adb";WaitJointClick(this,new RoutedEventArgs());}
+        else StartClick(this,new RoutedEventArgs());
+    }
+    void Tick(JsonObject row){status=row;UpdateStatus().GetAwaiter().GetResult();}
+
+    public static string[] RunTests() {
+        var cases=new List<string>();
+        var failures=new List<string>();
+        void Check(string name,bool ok){
+            if(!ok)failures.Add(name);
+            cases.Add(name);
+        }
+        var complete=Receipt();
+        Check("complete/eligible",Decide(complete).Settle);
+        foreach(string key in new[]{"session","device","mode","clientVersion","buildId","outcome","state"}){
+            foreach(string variant in new[]{"absent","mismatch","object"}){
+                var row=Receipt();
+                if(variant=="absent")row.Remove(key);
+                else if(variant=="object")row[key]=new JsonObject();
+                else row[key]="different";
+                var before=row.ToJsonString();
+                var decision=Decide(row);
+                Check("receipt/"+key+"/"+variant,!decision.Settle&&decision.Advice.Length>0&&row.ToJsonString()==before);
+            }
+        }
+        foreach(string variant in new[]{"active","absent","string"}){
+            var row=Receipt();
+            if(variant=="active")row["active"]=true;
+            if(variant=="absent")row.Remove("active");
+            if(variant=="string")row["active"]="false";
+            var decision=Decide(row);
+            Check("pending/"+variant,!decision.Settle&&decision.Label==""&&decision.Advice=="");
+            var pending=new Shell();
+            pending.StartFixture();
+            row["message"]="本局已完成";
+            pending.Tick(row);
+            Check("poll/"+variant,pending.running&&pending.closes==0&&pending.poll.stops==0&&
+                !pending.entries.Contains("本局已完成")&&
+                (variant=="active"?pending.lamp=="等待退出":pending.entries.Any(x=>x.Contains("尚未确认退出"))));
+            pending.Tick(Receipt("interrupted"));
+            Check("poll-recovered/"+variant,!pending.running&&pending.closes==0&&pending.poll.stops==1);
+        }
+        foreach(string key in new[]{"stopReason","unverified"}){
+            var row=Receipt();
+            row[key]=new JsonObject();
+            Check("invalid/"+key,!Decide(row).Settle);
+        }
+        foreach(var key in new[]{"unverified","session","buildId"}){
+            var row=Receipt();
+            if(key=="unverified")row[key]=true;
+            else row[key]="foreign";
+            var s=new Shell();
+            s.StartFixture();
+            s.Tick(row);
+            Check("blocked/"+key,s.closes==0&&!s.running&&s.lamp=="待核对"&&s.entries.Any(x=>x.Contains("运行记录")));
+        }
+        foreach(string state in new[]{"absent","unknown","error","done"}){
+            var row=Receipt(state,"等待开局超时，未提交匹配");
+            row["unverified"]=true;
+            if(state=="absent")row.Remove("state");
+            if(state=="done")row["stopReason"]="untrusted";
+            var s=new Shell();
+            s.StartFixture();
+            s.Tick(row);
+            Check("unverified/"+state,s.closes==0&&!s.running&&s.lamp=="待核对"&&
+                s.entries.Any(x=>x.Contains("核对"))&&
+                !s.entries.Any(x=>x.Contains("有结算回执")||x.Contains("匹配")||x.Contains("untrusted")));
+        }
+        var forged=Receipt();
+        forged["session"]="foreign";
+        forged["stopReason"]="untrusted";
+        var blocked=Decide(forged);
+        Check("blocked/foreign-stop-reason",!blocked.Settle&&blocked.Label=="待核对"&&!blocked.Advice.Contains("untrusted"));
+        var missing=new Shell();
+        missing.startResult["session"]=123;
+        missing.StartFixture();
+        var recycled=Receipt();
+        recycled["session"]="123";
+        missing.Tick(recycled);
+        Check("blocked/numeric-start-session",missing.closes==0&&missing.lamp=="待核对");
+        const string request="已收到停止请求",focus="游戏窗口已失焦或变更，已停止";
+        foreach(var (state,reason,word,label) in new[]{
+            ("stopped",focus,"原窗口","请接手"),
+            ("stopped",request,"不会自动恢复","已停止"),
+            ("error","等待开局超时，未提交匹配","勿重复匹配","等待超时"),
+            ("error","Ready round changed or unreadable","就绪","请接手"),
+            ("error","Purchase confirmation did not open for engine slot 3","勿重复购买","请接手"),
+            ("error","未识别原因","核对","请接手"),
+            ("interrupted","未收到结算回执","运行记录","待核对"),
+            ("unknown","", "运行记录","待核对")
+        }){
+            var s=new Shell{WindowState=WindowState.Minimized};
+            s.StartFixture();
+            var row=Receipt(state,reason);
+            s.Tick(row);
+            s.Tick(row);
+            Check("notice/"+state+"/"+word,s.entries.Any(x=>x.Contains(word))&&s.lamp==label&&
+                s.closes==0&&!s.running&&s.poll.starts==1&&s.poll.stops==1&&
+                s.calls.SequenceEqual(new[]{"start","status","history"})&&
+                s.TaskbarItemInfo?.ProgressState==(label=="已停止"?TaskbarItemProgressState.Paused:TaskbarItemProgressState.Error)&&
+                Val(s.db["records"]?[0],"session")==sessionId&&s.WindowState==WindowState.Minimized);
+        }
+        foreach(string outcome in new[]{"unknown","interrupted","completed"}){
+            var s=new Shell();
+            s.StartFixture();
+            s.Tick(Receipt(outcome:outcome));
+            s.Tick(Receipt(outcome:outcome));
+            Check("outcome/"+outcome,s.closes==(outcome=="completed"?1:0)&&!s.running&&s.poll.stops==1);
+        }
+        foreach(var after in new[]{0,1,2}){
+            var s=new Shell();
+            s.After.SelectedIndex=after;
+            s.StartFixture();
+            s.Tick(Receipt());
+            Check("preference/"+after,s.closes==(after==2?1:0)&&
+                  s.WindowState==(after==1?WindowState.Minimized:WindowState.Normal));
+        }
+        var resultLog=new Shell();
+        resultLog.StartFixture();
+        resultLog.Tick(Receipt(message:"本局已完成"));
+        Check("complete/one-result-log",resultLog.entries.Count(x=>x=="本局已完成")==1&&resultLog.closes==1);
+        foreach(bool failed in new[]{false,true}){
+            var s=new Shell{failStop=failed};
+            s.StartFixture();
+            s.StartClick(s,new RoutedEventArgs());
+            var pending=Receipt("running","等待本局");
+            pending["active"]=true;
+            s.Tick(pending);
+            Check("stopping/"+(failed?"failed":"accepted"),s.running&&s.lamp=="正在停止"&&
+                !s.entries.Contains("等待本局")&&s.closes==0);
+            s.Tick(Receipt());
+            Check("user-stop/"+(failed?"failed":"accepted"),s.closes==0&&!s.running&&
+                s.calls.SequenceEqual(new[]{"start","stop","status","status","history"}));
+        }
+        foreach(var reason in new[]{request,focus,""}){
+            var s=new Shell();
+            s.StartFixture();
+            var row=Receipt();
+            row["stopReason"]=reason;
+            s.Tick(row);
+            Check("done-stop/"+(reason==""?"blank":reason),!s.running&&s.closes==0&&s.lamp=="已停止"&&
+                s.entries.Any(x=>x.Contains("核对")&&x.Contains("运行记录")&&x.Contains(reason)));
+        }
+        foreach(bool joint in new[]{false,true}){
+            var row=Receipt("error","等待开局超时，未提交匹配");
+            if(joint){row["device"]="adb";row["mode"]="joint";}
+            var s=new Shell{startResult=row,failHistory=joint};
+            s.StartFixture(joint);
+            Check("early/"+(joint?"joint-history-failure":"solo"),s.poll.starts==0&&s.closes==0&&!s.running&&!s.busy&&
+                s.entries.Any(t=>t.Contains("勿重复匹配"))&&s.calls.Last()=="history"&&
+                (joint?s.entries.Any(t=>t.Contains("记录目录")):Val(s.db["records"]?[0],"session")==sessionId));
+            var ok=Receipt();
+            if(joint){ok["device"]="adb";ok["mode"]="joint";}
+            var fast=new Shell{startResult=ok};
+            fast.StartFixture(joint);
+            Check("early-complete/"+(joint?"joint":"solo"),fast.closes==1&&fast.poll.starts==0&&
+                fast.lamp=="已结算"&&fast.calls.Last()=="history");
+        }
+        var waiting=new Shell{status=new JsonObject{["active"]="false"}};
+        waiting.StartFixture(true);
+        Check("joint/ambiguous-active",waiting.calls.SequenceEqual(new[]{"status"})&&!waiting.running);
+        foreach(var variant in new[]{"current","foreign","other-build","unverified"}){
+            var warm=Receipt("running","已预热，请手动匹配标准模拟");
+            warm["mode"]="joint";warm["device"]="adb";warm["active"]=true;warm["waitingBriefing"]=true;
+            if(variant=="foreign")warm["session"]="another";
+            if(variant=="other-build")warm["buildId"]="old";
+            if(variant=="unverified")warm["unverified"]=true;
+            var s=new Shell();
+            if(variant!="foreign")s.startResult=warm;
+            s.StartFixture(true);
+            s.entries.Clear();
+            s.Tick(warm);
+            Check("joint/ready-message-"+variant,s.running&&s.closes==0&&s.poll.stops==0&&
+                s.entries.Any(x=>x.Contains("手动匹配标准模拟"))==(variant=="current")&&
+                (variant=="current"||s.lamp=="待核对"));
+        }
+        foreach(var state in new[]{"stopped","error"}){
+            var mumu=new Shell{WindowState=WindowState.Minimized};
+            mumu.StartFixture(true);
+            var changedWindow=Receipt(state,"模拟器当前前台不是官服明日方舟，已停止");
+            changedWindow["device"]="adb";
+            changedWindow["mode"]="joint";
+            mumu.Tick(changedWindow);
+            Check("joint/foreground-"+state,mumu.TaskbarItemInfo==null&&mumu.closes==0&&!mumu.running&&
+                mumu.entries.Any(x=>x.Contains("前台")&&x.Contains("原窗口")&&x.Contains("勿重复")));
+        }
+        var reentrant=new Shell();
+        reentrant.StartFixture();
+        reentrant.onStatus=()=>reentrant.UpdateStatus().GetAwaiter().GetResult();
+        reentrant.Tick(Receipt());
+        Check("poll/reentry",reentrant.closes==1&&reentrant.calls.SequenceEqual(new[]{"start","status","history"}));
+        var shutdown=new Shell();
+        shutdown.StartFixture();
+        shutdown.onHistory=()=>shutdown.closing=true;
+        shutdown.Tick(Receipt());
+        Check("closing/during-history",shutdown.closes==0&&!shutdown.busy);
+        foreach(var flag in new[]{"closing","preview"}){
+            var excluded=new Shell{closing=flag=="closing",preview=flag=="preview"};
+            excluded.StartFixture();
+            excluded.StartFixture(true);
+            Check("excluded/"+flag,excluded.calls.Count==0&&excluded.closes==0&&excluded.entries.Count==0);
+        }
+        var stale=new Shell{failHistory=true};
+        stale.StartFixture();
+        stale.Tick(Receipt());
+        Check("history/failure-blocks-close",stale.closes==0&&!stale.running&&stale.entries.Any(x=>x.Contains("记录目录")));
+        foreach(bool unverified in new[]{false,true}){
+            var s=new Shell();
+            s.StartFixture(true);
+            s.failRefresh=true;
+            var row=Receipt(message:"本局已完成");
+            row["device"]="adb";
+            row["mode"]="joint";
+            if(unverified)row["unverified"]=true;
+            s.Tick(row);
+            Check("joint/refresh-failed-"+(unverified?"unverified":"completed"),
+                s.closes==0&&!s.running&&!s.busy&&!s.stopping&&s.poll.stops==1&&
+                s.calls.Last()=="history"&&!s.entries.Contains("本局已完成"));
+        }
+        foreach(var field in new[]{"missing","duplicate","session","mode","device","clientVersion","buildId",
+                                    "state","outcome","stopReason","unverified","active","active-string","unverified-string"}){
+            var entry=HistoryRow(Receipt());
+            var rows=new JsonArray(entry);
+            if(field=="missing")rows.Clear();
+            else if(field=="duplicate")rows.Add(entry.DeepClone());
+            else if(field is "unverified" or "active")entry[field]=true;
+            else if(field.EndsWith("-string"))entry[field.Split('-')[0]]="false";
+            else entry[field]="different";
+            var s=new Shell{historyOverride=rows};
+            s.StartFixture();
+            s.Tick(Receipt(message:"本局已完成"));
+            Check("history/blocks-"+field,s.closes==0&&!s.running&&!s.busy&&s.lamp=="待核对"&&
+                !s.entries.Contains("本局已完成"));
+        }
+        var unrelated=HistoryRow(Receipt());
+        unrelated["session"]="another-session";
+        var verified=Receipt();
+        verified["unverified"]=false;
+        var validHistory=new Shell{historyOverride=new JsonArray(unrelated,verified)};
+        validHistory.StartFixture();
+        validHistory.Tick(Receipt());
+        Check("history/unique-among-other-runs",validHistory.closes==1&&validHistory.lamp=="已结算");
+        var crash=new Shell{failStart=true};
+        crash.StartFixture();
+        Check("start-exception",!crash.running&&!crash.busy&&crash.closes==0&&crash.calls.SequenceEqual(new[]{"start"})&&
+            crash.lamp=="启动中断"&&crash.entries.Any(x=>x.Contains("勿重复启动")));
+        var changed=new Shell();
+        changed.StartFixture();
+        var old=Receipt("interrupted");
+        old["style"]="removed";
+        changed.Tick(old);
+        Check("retired-style",!changed.running&&changed.poll.stops==1&&changed.closes==0);
+        var pc=new Shell{WindowState=WindowState.Minimized,startResult=Receipt("stopped",focus)};
+        pc.StartFixture();
+        Check("focus-badge",pc.TaskbarItemInfo?.ProgressState==TaskbarItemProgressState.Error&&
+            pc.WindowState==WindowState.Minimized&&pc.entries.Any(x=>x.Contains("原窗口"))&&pc.closes==0);
+        pc.WindowState=WindowState.Normal;
+        pc.ClearHandoffBadge();
+        Check("focus-badge/cleared",pc.TaskbarItemInfo==null);
+        var mu=new Shell{WindowState=WindowState.Minimized,startResult=Receipt("error","异常")};
+        mu.StartFixture(true);
+        Check("joint/no-badge",mu.TaskbarItemInfo==null&&mu.closes==0&&mu.entries.Any(x=>x.Contains("核对")));
+        foreach(var variant in new[]{"normal","both","already-in-message","invalid-type","only-reason"}){
+            var row=Receipt(message:variant=="only-reason"?"":"本局已完成");
+            if(variant!="normal")row["stopReason"]=request;
+            if(variant=="already-in-message")row["message"]=request+"。本局已完成";
+            if(variant=="invalid-type")row["stopReason"]=new JsonObject();
+            var before=row.ToJsonString();
+            string expected=variant switch {
+                "both"=>request+"\n本局已完成",
+                "only-reason"=>request,
+                "invalid-type"=>"停止原因不明，请核对本局\n本局已完成",
+                _=>Val(row,"message")
+            };
+            Check("history/"+variant,HistoryNotice(row)==expected&&row.ToJsonString()==before);
+        }
+        foreach(string variant in new[]{"absent","malformed","other"}){
+            var row=Receipt(message:"本局已完成");
+            if(variant=="absent")row.Remove("outcome");
+            else if(variant=="malformed")row["outcome"]=new JsonObject();
+            else {row["outcome"]="invalid";row["stopReason"]=focus;}
+            var before=row.ToJsonString();
+            string text=HistoryNotice(row);
+            Check("history/outcome-"+variant,text.Contains("待核对")&&!text.Contains("已完成")&&
+                (variant!="other"||text.Contains(focus))&&before==row.ToJsonString());
+        }
+        var uncertain=Receipt(message:"本局已完成");
+        uncertain["unverified"]=true;
+        uncertain["stopReason"]="untrusted";
+        var snapshot=uncertain.ToJsonString();
+        var notice=HistoryNotice(uncertain);
+        Check("history/unverified",notice.Contains("无法核实")&&!notice.Contains("已完成")&&
+            !notice.Contains("untrusted")&&uncertain.ToJsonString()==snapshot);
+        if(failures.Count>0)throw new Exception("Recovery checks failed: "+string.Join(", ",failures));
+        return cases.ToArray();
+    }
+}}

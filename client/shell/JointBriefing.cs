@@ -47,25 +47,33 @@ public partial class Shell
     async void WaitJointClick(object sender,RoutedEventArgs e)
     {
         if(preview||closing||running||busy||stopping||!CanWaitJoint||!Equipped)return;
+        busy=true;Buttons();
         try{
             var status=await Call("status");
-            if(Flag(status,"active")||closing)return;
+            if(closing)return;
+            if(status is not JsonObject current||!Exited(current)){
+                ShowHandoff("待核对","尚未确认上次任务已退出，请勿重复预热或匹配。");
+                return;
+            }
             var unlock=Flag(status?["locks"],"adb");
             var style=ConfirmJoint(unlock);
             if(style==null||closing||!CanWaitJoint)return;
-            busy=true;Buttons();
             var result=(await Call("waitJoint",new JsonObject {
                 ["device"]=Device,["token"]="127.0.0.1:"+port,["mode"]="joint",
                 ["style"]=style,["confirm"]=true,["unlock"]=unlock,["boardEvidence"]=boardEvidence
             }))!.AsObject();
-            running=Flag(result,"active");
-            if(!running){Log(Val(result,"message"),"warn");LampState("已停止");return;}
+            TrackRun(result,"joint");
+            if(!running){await FinishRun(result);return;}
             live=null;info=new();target="";allowPivot=preferReward=false;
-            jointPlan=style;lastReport="";
+            jointPlan=style;poll.Start();
             RefreshPlan();
-            Log("首选 "+Val(FindStyle(style),"name")+"。请等预热完成，再手动匹配标准模拟。");
-            RenderJoint(result);poll.Start();
-        }catch(Exception ex){Log(ex.Message,"warn");LampState("启动中断");}
+            if(!CanShowProgress(result)||!ReportFlag(result,"active")){
+                ShowHandoff("待核对","未确认控制进程状态，请勿重复预热或匹配。");
+                return;
+            }
+            Log("首选 "+Val(ReportStyle(style),"name")+"。出现「可以匹配」后再手动匹配标准模拟。");
+            RenderJoint(result);
+        }catch(Exception ex){ShowHandoff("启动中断",ex.Message+" 请先检查任务状态，勿重复启动。");}
         finally{busy=false;Buttons();}
     }
 
@@ -73,10 +81,16 @@ public partial class Shell
     bool RenderJoint(JsonObject status)
     {
         var actual=Val(status,"style");
-        var style=FindStyle(actual==""?jointPlan!:actual);
-        bool confirmed=Val(status,"modeId")=="mode_multi_funny"&&!Flag(status,"waitingBriefing");
+        var style=ReportStyle(actual==""?jointPlan!:actual);
+        if(Val(status,"state") is "done" or "stopped" or "error" or "interrupted" or "unknown"){
+            LampState("等待退出");
+            JointHint.Text="正在等待控制进程退出，请勿重复匹配。";
+            JointHint.SetResourceReference(TextBlock.ForegroundProperty,"Accent");
+            return true;
+        }
+        bool confirmed=Val(status,"modeId")=="mode_multi_funny"&&!ReportFlag(status,"waitingBriefing");
         awaitingJoint=!confirmed&&status["round"]==null&&Val(status,"state")!="done";
-        bool canMatch=awaitingJoint&&!stopping&&Val(status,"state")=="running"&&Flag(status,"waitingBriefing");
+        bool canMatch=awaitingJoint&&!stopping&&!stopRequested&&Val(status,"state")=="running"&&ReportFlag(status,"waitingBriefing");
         var selected=Plans.Items.OfType<ListBoxItem>().FirstOrDefault(i=>i.Tag.ToString()==Val(style,"id"));
         if(selected!=null&&Plans.SelectedItem!=selected){
             changing=true;
@@ -94,7 +108,7 @@ public partial class Shell
             Pacts.ToolTip=Pacts.Text;
             return false;
         }
-        var phase=stopping?"正在停止":canMatch?"可以匹配":Val(status,"state")=="running"?"核验中":"预热中";
+        var phase=stopping?"正在停止":stopRequested?"待核对":canMatch?"可以匹配":Val(status,"state")=="running"?"核验中":"预热中";
         LampState(phase,canMatch);
         Commander.Text="等待简报";BondStatus.Text="等待简报";
         Pacts.Text="若主盟约被禁用，将自动切换至可用流派。";
