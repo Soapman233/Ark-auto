@@ -171,8 +171,7 @@ class ReviewTests(unittest.TestCase):
         dst=review.ROOT/"新 便携版"/"runs/desktop/supply-samples"/SID
         self.assertEqual((dst/"frame-001.png").read_bytes(),b"Q")
 
-    @unittest.skipUnless(os.name=="nt","Windows handle disposition")
-    def test_force_exit_removes_only_the_current_uncommitted_writes(self):
+    def test_force_exit_isolates_uncommitted_writes_and_keeps_the_source(self):
         # Only the isolated fixture process exits. No device, live history or CLI.
         program=r"""
 import sys,os
@@ -221,7 +220,13 @@ review.import_session(sys.argv[3])
                     self.assertEqual(history["pendingImports"],fault!="post")
                     self.assertEqual([r["id"] for r in history["samples"]],[SID] if fault=="post" else [])
                     staged=[p for d in review.samples().glob(".import-*") for p in d.iterdir()]
-                    if fault=="pre":
+                    # Windows marks each handle for deletion during copying.
+                    # On POSIX os._exit leaves the fsynced prefix in the
+                    # unpublished directory. It must not appear as a sample.
+                    if os.name!="nt" and fault=="copy":
+                        prefix={n:before[n] for n in ("sample.json","frames.jsonl","frame-000.png")}
+                        self.assertEqual({p.name:p.read_bytes() for p in staged},prefix)
+                    elif fault=="pre" or (os.name!="nt" and fault=="validated"):
                         self.assertEqual({p.name:p.read_bytes() for p in staged},before)
                     else:
                         self.assertEqual(staged,[])
