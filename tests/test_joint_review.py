@@ -81,6 +81,9 @@ class JointReview(unittest.TestCase):
     def test_064_input_after_ready_breaks_an_otherwise_complete_streak(self):
         self.check_current_review("v0.6.4")
 
+    def test_065_unclaimed_sale_breaks_the_streak(self):
+        self.check_current_review("v0.6.5")
+
     def check_current_review(self, version):
         with TemporaryDirectory() as tmp, patch.object(fixture, "MULTI", "mode_multi_funny"):
             root = Path(tmp)
@@ -112,11 +115,12 @@ class JointReview(unittest.TestCase):
             clean = progress.assess(root, version, build, check_entry=True)
             self.assertTrue(clean["reviewCandidate"], clean)
             self.assertEqual(clean["readySummary"]["leastMargin"]["marginSec"], 2.5)
-            if version == "v0.6.4":
+            if version in ("v0.6.4", "v0.6.5"):
                 path = root/NAMES[1]/"live/alpha-ark/maa/maafw.extra.log"
-                stamp = fixture.datetime.fromtimestamp(fixture.START+3600+1399,fixture.ZONE)
+                sale = version == "v0.6.5"
+                stamp = fixture.datetime.fromtimestamp(fixture.START+3600+(23 if sale else 1399),fixture.ZONE)
                 stamp = stamp.isoformat(" ",timespec="milliseconds")
-                for node, blocked in (("Scene.CloseMatchInfo", False), ("Shop.RefreshKnown", True)):
+                for node, blocked in (("Scene.CloseMatchInfo", False), ("HandSale.Click" if sale else "Shop.RefreshKnown", True)):
                     event = dict(action="Click", name=node, action_id=801, success=True,
                                  detail=dict(point=[1190,458]))
                     path.write_text(f"[{stamp}][INF][Px42][TaskBase::run_action] [result="+
@@ -125,7 +129,7 @@ class JointReview(unittest.TestCase):
                     self.assertEqual(report["reviewCandidate"], not blocked)
                     if blocked:
                         self.assertEqual(report["lastSessions"], NAMES[2:])
-                        self.assertIn("inputAfterReady", report["failures"][0]["flags"])
+                        self.assertIn("inputReceipt" if sale else "inputAfterReady", report["failures"][0]["flags"])
                 path.unlink()
             if version == "v0.6.3":
                 folder = root/NAMES[1]

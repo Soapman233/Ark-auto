@@ -328,13 +328,14 @@ public partial class Shell : Window
         var block=Strategy.LaunchBlock(info,live,Current,Device,target,Equipped);
         if(block!=""){Log(block,"warn");return;}
         var unlock=Flag(db["locks"],Device);
+        var stopVersion=Val(db["locks"],Device+"Version");
         var style=Confirm(unlock);
         if(style==null||closing)return;
         busy=true;Buttons();
         try{
             var mode=Val(live,"mode");
             var result=(await Call("start",new JsonObject{["device"]=Device,["token"]=target,["mode"]=mode,
-                ["style"]=style,["confirm"]=true,["unlock"]=unlock,["allowPivot"]=allowPivot,["preferReward"]=preferReward,
+                ["style"]=style,["confirm"]=true,["unlock"]=unlock,["stopVersion"]=stopVersion,["allowPivot"]=allowPivot,["preferReward"]=preferReward,
                 ["reverse"]=reverse,["boardEvidence"]=boardEvidence,["squad10"]=squad10,["alliance13"]=alliance13}))!.AsObject();
             TrackRun(result,mode);
             Log("本局选择 "+Val(ReportStyle(style),"name")+"。");

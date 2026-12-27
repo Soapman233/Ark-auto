@@ -2,6 +2,49 @@ namespace ArkAuto;
 
 internal static partial class Recovery
 {
+    static void CheckStopPermit(string root)
+    {
+        static void Denied(Action action)
+        {
+            try { action(); }
+            catch(InvalidOperationException) { return; }
+            throw new Exception("停止标记变更后仍允许启动");
+        }
+
+        foreach(var device in new[]{"pc","adb"}) {
+            var area=Directory.CreateDirectory(Path.Combine(root,"permits",device)).FullName;
+            Directory.CreateDirectory(Path.Combine(area,".runtime"));
+            var marker=Marker(area,device);
+            var saved=Path.Combine(area,"prior-stop");
+            var absent=new JsonObject {["unlock"]=false,["stopVersion"]=""};
+            StopPermit.BeforeLaunch(marker,area,StopPermit.Approved(marker,absent));
+            File.WriteAllText(marker,"");
+            Denied(()=>StopPermit.Approved(marker,absent));
+            var displayed=StopPermit.Snapshot(kind=>Marker(area,kind));
+            var unlock=new JsonObject {["unlock"]=true,["stopVersion"]=displayed[device+"Version"]!.GetValue<string>()};
+            var authorized=StopPermit.Approved(marker,unlock);
+            File.Move(marker,saved);
+            StopPermit.BeforeLaunch(marker,area,authorized);
+            Restore(area,marker);
+            // The second file also has empty contents. A Boolean flag or
+            // a content-only digest would accept this replacement.
+            File.Move(marker,Path.Combine(area,"old"));
+            Denied(()=>StopPermit.Approved(marker,unlock));
+            File.WriteAllText(marker,"");
+            Denied(()=>StopPermit.Approved(marker,unlock));
+            File.Move(marker,saved);
+            Denied(()=>StopPermit.BeforeLaunch(marker,area,authorized));
+            Restore(area,marker);
+            var replacement=StopIdentity.Read(marker);
+            if(replacement==null||replacement==authorized)throw new Exception("未恢复新的停止标记");
+            File.Move(marker,saved);
+            File.WriteAllText(marker,"newer");
+            Denied(()=>StopPermit.BeforeLaunch(marker,area,replacement));
+            Restore(area,marker);
+            if(File.ReadAllText(marker)!="newer")throw new Exception("新停止标记被覆盖");
+        }
+    }
+
     // All files are synthetic. Process identity is tested only on this UI.
     public static void SelfTest()
     {
@@ -10,6 +53,7 @@ internal static partial class Recovery
             static void Check(bool ok,string what){if(!ok)throw new Exception("恢复验收失败　"+what);}
             static bool Gone(int pid,DateTime stamp)=>false;
             CheckWorkerAvailable(root,[]);
+            CheckStopPermit(root);
             var shared=Path.Combine(root,"ArkAuto","worker.lock");
             using(var other=File.Open(shared,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){
                 bool rejected=false;

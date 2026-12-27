@@ -121,7 +121,7 @@ internal sealed partial class Controller
     }
     JsonObject Style(string id)=>styles.SingleOrDefault(s=>s?["id"]?.ToString()==id)?.AsObject()??throw new Exception("未找到所选流派。");
     string Marker(string device)=>Recovery.Marker(root,device);
-    JsonObject Locks()=>new() {["pc"]=File.Exists(Marker("pc")),["adb"]=File.Exists(Marker("adb"))};
+    JsonObject Locks()=>StopPermit.Snapshot(Marker);
     string TrainingPath=>Path.Combine(runs,"training-candidates.json");
     JsonArray Candidates()=>Read(TrainingPath)?.AsArray()??new();
     string RunDir=>Path.Combine(runs,session!);
@@ -373,8 +373,7 @@ internal sealed partial class Controller
             throw new Exception("无法确认上次任务已退出或恢复停止标记。请检查旧窗口和运行记录，保持停止状态。");
         }
         var marker=Marker(device);
-        var unlock=File.Exists(marker);
-        if(unlock&&p["unlock"]?.GetValue<bool>()!=true)throw new Exception("仍有停止标记，请重新读取本局并确认解除。");
+        var approved=StopPermit.Approved(marker,p);
         session=DateTime.Now.ToString("yyyyMMdd-HHmmss-")+Guid.NewGuid().ToString("N")[..6];
         req["session"]=session;
         var file=Path.Combine(RunDir,"request.json");
@@ -387,10 +386,11 @@ internal sealed partial class Controller
         briefing=req["start"]?.ToString()=="jointBriefing";
         verified=null;
         try {
-            if(unlock) {
+            if(approved!=null) {
                 File.Move(marker,Path.Combine(RunDir,"prior-stop"));
                 lockFile=marker;
             }
+            StopPermit.BeforeLaunch(marker,RunDir,approved);
             worker=Process.Start(info)??throw new Exception("控制进程未启动。");
             var started=worker;
             started.Exited+=(_,_)=>{

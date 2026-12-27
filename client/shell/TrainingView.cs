@@ -35,11 +35,12 @@ public partial class Shell
     {
         if(!CanLesson||preview||busy||running||stopping||closing)return;
         var unlock=Flag(db["locks"],"adb");
+        var stopVersion=Val(db["locks"],"adbVersion");
         if(!ConfirmLesson(unlock)||closing)return;
         busy=true;Buttons();
         try {
             var status=(await Call("lesson",new JsonObject{["device"]="adb",["token"]=target,
-                ["mode"]="training",["confirm"]=true,["unlock"]=unlock,["lessonEvidence"]=lessonEvidence}))!.AsObject();
+                ["mode"]="training",["confirm"]=true,["unlock"]=unlock,["stopVersion"]=stopVersion,["lessonEvidence"]=lessonEvidence}))!.AsObject();
             running=lessonActive=Flag(status,"active");lastReport="";
             Log("入门辅助将尝试部署一次拜松，随后交还操作。");
             RenderLessonStatus(status,running);

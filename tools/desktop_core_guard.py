@@ -89,8 +89,45 @@ def _joint_downgrades(changed, board, hand, chess, style):
     return conflicts
 
 
+def _slot_conflicts(changed, old, board, hand, chess, style):
+    """Local evidence from a recovery scan on the same live Track.
+
+    _record_conflicts brackets reconcile_holdings without an intervening
+    transaction. Track._new allocates increasing UIDs. Only consider a
+    newly allocated occupant of the very same slot, never a moved piece.
+    """
+    if not changed or any(not _variant(chess, p) for pair in changed for p in pair):
+        return {}
+    previous = [p.get("uid") for p in [*old["board"].values(), *old["hand"]] if p]
+    if any(type(i) is not int or i <= 0 for i in previous) or len(set(previous)) != len(previous):
+        return {}
+    highest = max(previous)
+    lost = Counter(a["id"] for a, _ in changed)
+    found = Counter(b["id"] for _, b in changed)
+    conflicts = {}
+    for a, b in changed:
+        name = _name(chess, a)
+        if (name not in style["core"] or not _unique_uid(b, board, hand) or b["uid"] <= highest
+                or not _rescan_items_match(a, b)):
+            continue
+        if _downgraded(chess, a, b):
+            # Another operator may have changed name. Require a net rank
+            # loss and unchanged copy count within this catalog pair.
+            missing = lost[a["id"]] - found[a["id"]]
+            if missing > 0 and missing == found[b["id"]] - lost[b["id"]]:
+                conflicts[b["uid"]] = name
+        elif (a.get("items") and b.get("items") == [] and _name(chess, b) != name
+              and not any(lost[cid] for cid in _variant(chess, b)[0])):
+            # A returned item alone proves neither a sale nor a replacement.
+            # Exclude an incoming move/merge and an intact equal or better copy.
+            if not any(_name(chess, p) == name and not _downgraded(chess, a, p)
+                       for p in [*board.values(), *hand]):
+                conflicts[b["uid"]] = name
+    return conflicts
+
+
 def _joint_rescan_conflict(old, now, board, chess, style, mode):
-    """Resolve a single disputed reserve slot or a uniquely relocated downgrade."""
+    """Resolve recovery discrepancies across the two holding areas."""
     from harness.core.modes import MULTI_MODES
     prior, current = old["hand"], now["hand"]
     if (mode not in MULTI_MODES or style.get("status") != "rules"
@@ -104,18 +141,22 @@ def _joint_rescan_conflict(old, now, board, chess, style, mode):
              if identity(old["board"].get(k)) != identity(board.get(k))]
     reserve = [(a, b) for a, b in zip(prior, current) if identity(a) != identity(b)]
     if field or len(reserve) != 1:
-        return _joint_downgrades(field + reserve, board, current, chess, style)
+        changed = field + reserve
+        if len(changed) > 1:
+            balanced = _joint_downgrades(changed, board, current, chess, style)
+            if balanced:
+                return balanced
+        return _slot_conflicts(changed, old, board, current, chess, style)
     a, b = reserve[0]
     name, observed = _name(chess, a), _name(chess, b)
     if (not name or name not in style["core"] or not observed
             or not _unique_uid(b, board, current)):
         return {}
-    # Never compare local tracker UIDs across the scan. Only the new UID
-    # can be the target of the next sale. Do not infer the true identity.
+    # Only the new UID can be the target of the next sale.
     if observed == name:
         return {b["uid"]: name} if _downgraded(chess, a, b) and _rescan_items_match(a, b) else {}
     if a.get("items") != b.get("items"):
-        return {}
+        return _slot_conflicts(reserve, old, board, current, chess, style)
     # An ordinary namesake cannot account for the missing elite copy.
     if any(_name(chess, p) == name and not _downgraded(chess, a, p) for p in [*board.values(), *current]):
         return {}
@@ -150,9 +191,8 @@ def reconnect_conflicts(checkpoint, view, chess, style):
     if not board or len(board) != len(now["board"]) or len(board) != len(old["board"]):
         return {}
     if len(board) == 1:
-        # Joint confirmation recovery accepts one deployed operator. Keep
-        # the old two-tile minimum for field inference and solo reconnects.
-        if board.keys() != old["board"].keys() or hand(old["hand"]) == hand(now["hand"]):
+        # A sole deployment has no second tile to anchor a relocation.
+        if board.keys() != old["board"].keys():
             return {}
         return _joint_rescan_conflict(old, now, board, chess, style, state.get("mode_id"))
     if board.keys() != old["board"].keys() or hand(old["hand"]) != hand(now["hand"]):

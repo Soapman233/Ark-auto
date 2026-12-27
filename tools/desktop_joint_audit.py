@@ -26,6 +26,7 @@ import desktop_hand_guard as hand_guard
 import desktop_first_field
 from desktop_resolution import has_draft
 from desktop_joint import scan_window
+from desktop_shop_window import valid_window
 
 
 MODES = {"mode_multi_" + key for key in ("funny", "normal", "hard", "abyss")}
@@ -377,7 +378,105 @@ def _record_input(timeline, line, node, zone):
     timeline.append((when, kind, name))
 
 
-def _input_order(rows, timeline, start, end, updated, rounds, errors):
+def _receipt_round(receipt, rnd):
+    """A missing optional before snapshot is allowed, a conflicting one is not."""
+    for key in ("before", "after"):
+        if key == "before" and key not in receipt:
+            continue
+        value = obj(receipt.get(key)).get("round")
+        if not positive(value) or value != rnd:
+            return False
+    return not receipt.get("alreadyTracked") and receipt.get("submitted", True) is True
+
+
+def _sale_receipt(name, receipt, rnd, stage):
+    if not _receipt_round(receipt, rnd) or receipt.get("action", "sell") != "sell":
+        return False
+    # sell_hand and sell_board have different targets. Older compact receipts
+    # may have only the explicit submission and the observed round.
+    if "handSlot" in receipt:
+        return (name == "HandSale.Click" and type(receipt["handSlot"]) is int
+                and 0 <= receipt["handSlot"] < 10 and "row" not in receipt and "col" not in receipt)
+    if "row" in receipt or "col" in receipt:
+        return (name == "Board.ClickSell" and receipt.get("stageId") == stage
+                and all(type(receipt.get(k)) is int and receipt[k] >= 0
+                                                   for k in ("row", "col")))
+    return receipt.get("submitted") is True and receipt.get("action") == "sell"
+
+
+def _owns_inputs(row, batch):
+    """Match one native interval to its first receipt, including end-turn removals."""
+    rnd, result = row.get("round"), obj(row.get("result"))
+    cmd = obj(row.get("command"))
+    verb = cmd.get("name")
+    stage = obj(obj(row.get("state")).get("match")).get("stageId")
+    if (not positive(rnd) or row.get("decision") != "prep" or not isinstance(verb, str)
+            or result.get("alreadyTracked")):
+        return False
+    if verb == "end":
+        # io_end_room also logs a diagnostic "make room" row. Only the
+        # final receipt owns its clicks; sidecar proposals confer no credit.
+        sales = []
+        for key in ("makeRoom", "temp", "tail"):
+            operations = result.get(key, [])
+            if not isinstance(operations, list):
+                return False
+            sales.extend(op for op in operations if obj(op).get("op") == "sell")
+        actual = [name for _, name in batch if GESTURES[name] == "sell"]
+        equipment = result.get("equipment", [])
+        drops = sum(GESTURES[name] == "equip" for _, name in batch)
+        return (len(actual) + drops == len(batch) and len(actual) == len(sales)
+                and all(positive(op.get("uid")) and _sale_receipt(name, obj(op.get("receipt")), rnd, stage)
+                        for name, op in zip(actual, sales))
+                and len({op["uid"] for op in sales}) == len(sales)
+                and (not drops or isinstance(equipment, list) and drops <= sum(
+                    positive(obj(item).get("item")) and positive(obj(item).get("target")) for item in equipment)))
+    if len(batch) != 1:
+        return False
+    when, name = batch[0]
+    operation = GESTURES[name]
+    # Policy labels include indexed buy/sell names. Use the executed command
+    # and the same direct-action window as _gameplay, not the proposal label.
+    if (row["t"] - when > 15 or
+            verb.removeprefix("g.") != operation and not (verb == "g.levelUp" and operation == "level")):
+        return False
+    if operation == "sell":
+        return positive(cmd.get("uid")) and _sale_receipt(name, result, rnd, stage)
+    if operation in ("refresh", "freeze", "level"):
+        return (result.get("action") == operation and result.get("clicked") is True
+                and _receipt_round(result, rnd))
+    if operation == "buy":
+        return (result.get("submitted") is True and positive(result.get("round"))
+                and result["round"] == rnd and type(cmd.get("slot")) is int and result.get("slot") == cmd["slot"])
+    return (operation == "equip" and positive(result.get("item")) and positive(result.get("target"))
+            and result["item"] == cmd.get("itemUid") and result["target"] == cmd.get("targetUid"))
+
+
+def _receipted_inputs(rows, changes):
+    # Movement has its own multi-step audit. Never let a new preparation,
+    # recovery or wait inherit an earlier unclaimed transaction.
+    pending = [(t, name) for t, name in changes if GESTURES[name] != "move"]
+    cursor = 0
+    active = None
+    for row in rows:
+        kind, now = row.get("decision"), row.get("t")
+        if kind not in ("prep start", "prep", "prep recovery", "waiting for battle result", "match end"):
+            continue
+        if not epoch(now):
+            return False
+        first = cursor
+        while cursor < len(pending) and pending[cursor][0] <= now:
+            cursor += 1
+        if first != cursor and (active != row.get("round") or not _owns_inputs(row, pending[first:cursor])):
+            return False
+        if kind == "prep start":
+            active = row.get("round")
+        elif kind == "waiting for battle result" or _is_ready(row) or _recovery_request(row):
+            active = None
+    return cursor == len(pending)
+
+
+def _input_order(rows, timeline, start, end, updated, rounds, errors, *, require_receipts=False):
     """Bound preparation inputs by the last Ready and the next preparation.
 
     A scan-clock shortcut has no prep start and sends only Ready. Never
@@ -401,6 +500,9 @@ def _input_order(rows, timeline, start, end, updated, rounds, errors):
     if stops and inputs and min(stops) < inputs[-1][0]:
         errors.add("inputAfterStop")
     changes = [(t, n) for t, n in inputs if n in GESTURES]
+    if require_receipts and (any(kind == "failedSale" for _, kind, _ in events)
+                             or not _receipted_inputs(rows, changes)):
+        errors.add("inputReceipt")
     anchors = [t for t, kind, _ in events if kind == "ready"]
     if len(anchors) == len(rounds):
         for i, (result, anchor) in enumerate(zip(rounds, anchors)):
@@ -692,7 +794,7 @@ def _recovery_evidence(row):
     if not ready or transition == "after_scan":
         scan = obj(result.get("scan"))
         reads = scan.get("reads")
-        if (scan.get("boardSource") != "screen" or scan.get("applied") is False
+        if (scan.get("boardSource") != "screen" or scan.get("applied", True) is not True
                 or not isinstance(reads, (dict, list)) or len(reads) != 3
                 or not all(k in reads for k in ("board", "hand", "temp"))):
             return False
@@ -1156,7 +1258,7 @@ def _copy_slots(paid, offers, result):
     old = scan.get("before")
     if (not isinstance(old, list) or old != scan.get("after") or not all(positive(x) for x in old + scan["after"])
             or len(set(old)) != len(old) or not isinstance(offers, list) or len(offers) != 3
-            or result.get("boardSource") != "screen" or result.get("applied") is False
+            or result.get("boardSource") != "screen" or result.get("applied", True) is not True
             or set(result.get("reads", ())) != {"board", "hand", "temp"}):
         return {}
     pages = [*offers, scan["offers"]]
@@ -1324,6 +1426,8 @@ def _clock_evidence(rows, ready_start, before, errors, require_budget, limit):
     """
     last = latest = None
     for row in rows:
+        if "shopOpenClock" in row and not valid_window(row, limit):
+            errors.add("clockMismatch")
         if row.get("decision") == "prep start" and limit and epoch(row.get("t")):
             end = row["t"] + limit
             latest = min(latest, end) if latest is not None else end
@@ -1839,6 +1943,12 @@ def audit_session(directory):
     for row in rows:
         kind, rnd = row.get("decision"), row.get("round")
         alpha = obj(row.get("alphaArk"))
+        # The shop recovery validator also consumes these summaries. Keep
+        # explicit False for the unresolved-rank branch, never accept 0/1.
+        if kind in ("holdings refresh", "prep start", "calibration"):
+            scan = obj(row.get("result"))
+            if "applied" in scan and type(scan["applied"]) is not bool:
+                errors.add("recoveryBoard")
         if "openingGuard" in row or ("openingGuard" in alpha and (
                 not desktop_first_field.valid_record(row) or obj(alpha["openingGuard"]).get("device", device) != device)):
             errors.add("openingGuard")
@@ -1942,7 +2052,8 @@ def audit_session(directory):
                      strict_timeline=strict_timeline, check_click_window=release >= (0, 6, 3))
               for n in sorted(set(ordered))]
     if timeline is not None:
-        _input_order(rows, timeline, start_t, end_t, updated_at, rounds, errors)
+        _input_order(rows, timeline, start_t, end_t, updated_at, rounds, errors,
+                     require_receipts=release >= (0, 6, 4))
         if "interruption" in errors and settlement in ("completed", "defeat"):
             settlement = "interrupted"
     if native_ready is not None:
@@ -2039,7 +2150,7 @@ def audit_session(directory):
                   "outsideMatch", "eventTime", "duration", "roundSequence", "invalidRound", "incompleteRounds",
                   "recoveryOrder", "receiptOrder", "deploymentRecovery", "recoveryBoard", "tacticChain","tacticCounts",
                   "readySequence","supplyChain", "inputAfterReady", "inputAfterStop",
-                  "duplicateRefresh", "recoveryUnverified"}
+                  "duplicateRefresh", "recoveryUnverified", "inputReceipt"}
     if strict_timeline:
         structural.add("settlementMismatch")
     continuous = bool(eligible and not errors.intersection(structural))

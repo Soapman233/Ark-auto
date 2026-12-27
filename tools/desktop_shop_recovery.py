@@ -6,6 +6,7 @@ neither a purchase receipt nor evidence that an operator joined the roster.
 from copy import copy
 
 from desktop_rescan_budget import full_window
+import desktop_shop_field
 
 _AREAS = {"board", "hand", "temp"}
 
@@ -336,6 +337,7 @@ class ShopRecovery:
             raise RuntimeError("商店恢复期间场面变化，已停止使用旧阵容，请手动接管")
 
     def io_read(self, entry):
+        self._shop_field_scan = None
         proof, self._shop_refresh = self._shop_refresh, None
         result = super().io_read(entry)
         self._check_shop_rescan(self.observed)
@@ -352,6 +354,7 @@ class ShopRecovery:
         return result
 
     def refresh_holdings(self, s, board, **kwargs):
+        self._shop_field_scan = None
         if self._shop_rescan is None:
             return super().refresh_holdings(s, board, **kwargs)
         self.guard.check()
@@ -390,12 +393,18 @@ class ShopRecovery:
                 self._shop_copies = {}
         result["shopReconciled"] = True
         self._shop_rescan = None
+        desktop_shop_field.arm(self, s)
         return result
 
     def io_decide(self):
+        self._shop_field_move = None
         if self._shop_rescan is not None:
             raise RuntimeError("商店恢复尚未完成，已阻止使用旧阵容")
-        result = super().io_decide()
+        if getattr(self, "_shop_field_scan", None) is not None:
+            with desktop_shop_field.decision(self):
+                result = super().io_decide()
+        else:
+            result = super().io_decide()
         if (self.command.get("name") in ("buy", "g.buy")
                 and repeats_paid(self, self.model_state, self.command.get("slot"))):
             own, hud, rnd = self.model_state["self"], self.observed["self"], self.state.round
@@ -419,6 +428,12 @@ class ShopRecovery:
             self.clock.clear_pending()
             self.replace_command("shop-guard", {"name":"ready"}, None, "ready")
         return result
+
+    def io_move(self):
+        row = getattr(self, "row", None) or {}
+        if getattr(self, "_shop_field_move", None) is not None or (row.get("alphaArk") or {}).get("shopField"):
+            desktop_shop_field.before_move(self)
+        return super().io_move()
 
     def _buy(self, a, st, *, slot=None):
         if self._shop_rescan is not None:
@@ -448,6 +463,7 @@ class ShopRecovery:
             raise
 
     def io_battle(self):
+        self._shop_field_scan = self._shop_field_move = None
         # A verified emergency Ready leaves all three areas dirty for the next round.
         self._shop_rescan = None
         self._shop_refresh = None

@@ -196,6 +196,27 @@ class AuditTests(unittest.TestCase):
                 self.assertFalse(report["accepted"])
                 self.assertIn("recoveryBoard", report["rounds"][1]["flags"])
 
+    def test_065_scan_applied_is_boolean_or_absent(self):
+        for index, value in enumerate((True, False, 0, 1, None, "false", [], {})):
+            with self.subTest(value=value):
+                s = self.delayed("scan-type"+str(index))
+                s.rows[6]["result"]["scan"]["applied"] = value
+                self.assertEqual(s.run()["accepted"], value is True)
+        self.assertTrue(self.delayed("scan-absent").run()["accepted"])
+
+    def test_065_recovery_cannot_lend_a_sale_to_another_round(self):
+        from desktop_joint_audit import _receipted_inputs
+        start = dict(t=START, decision="prep start", round=1)
+        recovery = dict(t=START+9, decision="prep recovery", round=1)
+        click = [(START+10, "HandSale.Click")]
+        sale = dict(t=START+11, decision="prep", round=1, action="sell0",
+                    command=dict(name="sell", uid=3), result=dict(handSlot=0, after=dict(round=1)))
+        self.assertTrue(_receipted_inputs([start, recovery, sale], click))
+        self.assertFalse(_receipted_inputs([start, recovery], click))
+        self.assertFalse(_receipted_inputs([start, recovery, sale], click*2))
+        self.assertFalse(_receipted_inputs([start, recovery, dict(sale, round=2,
+            result=dict(handSlot=0, after=dict(round=2)))], click))
+
     def test_clock_and_recovery_counts_must_agree_with_worker(self):
         for key in ("earlyReady", "recoveries"):
             s = self.delayed(key)

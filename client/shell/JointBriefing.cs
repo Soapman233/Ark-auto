@@ -56,11 +56,12 @@ public partial class Shell
                 return;
             }
             var unlock=Flag(status?["locks"],"adb");
+            var stopVersion=Val(status?["locks"],"adbVersion");
             var style=ConfirmJoint(unlock);
             if(style==null||closing||!CanWaitJoint)return;
             var result=(await Call("waitJoint",new JsonObject {
                 ["device"]=Device,["token"]="127.0.0.1:"+port,["mode"]="joint",
-                ["style"]=style,["confirm"]=true,["unlock"]=unlock,["boardEvidence"]=boardEvidence
+                ["style"]=style,["confirm"]=true,["unlock"]=unlock,["stopVersion"]=stopVersion,["boardEvidence"]=boardEvidence
             }))!.AsObject();
             TrackRun(result,"joint");
             if(!running){await FinishRun(result);return;}

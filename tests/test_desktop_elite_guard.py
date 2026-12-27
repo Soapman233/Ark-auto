@@ -130,6 +130,129 @@ def rescan(style, prior_elite, current_elite, *, slot=3, other=False, field_elit
     return live, report, old["track"]["hand"][0]["uid"], own["hand"][slot]["uid"]
 
 
+class JointRecoveryTests(unittest.TestCase):
+    def scan(self, live, old, observed, *, shop=False):
+        own = live.model_state["self"]
+        hand = [dict(screenSlot=i, status="empty") for i in range(10)]
+        for i, piece in enumerate(observed["hand"]):
+            if piece:
+                hand[i].update(status="occupied", id=piece["id"], candidateIds=[piece["id"]])
+        board = [dict(row=p["row"], col=p["col"], facing=p["dir"], id=p["id"], candidateIds=[p["id"]])
+                 for p in observed["board"]]
+        scan = dict(round=live.state.round, hand=hand, board=board, unreadTiles=[],
+                    temp=[dict(screenSlot=i, status="empty") for i in range(5)],
+                    remaining=own["deployCap"] - len(board))
+        result = reconcile_holdings(live.track, scan, deploy_cap=own["deployCap"])
+        self.assertTrue(result["applied"])
+        own.update(live.track.to_screen(include_overflow=True)["self"])
+        own["bonds"] = [dict(b, layers=87) for b in derive_bonds(own["board"], live.gd, own["hand"])]
+        live.observed = deepcopy(live.model_state)
+        live.facts["holdingsApplied"] = True
+        (_rescan_conflicts if shop else _record_conflicts)(live, old, live.observed, result)
+        return result
+
+    def reread(self, style, case, *, elite_spare=False, previous_round=False):
+        field = case in ("single", "board", "swap")
+        live = roster(MODES[1], style, field or elite_spare, [not field], fixture=JointSelection)
+        prepare_joint(live)
+        own = live.model_state["self"]
+        if case == "single":
+            own["board"] = own["board"][:1]
+            own["deployCount"] = 1
+        elif case in ("board", "swap"):
+            own["hand"][1] = dict(kind="chess", id=card("霜叶", 0)["id"])
+        elif case == "hand":
+            own["board"][1]["id"] = card("霜叶", 0)["id"]
+        live.track = Track(live.gd)
+        live.track.calibrate(live.model_state)
+        if case == "equipped":
+            equip_hammer(live, live.track.hand[0])
+        old = _before_scan(live)
+        if previous_round:
+            old["state"]["round"] -= 1
+        observed = live.track.to_screen()["self"]
+        core = live.style["core"][0]
+        target = observed["board" if field else "hand"][0]
+        target["id"] = card("霜叶" if case == "equipped" else core, 0)["id"]
+        if case in ("board", "swap"):
+            observed["hand"][1]["id"] = card("拜松", 0)["id"]
+        elif case == "hand":
+            observed["board"][1]["id"] = card("拜松", 0)["id"]
+        if case == "swap":
+            observed["hand"][0]["id"] = card(core, 0, True)["id"]
+        result = self.scan(live, old, observed, shop=case in ("single", "equipped"))
+        piece = live.track.board["9,2"] if field else live.track.hand[0]
+        self.assertEqual(piece.id, target["id"])
+        self.assertFalse(piece.items)
+        if case != "swap":
+            self.assertIn("board:9,2" if field else "hand:0", result["newPiecesAt"])
+        return live, result, piece.uid
+
+    def test_disputed_slot_after_full_rescan(self):
+        cases = (("single", "sell"), ("single", "bench"), ("board", "sell"),
+                 ("board", "bench"), ("hand", "sell"), ("equipped", "sell"))
+        for style in RULES:
+            for case, kind in cases:
+                with self.subTest(style=style, case=case, kind=kind):
+                    live, result, uid = self.reread(style, case)
+                    idx = live.model_state["self"]["hand"].index(None)
+                    to = dict(to=dict(area="hand", idx=idx)) if kind == "bench" else {}
+                    with self.assertRaisesRegex(ValueError, "身份冲突"):
+                        live.choose(kind, uid, **to)
+                    self.assertEqual(result["coreConflicts"], {uid: live.style["core"][0]})
+                    self.assertEqual(live.command, decode(live.proposal, live.model_state["self"])[1])
+
+    def test_verified_elite_spare_or_balanced_swap_allows_sale(self):
+        for style in RULES:
+            for case in ("equipped", "swap"):
+                with self.subTest(style=style, case=case):
+                    live, result, uid = self.reread(style, case, elite_spare=True)
+                    self.assertNotIn("coreConflicts", result)
+                    self.assertEqual(live.choose("sell", uid), dict(name="sell", uid=uid))
+
+    def test_previous_round_cannot_prove_a_current_reserve_conflict(self):
+        for style in RULES:
+            with self.subTest(style=style):
+                live, result, uid = self.reread(style, "hand", previous_round=True)
+                self.assertNotIn("coreConflicts", result)
+                self.assertEqual(live.choose("sell", uid), dict(name="sell", uid=uid))
+
+    def test_identified_operator_moving_into_equipped_slot_keeps_its_uid(self):
+        for style in RULES:
+            with self.subTest(style=style):
+                live = roster(MODES[1], style, False, [True], fixture=JointSelection)
+                prepare_joint(live)
+                live.track.hand[1] = live.track._new("chess", card("霜叶", 0)["id"])
+                equip_hammer(live, live.track.hand[0])
+                old = _before_scan(live)
+                observed = live.track.to_screen()["self"]
+                observed["hand"][0]["id"] = observed["hand"][1]["id"]
+                observed["hand"][1]["id"] = card("拜松", 0)["id"]
+                result = self.scan(live, old, observed, shop=True)
+                self.assertEqual(result["newPiecesAt"], ["hand:1"])
+                self.assertNotIn("coreConflicts", result)
+                uid = old["track"]["hand"][1]["uid"]
+                self.assertEqual(live.track.hand[0].uid, uid)
+                self.assertEqual(live.choose("sell", uid), dict(name="sell", uid=uid))
+
+    def test_merge_with_existing_field_elite_keeps_legal_reserve_sale(self):
+        for style in RULES:
+            with self.subTest(style=style):
+                live = roster(MODES[1], style, True, [False, False], fixture=JointSelection)
+                prepare_joint(live)
+                old = _before_scan(live)
+                shadow = Track(live.gd)
+                shadow.calibrate(live.track.to_screen())
+                cid = live.track.hand[0].id
+                offer = dict(kind="chess", id=cid, sold=False, price=CHESS[cid]["price"])
+                self.assertTrue(shadow.apply(ACT["BUY"], dict(self=dict(shop=dict(slots=[offer])))))
+                result = self.scan(live, old, shadow.to_screen()["self"], shop=True)
+                self.assertNotIn("coreConflicts", result)
+                merged, = [p for p in live.track.hand if p]
+                self.assertEqual(merged.id, live.gd.golden_id_of(cid))
+                self.assertEqual(live.choose("sell", merged.uid), dict(name="sell", uid=merged.uid))
+
+
 class JointCopyTests(unittest.TestCase):
     def copies(self, count, *, unrelated=False, deployed=4):
         live = roster(MODES[1], "leithanien", False, [], fixture=JointSelection)

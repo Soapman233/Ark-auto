@@ -163,6 +163,9 @@ class PrepLink:
         return result
 
     def io_shop_entry(self, entry):
+        if _next(self, "Prep.BoardNext") and entry == "Shop.EnterExpanded":
+            from desktop_shop_window import expand
+            return expand(self, super().io_shop_entry, entry)
         if _next(self, "Draft.Next"):
             key, self._desktop_draft = self._desktop_draft, None
             if (entry != "Shop.EnterExpanded" or self.facts.get("phaseNode") != "Scene.Preparation"

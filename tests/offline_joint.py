@@ -15,6 +15,7 @@ SUITES = {
     "supply_model": ["SupplyTests"],
     "supply": ["GuardTests"],
     "supply_review": ["ReviewTests","SceneTests"],
+    "shop_window": ["ShopWindowTests"],
     "shop_gate": ["ShopGateTests"],
     "supply_capture": ["CaptureTests"],
     "supply_route": ["SupplyRouteTests"],
@@ -56,6 +57,8 @@ SUITES = {
     ],
     "joint_audit.AuditTests": [
         "test_064_input_floor_recomputed_from_the_effective_deadline",
+        "test_065_scan_applied_is_boolean_or_absent",
+        "test_065_recovery_cannot_lend_a_sale_to_another_round",
         "test_ready_063_second_check_keeps_native_click_deadline",
         "test_joint_native_abort_requires_a_selected_terminal",
         "test_worker_stop_without_a_json_row_breaks_the_match",
@@ -104,10 +107,10 @@ def main():
     names = [f"test_desktop_{module}.{case}" for module, cases in SUITES.items() for case in cases]
     names += ["test_ark_joint_progress", "test_joint_review", "test_ark_branch_rank.RecordTests",
               "test_ark_branch_audit.BranchAuditTests", "test_ark_split_rank.SplitTests",
-              "test_ark_paid_risk.PaidRiskTests"]
+              "test_ark_paid_risk.PaidRiskTests", "test_ark_purchase_features.PurchaseTests"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 222)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 242)
 
 
 if __name__ == "__main__":

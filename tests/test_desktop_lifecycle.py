@@ -22,6 +22,29 @@ REQUEST = dict(device="adb", token="127.0.0.1:16384", mode="solo", modeId="mode_
 
 
 class LifecycleTests(unittest.TestCase):
+    def test_phase_entry_rechecks_stop_before_dispatch(self):
+        calls = []
+
+        class Sink:
+            def io_phase_entry(self, entry, override=None):
+                calls.append((entry, override))
+
+        class Session(worker.DesktopLive, Sink):
+            pass
+
+        with tempfile.TemporaryDirectory() as home:
+            directory = Path(home)
+            session = Session()
+            session.facts = {}
+            session.guard = worker.Guard(REQUEST, directory)
+            session.guard.markers = (directory / "STOP",)
+            session.io_phase_entry("Shop.EnterExpanded")
+            (directory / "STOP").touch()
+            for task in ("Shop.EnterExpanded", "Draft.MultiPhase", "Joint.Wait"):
+                with self.subTest(task=task), self.assertRaisesRegex(RuntimeError, "停止"):
+                    session.io_phase_entry(task)
+            self.assertEqual(calls, [("Shop.EnterExpanded", None)])
+
     def test_supply_stop_race_preserves_original_handoff_without_credit(self):
         peer = "道具补给由队友决策中，已占 2 格，余 15 秒。尚未验证本人确认页，请接手"
         unknown = "道具补给未核实本人回合，未点击，请手动接手选择并确认到账"

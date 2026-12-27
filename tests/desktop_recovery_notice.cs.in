@@ -85,10 +85,13 @@ public partial class Shell {
     void Log(string text,string tone="")=>entries.Add(text);
     void Reset(){}
     void Go(string page)=>calls.Add(page);
-    string Confirm(bool unlock)=>"test";
-    string ConfirmJoint(bool unlock)=>"test";
+    Action? duringDialog;
+    JsonObject? startPayload;
+    bool lessonEvidence;
+    string Confirm(bool unlock){duringDialog?.Invoke();return "test";}
+    string ConfirmJoint(bool unlock)=>Confirm(unlock);
+    bool ConfirmLesson(bool unlock)=>Confirm(unlock)=="test";
     void RenderLessonStatus(JsonObject s,bool active)=>calls.Add("lesson");
-    Task StartLesson()=>throw new InvalidOperationException();
     Task<bool> ReadMatch(){calls.Add("read");return Task.FromResult(false);}
     static JsonObject HistoryRow(JsonObject source) {
         var row=source.DeepClone().AsObject();
@@ -102,11 +105,12 @@ public partial class Shell {
     }
     Task<JsonNode?> Call(string action,JsonObject? payload=null) {
         calls.Add(action);
+        if(action is "start" or "waitJoint" or "lesson")startPayload=payload;
         if(action=="status"&&onStatus!=null){var hook=onStatus;onStatus=null;hook();}
         if(action=="history"&&onHistory!=null){var hook=onHistory;onHistory=null;hook();}
         JsonNode? result=action switch {
             "status"=>status,
-            "start" or "waitJoint" when !failStart=>startResult,
+            "start" or "waitJoint" or "lesson" when !failStart=>startResult,
             "history" when !failHistory=>HistorySample(),
             "stop" when !failStop=>null,
             _=>throw new InvalidOperationException("fixture "+action)
@@ -462,6 +466,21 @@ public partial class Shell {
             cases.Add(name);
         }
         var complete=Receipt();
+        foreach(string action in new[]{"start","waitJoint","lesson"}){
+            foreach(bool present in new[]{false,true}){
+                var shell=new Shell();
+                string device=action=="start"?"pc":"adb";
+                var locks=new JsonObject{[device]=present,[device+"Version"]=present?"shown":null};
+                if(action=="waitJoint")shell.status["locks"]=locks;
+                else shell.db["locks"]=locks;
+                shell.duringDialog=()=>{locks[device]=true;locks[device+"Version"]="replaced";};
+                if(action=="lesson"){shell.CanLesson=true;shell.StartLesson().GetAwaiter().GetResult();}
+                else shell.StartFixture(action=="waitJoint");
+                Check("stop-confirmation/"+action+"/"+present,shell.calls.Contains(action)
+                      &&Flag(shell.startPayload,"unlock")==present
+                      &&Val(shell.startPayload,"stopVersion")== (present?"shown":""));
+            }
+        }
         Check("complete/eligible",Decide(complete).Settle);
         foreach(string key in new[]{"session","device","mode","clientVersion","buildId","outcome","state"}){
             foreach(string variant in new[]{"absent","mismatch","object"}){

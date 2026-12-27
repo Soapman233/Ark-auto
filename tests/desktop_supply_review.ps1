@@ -116,6 +116,87 @@ public static class ReviewTests
         frame["taken"]=new JsonArray();
         Check(SupplyReviewData.Parse(report,session).Frames.Length==1,"preparation clock");
         BadFrame("late preparation clock",x=>x["seconds"]=216);
+
+        JsonObject Shot(int i,int ms,string phase="peer",int sec=20,params int[] slots) {
+            var taken=new JsonArray();
+            foreach(var slot in slots)taken.Add(slot);
+            string label=phase switch {
+                "peer"=>"队友决策中","supply_unknown"=>"补给轮次待核对","unknown"=>"画面待核对",
+                "return_to_decision"=>"回到决策提示","conflict"=>"其他页面或提示冲突",
+                "preparation"=>"整备画面","unscanned"=>"可查看原图",_=>throw new Exception()
+            };
+            var item=new JsonObject{["index"]=i,["readMs"]=ms,["phase"]=phase,["label"]=label,
+                ["taken"]=taken,["seconds"]=null,["sha256"]=i.ToString("x64")};
+            if(phase=="peer")item["seconds"]=sec;
+            return item;
+        }
+        SupplyReviewData.Result Review(params JsonObject[] input) {
+            var data=report.DeepClone().AsObject();
+            var entries=new JsonArray();
+            int reviewed=0;
+            foreach(var original in input){
+                var item=original.DeepClone().AsObject();
+                item["file"]=$"frame-{entries.Count:000}.png";
+                if(item["phase"]!.GetValue<string>()!="unscanned")reviewed++;
+                entries.Add(item);
+            }
+            int reads=input[^1]["index"]!.GetValue<int>();
+            data["frames"]=entries;data["reads"]=reads;data["saved"]=input.Length;
+            data["reviewed"]=reviewed;data["elapsedMs"]=5000;
+            return SupplyReviewData.Parse(data,session with{Reads=reads,Saved=input.Length,ElapsedMs=5000});
+        }
+        bool None(params JsonObject[] entries)=>Review(entries).NextFocus(-1)==-1;
+        var a=Shot(1,0,"peer",20,1);
+        var b=Shot(2,500,"peer",20,1,4);
+        var c=Shot(3,1000,"preparation");
+        var focus=Review(a,b,c);
+        Check(focus.NextFocus(-1)==0&&focus.NextFocus(0)==1&&focus.NextFocus(1)==2&&
+              focus.NextFocus(2)==0,"focus order and wrap");
+        Check(focus.Frames[0].Focus.Contains("变化前")&&focus.Frames[1].Focus.Contains("变化后")&&
+              focus.Frames[2].Focus.Contains("整备"),"peer change and return to prep");
+        Check(focus.NextFocus(-2)==-1&&focus.NextFocus(3)==-1,"stale focus index");
+        Check(focus.Frames[1].Sha==b["sha256"]!.GetValue<string>()&&
+              focus.Frames[1].File=="frame-001.png","focus preserves verified lookup");
+        Check(Review(Shot(1,0,"supply_unknown")).NextFocus(-1)==0,"uncertain turn alone");
+        var uncertain=Review(a,Shot(2,500,"supply_unknown"),c);
+        Check(uncertain.Frames.All(f=>f.Focus!=""),"context before and after uncertain turn");
+        var prompt=Review(a,Shot(2,500,"return_to_decision"),c);
+        Check(prompt.NextFocus(-1)==0&&prompt.NextFocus(0)==1&&prompt.NextFocus(1)==0&&
+              prompt.Frames[2].Focus=="","return prompt stops supply continuity");
+        Check(None(Shot(1,0,"preparation"),b),"new supply cannot imply earlier supply");
+        Check(None(a,Shot(2,500,"peer",20,1)),"stable slots");
+        Check(None(Shot(1,0,"peer",20,1,4),Shot(2,500,"peer",20,4,1)),"sorted slot comparison");
+        Check(None(a,Shot(2,500,"peer",20,2)),"reversed occupancy");
+        Check(None(a,Shot(2,500,"peer",22,1,4)),"clock disagreement");
+        Check(None(a,Shot(2,500,"peer",20,1),Shot(3,1000,"peer",20,1,4)),"cumulative expiry conflict");
+        Check(None(a,Shot(2,0,"preparation")),"zero duration");
+        Check(None(a,Shot(2,2000,"preparation")),"two second cutoff");
+        Check(Review(a,Shot(2,1999,"preparation")).NextFocus(-1)==0,"inside gap boundary");
+        Check(None(a,c),"collapsed repeat read");
+        foreach(var gap in new[]{"unknown","unscanned","conflict"}){
+            var hole=Review(a,Shot(2,500,gap),c);
+            Check(hole.NextFocus(-1)==-1&&hole.Frames.Length==3&&hole.Frames[1].File=="frame-001.png",
+                  "manual timeline through "+gap);
+        }
+        var repeated=Shot(3,1000,"peer",19,1,4);
+        repeated["sha256"]=a["sha256"]!.DeepClone();
+        Check(None(a,Shot(2,500,"peer",20,1),repeated,Shot(4,1500,"preparation")),"repeat image cuts both sides");
+        var gapTurn=Review(a,Shot(3,3000,"supply_unknown"));
+        Check(gapTurn.NextFocus(-1)==1&&gapTurn.NextFocus(1)==1&&gapTurn.Frames[0].Focus=="",
+              "uncertain standalone after time and index gap");
+        foreach(var key in new[]{"session","game","round"}){
+            var left=a.DeepClone().AsObject();
+            var right=b.DeepClone().AsObject();
+            if(key=="session"){left[key]=id;right[key]=other[..32];}
+            else {left[key]=1;right[key]=2;}
+            Check(None(left,right),"scope changed "+key);
+            right.Remove(key);
+            Check(None(left,right),"scope missing "+key);
+        }
+        var invalid=b.DeepClone().AsObject();
+        invalid["seconds"]=null;
+        Reject("invalid candidate never returned",()=>Review(a,invalid,c));
+        Check(None(Shot(1,0,"unknown")),"manual only");
         return checks;
     }
 }

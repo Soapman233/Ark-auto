@@ -154,8 +154,93 @@ internal static class SupplyReviewData
 {
     internal sealed record Session(string Id,string Title,bool Valid,string Manifest,
                                    int Reads,int Saved,int ElapsedMs,bool Partial);
-    internal sealed record Frame(string File,string Sha,string Line,string Slots);
-    internal sealed record Result(string Summary,Frame[] Frames);
+    internal sealed record Frame(string File,string Sha,string Line,string Slots,string Focus="");
+    internal sealed record Result(string Summary,Frame[] Frames)
+    {
+        // Positions refer to the original chronological list, including unscanned images.
+        internal int NextFocus(int current)
+        {
+            if(current < -1||current>=Frames.Length)return -1;
+            for(int n=1;n<=Frames.Length;n++){
+                int i=(current+n)%Frames.Length;
+                if(Frames[i].Focus.Length>0)return i;
+            }
+            return -1;
+        }
+    }
+
+    sealed record Signal(int Index,int Ms,string Phase,int Taken,int? Expires,string? Context);
+
+    // Some exports have additional scope markers. Never pair a missing,
+    // malformed or different scope with an otherwise plausible neighbour.
+    static string? Context(JsonObject row,string session)
+    {
+        string key="";
+        foreach(string name in new[]{"session","game","round"}){
+            if(!row.ContainsKey(name))continue;
+            if(row[name] is not JsonValue value)return null;
+            if(name!="round"&&value.TryGetValue<string>(out var text)){
+                if(string.IsNullOrWhiteSpace(text)||text.Length>96||text.Any(char.IsControl)||
+                   text.Trim().Equals("unknown",StringComparison.OrdinalIgnoreCase)||
+                   name=="session"&&text!=session)return null;
+                key+=$"{name}:{text.Length}:{text}";
+            }else if(name!="session"&&value.TryGetValue<int>(out int n)&&n>=0&&
+                     (name!="round"||n is >=1 and <=14))key+=$"{name}={n}";
+            else return null;
+        }
+        return key;
+    }
+
+    // These are locations to inspect, never evidence of a local turn or a receipt.
+    // A pair must be adjacent in both the saved list and the original read stream.
+    static Frame[] MarkFocus(List<Frame> frames,List<Signal> signals)
+    {
+        var seen=new HashSet<string>(StringComparer.Ordinal);
+        Signal? prior=null;
+        int? lastTaken=null;
+        int low=int.MaxValue,high=int.MinValue;
+        void Mark(int i,string reason){
+            if(frames[i].Focus.Length==0)frames[i]=frames[i] with {Focus=reason};
+        }
+        void Reset(){
+            prior=null;lastTaken=null;low=int.MaxValue;high=int.MinValue;
+        }
+        for(int i=0;i<signals.Count;i++){
+            var s=signals[i];
+            if(s.Phase=="supply_unknown")Mark(i,"补给轮次待核对");
+            if(s.Phase=="return_to_decision")Mark(i,"回到决策提示");
+            if(!seen.Add(frames[i].Sha)||s.Context==null||
+               s.Phase is "unknown" or "unscanned" or "conflict"){
+                Reset();continue;
+            }
+            if(prior!=null&&(s.Context!=prior.Context||s.Index!=prior.Index+1||
+               s.Ms<=prior.Ms||s.Ms-prior.Ms>=2000))Reset();
+            if(s.Phase=="peer"&&s.Expires is int expiry){
+                // Every clock in a group must admit a common expiry, not just
+                // each adjacent pair. Missing readings cannot reset occupancy.
+                if(lastTaken is int before&&((before&s.Taken)!=before||
+                   Math.Max(high,expiry)-Math.Min(low,expiry)>=1000))Reset();
+                low=Math.Min(low,expiry);high=Math.Max(high,expiry);
+                lastTaken=s.Taken;
+            }
+            if(prior!=null){
+                if(prior.Phase=="peer"&&s.Phase=="peer"&&prior.Taken!=s.Taken){
+                    Mark(i-1,"占格变化前");Mark(i,"占格变化后");
+                }else if((prior.Phase is "peer" or "supply_unknown")&&s.Phase=="preparation"){
+                    Mark(i-1,"整备前的补给画面");Mark(i,"补给后见整备");
+                }else if(prior.Phase=="peer"&&s.Phase=="supply_unknown"){
+                    Mark(i-1,"轮次待核对前一帧");
+                }else if(prior.Phase=="supply_unknown"&&s.Phase=="peer"){
+                    Mark(i,"轮次待核对后一帧");
+                }else if(s.Phase=="return_to_decision"&&(prior.Phase is "peer" or "supply_unknown")){
+                    Mark(i-1,"回到决策提示前");
+                }
+            }
+            if(s.Phase is "preparation" or "return_to_decision")Reset();
+            else prior=s;
+        }
+        return frames.ToArray();
+    }
 
     static InvalidDataException Invalid()=>new("采样记录不完整或已变化，请返回运行记录重新选择。");
     static int Count(JsonObject row,string key,int max=90)=>
@@ -217,6 +302,7 @@ internal static class SupplyReviewData
         if(saved==0||rows.Count!=saved||reads!=session.Reads||saved!=session.Saved||
            elapsed!=session.ElapsedMs||!Flag(data,"partial",session.Partial))throw Invalid();
         var frames=new List<Frame>();
+        var signals=new List<Signal>();
         int previous=0,time=0,scanned=0;
         foreach(var node in rows){
             if(node is not JsonObject row||row["taken"] is not JsonArray {Count: <=3} taken)throw Invalid();
@@ -236,20 +322,23 @@ internal static class SupplyReviewData
             foreach(var value in taken)
                 if(value is not JsonValue slot||!slot.TryGetValue<int>(out var n)||n is <1 or >6||!slots.Add(n))throw Invalid();
             var seconds="";
+            int? expires=null;
             if(row["seconds"]!=null){
                 var max=phase switch {"peer"=>30,"preparation"=>215,_=>throw Invalid()};
                 var n=Count(row,"seconds",max);
                 if(n==0)throw Invalid();
+                expires=ms+1000*n;
                 seconds=$"　余 {n} 秒";
             }else if(phase=="peer")throw Invalid();
             if(phase=="unscanned")label="未抽检，可查看原图";
             var detail=slots.Count==0?"暂无已核实占位":"已核实占用第 "+string.Join("、",slots)+" 格";
             frames.Add(new(file,sha,$"第 {index} 帧　+{ms/1000.0:0.000} 秒{seconds}\n{label}",detail));
+            signals.Add(new(index,ms,phase,slots.Sum(n=>1<<n),expires,Context(row,session.Id)));
             previous=index;time=ms;
         }
         if(scanned!=reviewed)throw Invalid();
         var partial=session.Partial?"　末次读取未保存。":"";
-        return new($"已抽检 {reviewed} 张　可查 {frames.Count} 张　采样 {elapsed/1000.0:0.0} 秒"+partial,frames.ToArray());
+        return new($"已抽检 {reviewed} 张　可查 {frames.Count} 张　采样 {elapsed/1000.0:0.0} 秒"+partial,MarkFocus(frames,signals));
     }
 
     internal static byte[] VerifiedPng(JsonObject data,string expected,Session session)
@@ -338,9 +427,14 @@ public partial class Shell
         var status=Label("",12,false,"Muted",6);
         header.Children.Add(status);
         header.Children.Add(Divider(9));
-        var timeline=new ListBox{Width=260,Margin=new Thickness(0,0,14,0)};
+        var rail=new DockPanel{Width=260,Margin=new Thickness(0,0,14,0)};
+        DockPanel.SetDock(rail,Dock.Left);body.Children.Add(rail);
+        var next=new Button{Content="下一处待查",IsEnabled=false,Margin=new Thickness(0,0,0,6),
+            ToolTip="按采样顺序跳转到待核对的画面。只选中记录，不读取截图。"};
+        DockPanel.SetDock(next,Dock.Top);rail.Children.Add(next);
+        var timeline=new ListBox();
         System.Windows.Automation.AutomationProperties.SetName(timeline,"按采样顺序排列的画面");
-        DockPanel.SetDock(timeline,Dock.Left);body.Children.Add(timeline);
+        rail.Children.Add(timeline);
         var area=new DockPanel();
         body.Children.Add(area);
         var caption=new DockPanel{Margin=new Thickness(0,0,0,5)};
@@ -358,6 +452,14 @@ public partial class Shell
         area.Children.Add(stage);
         bool cancelled=false;
         var summary="";
+        SupplyReviewData.Result? review=null;
+        void UpdateNext(){
+            int pos=review?.NextFocus(timeline.SelectedIndex)??-1;
+            next.IsEnabled=!busy&&pos>=0&&pos!=timeline.SelectedIndex;
+            next.Content=pos<0?(review==null?"下一处待查":"未标出待查帧"):
+                         pos==timeline.SelectedIndex?"已选中唯一待查帧":
+                         pos<timeline.SelectedIndex?"回到首处待查":"下一处待查";
+        }
         SupplyReviewData.Session? Selected()=>(chooser.SelectedItem as ComboBoxItem)?.Tag as SupplyReviewData.Session;
         void Zoom(bool full){
             var bars=full?ScrollBarVisibility.Auto:ScrollBarVisibility.Disabled;
@@ -373,9 +475,10 @@ public partial class Shell
             slots.Text=selected?.Tag is SupplyReviewData.Frame f?f.Slots:"截图核对";
             hint.Text=selected==null?"分析后选择画面，再点「查看截图」。":"点「查看截图」读取选中帧。";
             show.IsEnabled=!busy&&selected!=null;
+            UpdateNext();
         }
         void SelectSession(){
-            timeline.Items.Clear();ResetPhoto();
+            review=null;timeline.Items.Clear();ResetPhoto();
             analyze.IsEnabled=Selected()?.Valid==true;
             status.Text=Selected()?.Valid==false?"这份记录不完整，请选择其他会话。":"请选择会话并点击「分析」。仅处理所选记录。";
         }
@@ -389,9 +492,9 @@ public partial class Shell
             bool Stale()=>cancelled||closing||Selected()!=session||
                 picture&&!ReferenceEquals((timeline.SelectedItem as ListBoxItem)?.Tag,frame);
             if(picture&&frame==null)return;
-            if(!picture){timeline.Items.Clear();ResetPhoto();}
+            if(!picture){review=null;timeline.Items.Clear();ResetPhoto();}
             busy=true;cancelled=false;Buttons();
-            back.IsEnabled=chooser.IsEnabled=timeline.IsEnabled=show.IsEnabled=false;
+            back.IsEnabled=chooser.IsEnabled=timeline.IsEnabled=show.IsEnabled=next.IsEnabled=false;
             analyze.Content="停止";
             status.Text=picture?"正在核验选中的截图…":"正在离线分析，通常需要 10 至 30 秒…";
             try{
@@ -406,8 +509,11 @@ public partial class Shell
                     var data=await control.ReviewSupply(session.Id);
                     if(Stale())return;
                     var result=SupplyReviewData.Parse(data,session);
-                    foreach(var item in result.Frames)
-                        timeline.Items.Add(new ListBoxItem{Tag=item,Content=item.Line+"\n"+item.Slots,Padding=new Thickness(7,5,5,5)});
+                    foreach(var item in result.Frames){
+                        var mark=item.Focus.Length==0?"":"\n待查 · "+item.Focus;
+                        timeline.Items.Add(new ListBoxItem{Tag=item,Content=item.Line+"\n"+item.Slots+mark,Padding=new Thickness(7,5,5,5)});
+                    }
+                    review=result;
                     status.Text=summary=result.Summary;
                     hint.Text="请选择左侧画面，再点「查看截图」。";
                 }
@@ -423,11 +529,19 @@ public partial class Shell
                     chooser.IsEnabled=back.IsEnabled=timeline.IsEnabled=true;
                     analyze.IsEnabled=Selected()?.Valid==true;
                     show.IsEnabled=timeline.SelectedItem!=null&&photo.Source==null;
+                    UpdateNext();
                 }
             }
         }
         chooser.SelectionChanged+=(_,_)=>SelectSession();
         timeline.SelectionChanged+=(_,_)=>ResetPhoto();
+        next.Click+=(_,_)=>{
+            if(busy||running||closing||review==null)return;
+            int pos=review.NextFocus(timeline.SelectedIndex);
+            if(pos<0||pos>=timeline.Items.Count)return;
+            timeline.SelectedIndex=pos;
+            timeline.ScrollIntoView(timeline.Items[pos]);
+        };
         zoom.Click+=(_,_)=>Zoom(photo.Stretch!=System.Windows.Media.Stretch.None);
         analyze.Click+=async (_,_)=>await Run(false);
         show.Click+=async (_,_)=>await Run(true);

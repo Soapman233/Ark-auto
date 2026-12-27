@@ -1,0 +1,238 @@
+"""Check the real Prep.OpenForCommand -> Prep.Dispatch routing, with no device."""
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+import sys
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", ROOT)).resolve()
+KIT = APP / ".runtime/ark-full/ArkHarness"
+sys.path.insert(0, str(APP/"tools"))
+from desktop_prep_link import PrepLink
+
+
+class Port:
+    def io_shop_entry(self, entry):
+        self.opened.append(entry)
+        self.inside()
+        self.facts["phaseNode"] = self.destination
+
+    def io_buy(self):
+        self.routes.append("buy")
+
+    def io_refresh(self):
+        self.routes.append("refresh")
+
+    def io_ready(self):
+        self.routes.append("ready")
+
+
+class Worker(PrepLink, Port):
+    def __init__(self, reserve=16.5, name="refresh"):
+        self.a = NS(multi=True)
+        self.gd = NS(mode={"rounds":{"7":{"prepTime":90}}})
+        self.state = NS(game=2, mode_id="mode_multi_funny", stage_id="act3autochess_m01",
+                        round=7, prep_round=7, clock_round=7, holdings_round=7,
+                        dirty_areas=set(), _deadline=120, reconnecting=False)
+        self.req = dict(mode="joint")
+        self.guard, self.clock = Mock(), Mock()
+        self.facts = dict(previous="Prep.BoardNext", screen="preparation", multi=True,
+                          command=name, confirm=False)
+        self.command = dict(name=name)
+        if name == "buy":
+            self.command.update(slot=1)
+        self.row = dict(decision="prep", commandId="a"*32, command=self.command,
+                        timeLeftSec=20, reserveSec=reserve, economyClock=dict(decision="continue"))
+        self.model_state = dict(match=dict(round=7,stageId=self.state.stage_id),
+                                config=dict(modeId=self.state.mode_id),
+                                self=dict(canReady=True,deployCount=7,deployCap=8))
+        self.observed = deepcopy(self.model_state)
+        self.track = NS(deployed_chess_count=lambda:7)
+        self.routes, self.opened = [], []
+        self.destination = "Scene.RackVisible"
+        self.inside = lambda:None
+
+    def prep_deadline(self):
+        return self.state._deadline
+
+    def replace_command(self, source, command, action, name):
+        self.row.update(proposedCommand=self.command, command=command, decisionSource=source)
+        self.command = command
+        self.facts.update(command=name)
+
+
+def enter(worker, start=100, end=104):
+    with patch("desktop_shop_window.perf_counter", side_effect=[start,end]):
+        worker.io_shop_entry("Shop.EnterExpanded")
+
+
+class ShopWindowTests(unittest.TestCase):
+    def test_replay_rejects_changed_budget_or_route(self):
+        from desktop_joint_audit import _clock_evidence
+        def errors(row):
+            out = set()
+            _clock_evidence([row], None, None, out, True, 90)
+            return out
+        for end in (103.4998, 104):
+            worker = Worker()
+            enter(worker,end=end)
+            row = worker.row
+            self.assertFalse(errors(row))
+            for k,v in (("beforeSec", 13), ("afterSec", 4.5), ("elapsedMs", 5500),
+                        ("elapsedMs", True), ("reserveSec", 12.5), ("afterSec", float("nan"))):
+                with self.subTest(route=end, field=k, value=v):
+                    edited=deepcopy(row)
+                    edited["shopOpenClock"][k]=v
+                    self.assertIn("clockMismatch",errors(edited))
+            edited = deepcopy(row)
+            edited["command"]={"name":"sell"}
+            self.assertIn("clockMismatch",errors(edited))
+
+    def test_before_and_after(self):
+        live = Worker()
+        enter(live)
+        self.assertEqual(live.facts["command"], "ready")
+        self.assertEqual(live.row["decisionSource"], "clock")
+        self.assertEqual(live.row["proposedCommand"], {"name":"refresh"})
+        self.assertEqual(live.row["timeLeftSec"], 16)
+        self.assertEqual(live.row["shopOpenClock"]["elapsedMs"], 4000)
+        self.assertEqual(live.row["economyClock"]["decision"], "ready")
+        live.clock.clear_pending.assert_called_once()
+        self.assertEqual(live.routes, [])
+
+    def test_no_reserve_regression_or_spurious_tick(self):
+        live = Worker()
+        enter(live, end=103.499)
+        self.assertEqual(live.command["name"], "refresh")
+        live.clock.clear_pending.assert_not_called()
+        live = Worker()
+        enter(live, end=103.5)
+        self.assertEqual(live.command["name"], "ready")
+
+    def test_shorter_clock_wins(self):
+        live = Worker()
+        live.inside = lambda:setattr(live.state,"_deadline",115)
+        enter(live,end=101)
+        self.assertEqual(live.row["timeLeftSec"],14)
+        self.assertEqual(live.command["name"],"ready")
+
+    def test_changed_clock_identity_and_intent(self):
+        for change in (lambda w:setattr(w.state,"_deadline",130),lambda w:setattr(w.state,"game",3),
+                       lambda w:setattr(w.state,"round",8),lambda w:setattr(w.state,"stage_id","other"),
+                       lambda w:w.command.update(slot=2), lambda w:w.row.update(commandId="b"*32),
+                       lambda w:w.facts.update(command="level"),lambda w:setattr(w,"destination","other")):
+            worker=Worker(name="buy")
+            worker.inside=lambda:change(worker)
+            with self.assertRaises(RuntimeError):
+                enter(worker)
+            worker.clock.clear_pending.assert_not_called()
+
+    def test_no_implicit_ready_with_unknown_board_or_pending_action(self):
+        for change in (lambda w:w.observed["self"].update(deployCount=0),
+                       lambda w:w.observed["self"].update(deployCap=9),
+                       lambda w:w.model_state["self"].update(canReady=False),
+                       lambda w:w.model_state["self"].update(commandDrafts=["x"]),
+                       lambda w:w.facts.update(rewardVisible=True),
+                       lambda w:w.state.dirty_areas.add("hand"),
+                       lambda w:setattr(w.state,"pending_action",{}),
+                       lambda w:setattr(w,"_ready_attempt",(2,7))):
+            worker = Worker()
+            change(worker)
+            with self.assertRaises(RuntimeError):
+                enter(worker)
+            worker.clock.clear_pending.assert_not_called()
+
+    def test_no_overshoot_at_five_seconds(self):
+        for start,end in ((100,115),(115,116)):
+            worker = Worker()
+            with self.assertRaises(RuntimeError):
+                enter(worker, start, end)
+            self.assertEqual(len(worker.opened), int(start==100))
+            worker.clock.clear_pending.assert_not_called()
+
+    def test_stop_during_open(self):
+        live = Worker()
+        live.guard.check.side_effect = [None, RuntimeError("STOP")]
+        with self.assertRaisesRegex(RuntimeError,"STOP"):
+            enter(live)
+        live.clock.clear_pending.assert_not_called()
+
+    def test_scene_changed_yields_to_native(self):
+        live = Worker()
+        live.destination = "Scene.LeftPreparation"
+        enter(live)
+        self.assertNotIn("shopOpenClock",live.row)
+
+    def test_others_unchanged(self):
+        for flag in ("none","initial","target"):
+            live = Worker()
+            if flag=="none":
+                live.clock=None
+            elif flag=="initial":
+                live.facts["previous"]="Live.Yield"
+            else:
+                live.row["decision"]="target"
+            enter(live)
+            self.assertEqual(live.opened,["Shop.EnterExpanded"])
+            self.assertNotIn("shopOpenClock",live.row)
+
+
+def native(prior):
+    sys.path.insert(0,str(KIT))
+    os.environ["PATH"] = str(KIT/"runtime")+os.pathsep+os.environ["PATH"]
+    os.chdir(KIT)
+    sys.argv=sys.argv[:1]
+    import numpy as np
+    from maa.define import LoggingLevelEnum
+    from maa.resource import Resource
+    from maa.tasker import Tasker
+    from harness.screen import live_bridge
+    from harness.screen.native import OfflineController
+    from harness.screen.session import SessionRecognizers
+    from desktop_worker import DesktopLive
+
+    Tasker.set_stdout_level(LoggingLevelEnum.Off)
+    Tasker.set_log_dir("")
+    Tasker.set_save_draw(False)
+    Tasker.set_save_on_error(False)
+    resource=Resource()
+    assert resource.use_cpu() and resource.post_bundle(KIT/"resource").wait().succeeded
+    # Record which port would receive the command, without running any game action.
+    assert resource.override_pipeline({k:dict(next=["Live.Yield"]) for k in (
+        "Prep.Buy","Prep.Ready","Prep.Refresh")})
+    ctrl=OfflineController(np.zeros((4,4,3),dtype=np.uint8))
+    assert ctrl.set_screenshot_use_raw_size(True) and ctrl.post_connection().wait().succeeded
+    port=Tasker()
+    assert port.bind(resource,ctrl)
+    port.screen_recognizers=SessionRecognizers(resource)
+    results=[]
+    for name,reserve,start,end,changed,expected in (
+            ("buy",24.1,90,98,False,"ready"), ("buy",24.1,90,95,False,"buy"),
+            ("refresh",16.5,100,104,False,"ready"), ("refresh",16.5,100,101,False,"refresh"),
+            ("refresh",16.5,100,104,True,None)):
+        w=Worker(reserve,name)
+        w.tasker=port
+        w.action=4
+        w.row.update(action="proposed",timeLeftSec=120-start)
+        w.replace_command=DesktopLive.replace_command.__get__(w)
+        if changed:
+            w.destination="Scene.LeftPreparation"
+        with patch("desktop_prep_link.perf_counter" if prior else "desktop_shop_window.perf_counter",
+                   side_effect=[start,end]):
+            assert live_bridge.dispatch(w, "Prep.OpenForCommand",w.facts)=="Live.Yield"
+        assert w.opened==["Shop.EnterExpanded"]
+        wanted=name if prior and not changed else expected
+        assert w.routes==([] if wanted is None else [wanted]), (w.routes,wanted)
+        results.append(dict(proposed=name,route=w.routes,clock=w.row.get("shopOpenClock")))
+    print(json.dumps(dict(offline=True,deviceInputs=0,verifiedLive=False,prior=prior,results=results)))
+
+
+if __name__=="__main__":
+    if sys.argv[1:] in (["--native"],["--prior"]):
+        native(sys.argv[1]=="--prior")
+    else:
+        unittest.main()

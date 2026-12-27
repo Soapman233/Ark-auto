@@ -705,6 +705,8 @@ class DesktopLive(PrepLink):
             return super().io_phase_entry(entry, override)
         if entry == "Multi.PrivateOpen" or entry.startswith("Entry."):
             self.no_opening()
+        # A phase task may open a panel before the next watchdog tick.
+        self.guard.check()
         super().io_phase_entry(entry, override)
 
     def log(self, row):

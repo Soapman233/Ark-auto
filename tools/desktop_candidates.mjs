@@ -75,6 +75,25 @@ export function squadProposal(req,m,ps,candidates,logits,best){
   catch{return {skip:'unavailable'};}
 }
 
+// This is a fallback for one blocked offer, not a second inference. The
+// native bridge has already assigned each executable field its legal tile.
+export function shopField(req,candidates,logits,best){
+  const own=req.state.self,original=candidates[best].act;
+  if(!Array.isArray(req.jointShopField)||req.jointCandidateGuard!==true||req.phase!=='econ'||
+      req.squad10||original.kind!=='buy'||!req.jointShopField.includes(original.idx)||
+      !openingModes.has(req.state.config.modeId)||own.deployCap!==8||own.deployCount!==7)return;
+  let selected=-1,fields=0,sum=0;
+  for(let i=0;i<candidates.length;i++){
+    sum+=Math.exp(logits[i]-logits[best]);
+    if(candidates[i].act.kind!=='field')continue;
+    fields++;
+    if(selected<0||logits[i]>logits[selected])selected=i;
+  }
+  if(selected<0)return;
+  return {originalIndex:best,selectedIndex:selected,fields,action:candidates[selected].act,
+    probability:Math.exp(logits[selected]-logits[best])/sum};
+}
+
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===entry.href){
   const original='  return { value, probability, action: candidates[logits.indexOf(max)].act, count: candidates.length };';
   const extension=[
@@ -83,6 +102,8 @@ if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===entry.href){
     '    action:alternative.action,candidateGuard:alternative.candidateGuard,openingGuard:alternative.openingGuard};',
     '  if(req.squad10)return {value,probability,action:candidates[logits.indexOf(max)].act,count:candidates.length,',
     '    squadProposal:squadProposal(req,m,ps,candidates,logits,logits.indexOf(max))};',
+    '  if(req.jointShopField)return {value,probability,action:candidates[logits.indexOf(max)].act,count:candidates.length,',
+    '    shopBackup:shopField(req,candidates,logits,logits.indexOf(max))};',
     original
   ].join('\n');
   registerHooks({load(url,ctx,next){
@@ -91,7 +112,7 @@ if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===entry.href){
     const source=Buffer.from(result.source);
     if(createHash('sha256').update(source).digest('hex')!==expected||source.toString().split(original).length!==2)
       throw Error('Joint candidate adapter and local AlphaArk bridge differ');
-    const prelude='import {chooseForDesktop,squadProposal} from '+JSON.stringify(import.meta.url)+';\n';
+    const prelude='import {chooseForDesktop,squadProposal,shopField} from '+JSON.stringify(import.meta.url)+';\n';
     return {...result,source:prelude+source.toString().replace(original,extension)};
   }});
 }
