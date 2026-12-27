@@ -1,9 +1,9 @@
 # Validate the exact single-file release using an isolated offline extraction.
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$name='ArkAuto-Joint065-Alliance13-win-x64'
+$name='ArkAuto-Joint066-Alliance13-win-x64'
 $exe="$root/dist/$name.exe"
-$replaysDir="$root/runs/desktop/assessment065"
+$replaysDir="$root/runs/desktop/assessment066"
 $output="$replaysDir/bundle"
 $null=New-Item -ItemType Directory -Path $output -Force
 $check=New-Item -ItemType Directory -Path "$root/.runtime/verify-alliance-$([guid]::NewGuid().ToString('N'))"
@@ -40,7 +40,7 @@ try {
         $modules.Name -notcontains 'desktop_final_guard.py' -or
         $modules.Name -notcontains 'desktop_reverse.py' -or
         $modules.Name -notcontains 'desktop_tactic_clock.py' -or
-        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.6.5') {throw 'Wrong build or missing recovery module'}
+        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.6.6') {throw 'Wrong build or missing recovery module'}
     foreach ($module in 'control','supply_capture','supply_review','supply_scene','shop_gate','shop_window','shop_field','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
                         'mumu_supply_view','mumu_supply_policy','phase_watch') {
         if ($modules.Name -notcontains "desktop_$module.py") {throw "Missing desktop_$module.py"}
@@ -114,6 +114,8 @@ try {
     if ((Get-Item -LiteralPath $reviewFile).LastWriteTimeUtc -lt $startedAt) {throw 'Stale supply review'}
     $review=Get-Content -LiteralPath $reviewFile -Raw -Encoding utf8|ConvertFrom-Json
     if ($review.offline -ne $true -or $review.deviceInputs -ne 0 -or $review.verifiedLive -ne $false -or
+        $review.importResult.imported -ne $true -or $review.importResult.saved -ne 5 -or
+        $review.importResult.reads -ne 6 -or $review.importResult.manifestSha -notmatch '^[0-9a-f]{64}$' -or
         $review.receipt -ne $false -or $review.syntheticTiming -ne $true -or $review.frames.Count -ne 5 -or
         ($review.frames.phase -join ',') -ne 'peer,peer,preparation,conflict,conflict' -or
         ($review.frames[1].taken -join ',') -ne '1,4' -or $review.frames[2].seconds -ne 18) {

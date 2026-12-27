@@ -84,6 +84,9 @@ class JointReview(unittest.TestCase):
     def test_065_unclaimed_sale_breaks_the_streak(self):
         self.check_current_review("v0.6.5")
 
+    def test_066_missing_sale_input_breaks_the_streak_without_disconnect(self):
+        self.check_current_review("v0.6.6")
+
     def check_current_review(self, version):
         with TemporaryDirectory() as tmp, patch.object(fixture, "MULTI", "mode_multi_funny"):
             root = Path(tmp)
@@ -115,6 +118,23 @@ class JointReview(unittest.TestCase):
             clean = progress.assess(root, version, build, check_entry=True)
             self.assertTrue(clean["reviewCandidate"], clean)
             self.assertEqual(clean["readySummary"]["leastMargin"]["marginSec"], 2.5)
+            if version == "v0.6.6":
+                folder = root/NAMES[1]
+                paths = (folder/"live/alpha-ark/game00/decisions.jsonl", folder/"worker.log")
+                originals = [p.read_bytes() for p in paths]
+                for path, data in zip(paths, originals):
+                    rows = list(map(json.loads, data.splitlines()))
+                    rows[4]["result"]["tail"] = [dict(op="sell", uid=4, receipt=dict(
+                        handSlot=0, before=dict(round=1), after=dict(round=1)))]
+                    path.write_text("".join(json.dumps(r)+"\n" for r in rows), encoding="utf8")
+                report = progress.assess(root, version, build, check_entry=True)
+                self.assertFalse(report["reviewCandidate"])
+                self.assertEqual(report["lastSessions"], NAMES[2:])
+                flags = report["failures"][0]["flags"]
+                self.assertIn("receiptInputMissing", flags)
+                self.assertNotIn("interruption", flags)
+                for path, data in zip(paths, originals):
+                    path.write_bytes(data)
             if version in ("v0.6.4", "v0.6.5"):
                 path = root/NAMES[1]/"live/alpha-ark/maa/maafw.extra.log"
                 sale = version == "v0.6.5"

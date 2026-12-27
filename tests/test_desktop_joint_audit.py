@@ -217,6 +217,62 @@ class AuditTests(unittest.TestCase):
         self.assertFalse(_receipted_inputs([start, recovery, dict(sale, round=2,
             result=dict(handSlot=0, after=dict(round=2)))], click))
 
+    def test_066_sale_receipts_each_require_their_own_input(self):
+        from desktop_joint_audit import _receipted_inputs
+        start = dict(t=START, decision="prep start", round=1)
+        click = (START+1, "HandSale.Click")
+        sale = dict(t=START+2, decision="prep", round=1, action="sell0",
+                    command=dict(name="sell", uid=3), result=dict(handSlot=0, after=dict(round=1)))
+        end = dict(sale, action="end", command=dict(name="end"), t=START+4,
+                   result=dict(tail=[dict(op="sell", uid=4, receipt=sale["result"])]))
+        second = dict(sale, t=START+4, command=dict(name="sell", uid=4))
+        for row in (second, end):
+            with self.subTest(action=row["action"]):
+                self.assertTrue(_receipted_inputs([start, sale, row], [click, (START+3, click[1])]))
+                self.assertFalse(_receipted_inputs([start, sale, row], [click]))
+                self.assertFalse(_receipted_inputs([start, row], []))
+        nxt = dict(start, round=2, t=START+3)
+        later = dict(second, round=2, result=dict(handSlot=1, after=dict(round=2)))
+        self.assertFalse(_receipted_inputs([start, sale, nxt, later], [click]))
+        self.assertTrue(_receipted_inputs([start, sale, nxt, later], [click, (START+3.5, click[1])]))
+        self.assertTrue(_receipted_inputs([start, sale], [], check_claims=False))
+
+    def test_066_noop_and_recovery_do_not_claim_shop_inputs(self):
+        from desktop_joint_audit import _receipted_inputs
+        start = dict(t=START, decision="prep start", round=1)
+        def cmd(name, **result):
+            return dict(t=START+3, decision="prep", round=1, command=dict(name=name), result=result)
+        for row in (cmd("freeze", clicked=False), cmd("buy", submitted=False, reason="sold"),
+                    cmd("buy", submitted=True, pendingConfirmation=True, alreadyTracked=True),
+                    dict(cmd("sell"), decision="prep recovery", result=dict(reason="hand_sale_mismatch")),
+                    cmd("end", sidecar=dict(ops=[dict(op="sell")]))):
+            self.assertTrue(_receipted_inputs([start, row], []))
+        for row in (cmd("refresh", clicked=True), cmd("freeze", clicked=True),
+                    cmd("level", clicked=True), cmd("buy", submitted=True)):
+            self.assertFalse(_receipted_inputs([start, row], []))
+
+    def test_066_rotated_native_input_identity_and_damage(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            def event(at, aid, pid=42):
+                t = datetime.fromtimestamp(START+at, ZONE).isoformat(" ", timespec="milliseconds")
+                action = dict(name="HandSale.Click", action_id=aid, action="Click", success=True)
+                return (f"[{t}][INF][Px{pid}][TaskBase::run_action] [result="+json.dumps(action)+"]\n").encode()
+            def flags(data):
+                (folder/"maafw.log").write_bytes(data)
+                errors = set()
+                native_events(folder, 42, ZONE, "adb", errors, (START, START+100), check_shop_inputs=True)
+                return errors
+            self.assertIn("deviceLogMissing", flags(event(3, 1, 43)))
+            with gzip.open(folder/"maafw.bak.1.log.gz", "wb") as f:
+                f.write(event(1, 7))
+            self.assertFalse(flags(event(2, 8)+event(3, 7, 43)+event(101, 7)))
+            self.assertIn("deviceInputDuplicate", flags(event(50, 7)))
+            self.assertIn("deviceInputMalformed", flags(event(50, 8)[:-10]))
+            self.assertIn("deviceInputMalformed", flags(event(50, True)))
+            (folder/"maafw.bak.1.log.gz").write_bytes(b"damaged")
+            self.assertIn("deviceLogUnreadable", flags(event(50, 8)))
+
     def test_clock_and_recovery_counts_must_agree_with_worker(self):
         for key in ("earlyReady", "recoveries"):
             s = self.delayed(key)

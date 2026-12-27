@@ -82,14 +82,19 @@ export function shopField(req,candidates,logits,best){
   if(!Array.isArray(req.jointShopField)||req.jointCandidateGuard!==true||req.phase!=='econ'||
       req.squad10||original.kind!=='buy'||!req.jointShopField.includes(original.idx)||
       !openingModes.has(req.state.config.modeId)||own.deployCap!==8||own.deployCount!==7)return;
-  let selected=-1,fields=0,sum=0;
+  let selected=-1,fields=0,sum=0,end=-1;
   for(let i=0;i<candidates.length;i++){
     sum+=Math.exp(logits[i]-logits[best]);
+    if(candidates[i].act.kind==='end')end=i;
     if(candidates[i].act.kind!=='field')continue;
     fields++;
     if(selected<0||logits[i]>logits[selected])selected=i;
   }
-  if(selected<0)return;
+  if(selected<0){
+    const held=own.hand.filter(Boolean);
+    if(end<0||held.length!==1||held[0].kind!=='chess'||!req.benched.includes(held[0].uid))return;
+    selected=end;
+  }
   return {originalIndex:best,selectedIndex:selected,fields,action:candidates[selected].act,
     probability:Math.exp(logits[selected]-logits[best])/sum};
 }

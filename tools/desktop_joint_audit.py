@@ -251,7 +251,7 @@ def _native_ready(actions, done, starts, device, first, last, click, proof, *, d
 
 
 def native_events(folder, pid, zone, device, errors, window=None, tactics=None, ready=None, supply=None,
-                  *, reject_mumu_supply=False, timeline=None):
+                  *, reject_mumu_supply=False, timeline=None, check_shop_inputs=False):
     """Count actual run_action records. Join lifecycle events only as supporting evidence."""
     clicks, other = [], []
     files = [*folder.glob("maafw*.log"), *folder.glob("maafw*.log.gz")]
@@ -259,6 +259,9 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
         errors.add("deviceLogMissing")
         return clicks, other
     marker = f"[Px{pid}]".encode()
+    observed_action = False
+    shop_ids = set()
+    shop_names = tuple(f'"{name}"'.encode() for name, op in GESTURES.items() if op not in ("move", "equip"))
     for path in files:
         try:
             opener = gzip.open if path.suffix == ".gz" else open
@@ -296,12 +299,37 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
                             if any(key.encode() in line for key in _READY_STEPS):
                                 errors.add("readySequence")
                         continue
-                    if (b"::run_action]" not in line or b"[result=" not in line
-                            or b'"action":' not in line or marker not in line.partition(b"::run_action]")[0]):
+                    if b"::run_action]" not in line or marker not in line.partition(b"::run_action]")[0]:
                         continue
+                    # Rotated logs share a single process and action ID space.
+                    # A damaged result is missing evidence, not a disconnect.
+                    check_input = in_window = False
                     try:
+                        if check_shop_inputs and window:
+                            shop_line = any(key in line for key in shop_names)
+                            if shop_line or not observed_action:
+                                when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone).timestamp()
+                                in_window = window[0] <= when <= window[1]
+                                check_input = in_window and shop_line
+                        if b"[result=" not in line or b'"action":' not in line:
+                            if check_input:
+                                errors.add("deviceInputMalformed")
+                            continue
                         details = json.loads(line.split(b"[result=", 1)[1].rstrip()[:-1])
                         name = details["name"]
+                        if in_window and isinstance(name, str) and type(details.get("success")) is bool:
+                            observed_action = True
+                        if check_input and GESTURES.get(name) in ("sell", "buy", "refresh", "level", "freeze"):
+                            aid = details.get("action_id")
+                            allowed = ("Click",) if device == "adb" or GESTURES[name] in ("sell", "buy") else (
+                                "Click", "LongPressKey", "LongPress")
+                            if (not positive(aid) or type(details.get("success")) is not bool
+                                    or details.get("action") not in allowed):
+                                errors.add("deviceInputMalformed")
+                            elif aid in shop_ids:
+                                errors.add("deviceInputDuplicate")
+                            else:
+                                shop_ids.add(aid)
                         if timeline is not None:
                             _record_input(timeline, line, details, zone)
                         if ready is not None and name in _READY_STEPS:
@@ -342,6 +370,8 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
                                 "TouchUp", "Click", "LongPress", "LongPressKey", "Swipe"):
                             other.append((when, GESTURES[name]))
                     except (KeyError, TypeError, ValueError, UnicodeError):
+                        if check_input:
+                            errors.add("deviceInputMalformed")
                         if ready is not None and any(key.encode() in line for key in _READY_STEPS):
                             errors.add("readySequence")
                         if tactics is not None and b"Desktop.Tactic" in line:
@@ -350,6 +380,11 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
                             errors.add("deviceReadyMalformed")
         except (OSError, EOFError, zlib.error):
             errors.add("deviceLogUnreadable")
+    if check_shop_inputs and window and not observed_action and "deviceLogUnreadable" not in errors:
+        errors.add("deviceLogMissing")
+    if shop_ids and ready is not None and any(
+            window[0] <= t <= window[1] and node["action_id"] in shop_ids for t, node in ready[0]):
+        errors.add("deviceInputDuplicate")
     return sorted(clicks), sorted(other)
 
 
@@ -452,7 +487,34 @@ def _owns_inputs(row, batch):
             and result["item"] == cmd.get("itemUid") and result["target"] == cmd.get("targetUid"))
 
 
-def _receipted_inputs(rows, changes):
+def _claimed_inputs(row):
+    """Only executed shop commands with a known native submission node."""
+    if row.get("decision") != "prep":
+        return None, 0
+    verb = obj(row.get("command")).get("name")
+    result = obj(row.get("result"))
+    if not isinstance(verb, str) or not result:
+        return None, 0
+    verb = verb.removeprefix("g.")
+    if verb == "end":
+        # Ignore the intermediate "make room" echo and sidecar proposals.
+        return "sell", sum(obj(op).get("op") == "sell"
+                           for key in ("makeRoom", "temp", "tail")
+                           if isinstance(result.get(key), list) for op in result[key])
+    if verb == "sell":
+        # sell_hand/sell_board return the target and balance snapshots
+        # without a submitted bit. A compact legacy sale may set it.
+        return "sell", int(result.get("submitted") is not False)
+    if verb == "buy":
+        # Joint shopping disables Scene.ConfirmPurchase. A pending flag
+        # alone cannot stand in for a newly submitted purchase.
+        return "buy", int(result.get("submitted") is True and not result.get("alreadyTracked"))
+    if verb in ("refresh", "freeze", "level", "levelUp") and result.get("clicked") is True:
+        return ("level" if verb == "levelUp" else verb), 1
+    return None, 0
+
+
+def _receipted_inputs(rows, changes, *, check_claims=True, errors=None):
     # Movement has its own multi-step audit. Never let a new preparation,
     # recovery or wait inherit an earlier unclaimed transaction.
     pending = [(t, name) for t, name in changes if GESTURES[name] != "move"]
@@ -467,6 +529,12 @@ def _receipted_inputs(rows, changes):
         first = cursor
         while cursor < len(pending) and pending[cursor][0] <= now:
             cursor += 1
+        if check_claims:
+            operation, count = _claimed_inputs(row)
+            if count and count > sum(GESTURES[name] == operation for _, name in pending[first:cursor]):
+                if errors is not None:
+                    errors.add("receiptInputMissing")
+                return False
         if first != cursor and (active != row.get("round") or not _owns_inputs(row, pending[first:cursor])):
             return False
         if kind == "prep start":
@@ -476,7 +544,8 @@ def _receipted_inputs(rows, changes):
     return cursor == len(pending)
 
 
-def _input_order(rows, timeline, start, end, updated, rounds, errors, *, require_receipts=False):
+def _input_order(rows, timeline, start, end, updated, rounds, errors, *, require_receipts=False,
+                 check_claims=False):
     """Bound preparation inputs by the last Ready and the next preparation.
 
     A scan-clock shortcut has no prep start and sends only Ready. Never
@@ -501,7 +570,7 @@ def _input_order(rows, timeline, start, end, updated, rounds, errors, *, require
         errors.add("inputAfterStop")
     changes = [(t, n) for t, n in inputs if n in GESTURES]
     if require_receipts and (any(kind == "failedSale" for _, kind, _ in events)
-                             or not _receipted_inputs(rows, changes)):
+                             or not _receipted_inputs(rows, changes, check_claims=check_claims, errors=errors)):
         errors.add("inputReceipt")
     anchors = [t for t, kind, _ in events if kind == "ready"]
     if len(anchors) == len(rounds):
@@ -1933,9 +2002,11 @@ def audit_session(directory):
         if _stopped_status(status, reject_mumu_supply):
             errors.add("interruption")
     timeline = [] if eligible and release >= (0, 6, 3) else None
+    check_claims = release >= (0, 6, 5)
     clicks, other = native_events(root / "maa", status.get("pid"), zone, device, errors, window,
                                   tactic_nodes, native_ready, supply_nodes,
-                                  reject_mumu_supply=reject_mumu_supply, timeline=timeline) if eligible else ([], [])
+                                  reject_mumu_supply=reject_mumu_supply, timeline=timeline,
+                                  check_shop_inputs=check_claims) if eligible else ([], [])
     settlement = (_settlement(terminal, status, rows, mode_id, errors, strict_timeline=strict_timeline)
                   if "noSettlement" not in errors else "missing")
     ordered, ids, start_rounds = [], [], []
@@ -2053,7 +2124,7 @@ def audit_session(directory):
               for n in sorted(set(ordered))]
     if timeline is not None:
         _input_order(rows, timeline, start_t, end_t, updated_at, rounds, errors,
-                     require_receipts=release >= (0, 6, 4))
+                     require_receipts=release >= (0, 6, 4), check_claims=check_claims)
         if "interruption" in errors and settlement in ("completed", "defeat"):
             settlement = "interrupted"
     if native_ready is not None:
@@ -2150,7 +2221,10 @@ def audit_session(directory):
                   "outsideMatch", "eventTime", "duration", "roundSequence", "invalidRound", "incompleteRounds",
                   "recoveryOrder", "receiptOrder", "deploymentRecovery", "recoveryBoard", "tacticChain","tacticCounts",
                   "readySequence","supplyChain", "inputAfterReady", "inputAfterStop",
-                  "duplicateRefresh", "recoveryUnverified", "inputReceipt"}
+                  "duplicateRefresh", "recoveryUnverified", "inputReceipt", "receiptInputMissing",
+                  "deviceInputMalformed", "deviceInputDuplicate"}
+    if check_claims:
+        structural.update(("deviceLogMissing", "deviceLogUnreadable"))
     if strict_timeline:
         structural.add("settlementMismatch")
     continuous = bool(eligible and not errors.intersection(structural))

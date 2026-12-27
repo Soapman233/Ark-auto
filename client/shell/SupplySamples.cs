@@ -58,12 +58,33 @@ internal sealed partial class Controller
 
 public partial class Shell
 {
+    string? ChooseSupplyImport()
+    {
+        var dialog=new Microsoft.Win32.OpenFileDialog{
+            Title="从本机旧版 supply-samples 目录选择采样清单",
+            Filter="补给采样清单 (sample.json)|sample.json",
+            CheckFileExists=true,CheckPathExists=true,Multiselect=false,
+            DereferenceLinks=false,RestoreDirectory=true,AddToRecent=false
+        };
+        if(dialog.ShowDialog(this)!=true)return null;
+        var path=dialog.FileName;
+        var id=SupplyReviewData.ImportId(path);
+        var answer=MessageBox.Show(this,
+            $"将编号 {id[..8]} 的采样清单、帧记录和截图复制到本机运行记录。截图可能包含昵称等个人信息。\n\n"+
+            "只导入这份离线采样，不连接或接管设备，不上传，也不会自动分析或展示截图。已有记录不会被覆盖。\n\n确认导入？",
+            "导入采样",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No);
+        return answer==MessageBoxResult.Yes?path:null;
+    }
+
     void AddSampleButton(WrapPanel row)
     {
+        // Wrap the related actions together on narrow history pages.
+        var actions=new WrapPanel{Margin=new Thickness(0,4,0,0)};
+        row.Children.Add(actions);
         var sample=new Button{Content="补给采样",Margin=new Thickness(10,0,0,0),
             ToolTip="手动游玩时，短时只读记录 MuMu 0 号机的补给画面。需另行确认。"};
-        row.Children.Add(sample);
-        var refreshReview=AddSupplyReview(row);
+        actions.Children.Add(sample);
+        var refreshReview=AddSupplyReview(actions,sample);
         var active=false;
         sample.Click+=async (_,_)=>{
             if(active){
@@ -99,7 +120,7 @@ public partial class Shell
             }catch(Exception ex){if(!closing)Problem(ex);}
             finally{
                 active=busy=false;sample.IsEnabled=true;sample.Content="补给采样";
-                if(!closing){LampState("待机");Buttons();if(savedFrames)refreshReview();}
+                if(!closing){LampState("待机");Buttons();if(savedFrames)await refreshReview();}
             }
         };
     }

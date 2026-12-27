@@ -10,6 +10,46 @@ from types import SimpleNamespace
 _window = ContextVar("shop_recovery_candidate", default=None)
 
 
+def withdrawn(live, result):
+    """Keep only the immediately preceding, committed native withdrawal."""
+    from desktop_shop_recovery import _shop_turn
+    if not isinstance(result, dict) or result.get("submitted") is not True or "handSlot" not in result:
+        return
+    try:
+        row, state, cmd = live.row, live.state, live.command
+        i, uid = result["handSlot"], cmd["uid"]
+        piece = live.track.hand[i]
+        source = [p for p in row["state"]["self"]["board"] if p["uid"] == uid]
+        if (row["command"] is cmd and row["decision"] == "prep" and row["round"] == state.round
+                and row["commandId"] and not row.get("decisionSource") and state.pending_action is None
+                and cmd["name"] == "move" and cmd["to"]["area"] == "hand"
+                and row["alphaArk"]["action"] == dict(kind="bench", uid=uid, to=cmd["to"])
+                and type(i) is int and 0 <= i < 10 and type(uid) is int and uid > 0
+                and piece.kind == "chess" and piece.uid == uid and uid in live.backend.benched
+                and result["stageId"] == state.stage_id and len(source) == 1
+                and (source[0]["row"], source[0]["col"], source[0]["id"]) == (result["row"], result["col"], piece.id)
+                and live.gd.chess(piece.id)["name"] == result["name"]):
+            return SimpleNamespace(turn=_shop_turn(state), actions=state.actions, track=live.track,
+                                   ledger=deepcopy(live.track.to_screen(include_overflow=True)["self"]),
+                                   uid=uid, index=i, command=row["commandId"], buys=live.backend.counts["buys"],
+                                   epoch=getattr(live, "_desktop_ready_epoch", 0))
+    except (KeyError, TypeError, AttributeError, IndexError):
+        return
+
+
+def _base_policy(live):
+    if live.squad10 is None:
+        return True
+    # No scoring or veto from squad-10 before round 10. Never override a
+    # specialist recommendation or a separate alliance-13 preview.
+    import desktop_squad
+    st = live.state
+    return (type(live.squad10) is desktop_squad.Specialist and live.req.get("squad10") is True
+            and not live.req.get("alliance13") and st.round < 10
+            and live.squad10.key == (st.mode_id, st.band_id, st.stage_id)
+            and live.squad10.latest == (st.game, st.round, live.observed["self"]["lp"]))
+
+
 def _stamp(live):
     from desktop_shop_recovery import _shop_turn
     state = live.state
@@ -67,7 +107,7 @@ def _fresh(ticket, view):
             and own.get("deployField") == "normal" and own.get("canReady") is True
             and own.get("deployCount") == 7 and own.get("deployCap") == 8 and live.track.deployed_chess_count() == 7
             and len(own["hand"]) == 10 and all(own[k] == track[k] for k in ("board", "hand", "temp"))
-            and not state.move_history and live.squad10 is None and live.reverse is None)
+            and not state.move_history and _base_policy(live) and live.reverse is None)
 
 
 def prepare(sc, view, options):
@@ -89,6 +129,7 @@ def prepare(sc, view, options):
                   if _quote(view, i) and repeats_paid(live, view, i))
     if slots:
         return SimpleNamespace(ticket=ticket, slots=slots, seq=sc.seq+1, sc=sc, view=deepcopy(view),
+                               withdraw=getattr(live, "_shop_withdraw", None), counts=dict(backend.counts),
                                benched=set(backend.benched), fielded=set(backend.fielded))
 
 
@@ -134,6 +175,19 @@ def choose(plan, view, result):
         candidate = alt["action"]
         before, after, fields, n = alt["originalIndex"], alt["selectedIndex"], alt["fields"], result["count"]
         probability, top = alt["probability"], result["probability"]
+        if candidate == {"kind": "end"}:
+            if (not all(type(v) is int for v in (before, after, fields, n)) or fields != 0
+                    or before == after or not (0 <= before < n and 0 <= after < n)
+                    or not all(type(v) in (int, float) and isfinite(v) for v in (probability, top))
+                    or not 0 < probability <= top <= 1 or top + probability > 1.000000001):
+                raise RuntimeError("备选结束与原生候选不符")
+            # Retain the actual buy prediction. Only the existing shop guard can
+            # reject it and issue Ready. Never invoke the end-layout planner.
+            live._shop_field_end = SimpleNamespace(plan=plan, selection=result, original=index,
+                                                   evidence=deepcopy(alt))
+            return result
+        if live.squad10 is not None:
+            return result
         uid, to = candidate["uid"], candidate["to"]
         row, col = to["row"], to["col"]
         own = view["self"]
@@ -161,6 +215,61 @@ def choose(plan, view, result):
     live._shop_field_move = SimpleNamespace(plan=plan, move=deepcopy(move), selection=selection,
                                             piece=piece, reserve=reserve)
     return selection
+
+
+def _can_end(live, binding):
+    from desktop_recovery import _ready_reserve
+    from desktop_shop_recovery import _shop_turn, _quote
+    plan, slot = binding.plan, binding.original
+    prev = plan.withdraw
+    if (not prev or prev is not getattr(live, "_shop_withdraw", None)
+            or plan.ticket.live is not live or live.sc is not plan.sc or live.sc.seq != plan.seq
+            or not _fresh(plan.ticket, plan.view) or live.row.get("alphaArk") is not binding.selection
+            or live.row.get("decision") != "prep" or live.row.get("round") != live.state.round
+            or not live.row.get("commandId") or "result" in live.row
+            or live.backend.fielded != plan.fielded or live.backend.benched != plan.benched
+            or prev.track is not live.track or prev.turn != _shop_turn(live.state)
+            or prev.actions != live.state.actions or prev.epoch != getattr(live, "_desktop_ready_epoch", 0)
+            or prev.ledger != live.track.to_screen(include_overflow=True)["self"]
+            or prev.uid not in plan.benched or prev.uid in plan.fielded or prev.buys + 1 != plan.counts["buys"]
+            or getattr(live, "_shop_copies", None) or getattr(live, "_shop_refresh", None)
+            or getattr(live, "_ready_attempt", None) == (live.state.game, live.state.round)):
+        return False
+    own = plan.view["self"]
+    card = own["hand"][prev.index]
+    prior = live._unconfirmed_card
+    deadline, _ = live._joint_ready_bounds()
+    return (slot == prior[3] and plan.slots == (slot,) and _quote(plan.view, slot) == ("chess", prior[4], prior[5])
+            and sum(p is not None for p in own["hand"]) == 1 and card and card["uid"] == prev.uid
+            and card["kind"] == "chess" and card["id"] == prior[4] and bool(own["deployTiles"])
+            and len(own["board"]) == 7 and all(p["kind"] == "chess" for p in own["board"])
+            and live.prep_deadline() == deadline and deadline - perf_counter() > _ready_reserve(live))
+
+
+def no_field_ready(live):
+    binding = getattr(live, "_shop_field_end", None)
+    if (not binding or not _can_end(live, binding)
+            or live.command != dict(name="buy", slot=binding.original)
+            or live.backend.counts != dict(binding.plan.counts, buys=binding.plan.counts["buys"]+1)):
+        return False
+    # The repeated prediction will not be sent. Undo only that proposal's
+    # counter, preserving the originally interrupted purchase and cooldown.
+    live.backend.counts["buys"] -= 1
+    prev = binding.plan.withdraw
+    live.row["shopNoField"] = dict(binding.evidence, withdrawnUid=prev.uid, withdrawnCommandId=prev.command)
+    binding.row = live.row
+    return True
+
+
+def before_ready(live):
+    binding, live._shop_field_end = getattr(live, "_shop_field_end", None), None
+    if (not binding or getattr(binding, "row", None) is not live.row or not _can_end(live, binding)
+            or live.row.get("shopNoField") != dict(binding.evidence, withdrawnUid=binding.plan.withdraw.uid,
+                                                  withdrawnCommandId=binding.plan.withdraw.command)
+            or live.backend.counts != binding.plan.counts or live.row["decisionSource"] != "shop-guard"
+            or live.row["proposedCommand"] != dict(name="buy", slot=binding.original)
+            or live.command != {"name": "ready"} or live.row["command"] is not live.command):
+        raise RuntimeError("撤下后就绪依据已变化，未提交就绪")
 
 
 def before_move(live):

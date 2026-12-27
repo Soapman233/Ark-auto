@@ -320,6 +320,7 @@ class ShopRecovery:
             result = dict(result, shopRefresh=dict(sourceCommandId=proof[2], actions=self.state.actions,
                                                   view=_refresh_view(self.observed)))
         value = super()._receipt(result)
+        self._shop_withdraw = desktop_shop_field.withdrawn(self, result)
         if proof and self.state.actions == proof[1]:
             self._shop_refresh = proof
         return value
@@ -398,6 +399,7 @@ class ShopRecovery:
 
     def io_decide(self):
         self._shop_field_move = None
+        self._shop_field_end = None
         if self._shop_rescan is not None:
             raise RuntimeError("商店恢复尚未完成，已阻止使用旧阵容")
         if getattr(self, "_shop_field_scan", None) is not None:
@@ -421,7 +423,9 @@ class ShopRecovery:
                 # A rejected purchase is not a deployment decision. Preserve
                 # the clock's Ready window only while it is still actionable.
                 from desktop_recovery import _MIN_READY, _ready_reserve, _remaining
-                if not _MIN_READY < _remaining(self, self.guard.check) <= _ready_reserve(self):
+                left = _remaining(self, self.guard.check)
+                if not (_MIN_READY < left <= _ready_reserve(self)
+                        or left > _ready_reserve(self) and desktop_shop_field.no_field_ready(self)):
                     raise RuntimeError("已阻止重复购卡，场上尚未满编，请手动检查部署")
             self.guard.check()
             self.state.check_prep_time("duplicate card")
@@ -434,6 +438,12 @@ class ShopRecovery:
         if getattr(self, "_shop_field_move", None) is not None or (row.get("alphaArk") or {}).get("shopField"):
             desktop_shop_field.before_move(self)
         return super().io_move()
+
+    def io_ready(self):
+        if (getattr(getattr(self, "_shop_field_end", None), "row", None) is not None
+                or "shopNoField" in (getattr(self, "row", None) or {})):
+            desktop_shop_field.before_ready(self)
+        return super().io_ready()
 
     def _buy(self, a, st, *, slot=None):
         if self._shop_rescan is not None:
@@ -464,6 +474,7 @@ class ShopRecovery:
 
     def io_battle(self):
         self._shop_field_scan = self._shop_field_move = None
+        self._shop_withdraw = self._shop_field_end = None
         # A verified emergency Ready leaves all three areas dirty for the next round.
         self._shop_rescan = None
         self._shop_refresh = None

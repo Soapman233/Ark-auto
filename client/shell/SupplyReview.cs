@@ -24,7 +24,8 @@ internal sealed partial class Controller
         lock(reviewGate) reviewing?.Cancel();
     }
 
-    internal static ProcessStartInfo SupplyReviewStart(string root,string python,string? id,string? file,string? sha)
+    internal static ProcessStartInfo SupplyReviewStart(string root,string python,string? id,string? file,string? sha,
+                                                       string? importPath=null)
     {
         if(id!=null&&!Regex.IsMatch(id,@"\A[0-9a-f]{32}\z")||
            (file==null)!=(sha==null)||
@@ -37,7 +38,12 @@ internal sealed partial class Controller
             StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8
         };
         foreach(var a in new[]{"-B","-X","utf8","tools/desktop_supply_review.py"})info.ArgumentList.Add(a);
-        if(id==null)info.ArgumentList.Add("--list");
+        if(importPath!=null){
+            if(id!=null)throw new ArgumentException("导入采样时不能同时打开记录。");
+            SupplyReviewData.ImportId(importPath);
+            SupplyReviewData.RequireLocalDrive(new DriveInfo(importPath[..3]).DriveType);
+            info.ArgumentList.Add("--import-session");info.ArgumentList.Add(importPath);
+        }else if(id==null)info.ArgumentList.Add("--list");
         else {
             info.ArgumentList.Add("--session");info.ArgumentList.Add(id);
             if(file!=null)
@@ -126,9 +132,9 @@ internal sealed partial class Controller
         }
     }
 
-    internal async Task<JsonObject> ReviewSupply(string? id=null,string? file=null,string? sha=null)
+    internal async Task<JsonObject> ReviewSupply(string? id=null,string? file=null,string? sha=null,
+                                                 string? importPath=null)
     {
-        var info=SupplyReviewStart(root,python,id,file,sha);
         using var cancel=new CancellationTokenSource();
         using var limit=CancellationTokenSource.CreateLinkedTokenSource(cancel.Token);
         lock(reviewGate){
@@ -137,7 +143,10 @@ internal sealed partial class Controller
         }
         try {
             limit.CancelAfter(TimeSpan.FromSeconds(75));
-            var response=await Task.Run(()=>RunSupplyReview(info,file!=null,limit.Token),limit.Token).ConfigureAwait(false);
+            var response=await Task.Run(()=>{
+                var info=SupplyReviewStart(root,python,id,file,sha,importPath);
+                return RunSupplyReview(info,file!=null,limit.Token);
+            },limit.Token).ConfigureAwait(false);
             limit.Token.ThrowIfCancellationRequested();
             return response;
         }catch(OperationCanceledException) when(!cancel.IsCancellationRequested){
@@ -264,6 +273,43 @@ internal static class SupplyReviewData
            Text(data,"manifestSha")!=session.Manifest)throw Invalid();
     }
 
+    // Pure syntax check before querying a drive. The importer also checks the
+    // drive and rejects reparse points along the entire source path.
+    internal static string ImportId(string path)
+    {
+        var parts=path.Split('\\','/');
+        if(parts.Length<4||parts[0].Length!=2||!char.IsAsciiLetter(parts[0][0])||parts[0][1]!=':'||
+           parts[^3]!="supply-samples"||!Hex(parts[^2],32)||parts[^1]!="sample.json"||
+           parts.Skip(1).Any(p=>p.Length==0||p.EndsWith('.')||p.EndsWith(' ')||
+               p.Any(c=>char.IsControl(c)||"<>:\"|?*".Contains(c))))
+            throw new InvalidDataException(@"请选择本机 supply-samples\会话编号\sample.json，保留原始目录结构。");
+        return parts[^2];
+    }
+
+    internal static void RequireLocalDrive(DriveType type)
+    {
+        if(type is not (DriveType.Fixed or DriveType.Removable or DriveType.Ram))
+            throw new InvalidDataException("请先将完整的采样目录复制到本机磁盘。");
+    }
+
+    static Session ReadSession(JsonObject row,string id,string date)
+    {
+        var manifest=Text(row,"manifestSha");
+        int reads=Count(row,"reads"),saved=Count(row,"saved",reads),elapsed=Count(row,"elapsedMs",60000);
+        var partial=Flag(row,"partial",true);
+        if(!Hex(manifest,64)||saved==0||!Flag(row,"partial",partial)||partial&&saved==reads)throw Invalid();
+        return new(id,$"{date}　{saved} 张 / {reads} 次读取　{id[..8]}",true,
+                   manifest,reads,saved,elapsed,partial);
+    }
+
+    internal static (Session Item,bool Imported) ImportResult(JsonObject data,string expectedId)
+    {
+        RequireOffline(data);
+        bool imported=Flag(data,"imported",true);
+        if(!Hex(expectedId,32)||Text(data,"id")!=expectedId||!Flag(data,"imported",imported))throw Invalid();
+        return (ReadSession(data,expectedId,"本次导入"),imported);
+    }
+
     internal static Session[] Sessions(JsonObject data)
     {
         RequireOffline(data);
@@ -280,15 +326,20 @@ internal static class SupplyReviewData
                     sessions.Add(new(id,$"{date}　记录不完整　{id[..8]}",false,"",0,0,0,false));
                     continue;
                 }
-                var manifest=Text(row,"manifestSha");
-                int reads=Count(row,"reads"),saved=Count(row,"saved",reads),elapsed=Count(row,"elapsedMs",60000);
-                var partial=Flag(row,"partial",true);
-                if(!Hex(manifest,64)||saved==0||!Flag(row,"partial",partial)||partial&&saved==reads)throw Invalid();
-                sessions.Add(new(id,$"{date}　{saved} 张 / {reads} 次读取　{id[..8]}",true,
-                                 manifest,reads,saved,elapsed,partial));
+                sessions.Add(ReadSession(row,id,date));
             }catch(InvalidDataException){ /* Keep unrelated sessions available. */ }
         }
         return sessions.ToArray();
+    }
+
+    internal static Session[] AfterImport(Session[] listed,Session item,bool imported)
+    {
+        // The backend lists only the newest 50 folders. A verified duplicate
+        // can be older. Keep it selectable on this page without opening it.
+        var match=listed.FirstOrDefault(s=>s.Id==item.Id);
+        if(!imported&&match==null&&listed.Length==50)return [item,..listed];
+        if(match==null||match!=(item with {Title=match.Title}))throw Invalid();
+        return listed;
     }
 
     internal static Result Parse(JsonObject data,Session session)
@@ -362,9 +413,12 @@ public partial class Shell
     Task<JsonObject>? listingSupply;
 
     // The history page requests metadata only. Re-entering it reuses an in-flight list.
-    Action AddSupplyReview(WrapPanel row)
+    Func<Task> AddSupplyReview(WrapPanel row,Button sample)
     {
         SupplyReviewData.Session[] sessions=[];
+        var import=new Button{Content="导入采样",Margin=new Thickness(10,0,0,0),IsEnabled=false,
+            ToolTip="选择旧版采样目录中的 sample.json，仅复制这份记录到本机。"};
+        row.Children.Add(import);
         var entry=Btn("补给复核",()=>{
             if(!busy&&!running&&!closing&&sessions.Length>0)OpenSupplyReview(sessions);
         });
@@ -372,27 +426,63 @@ public partial class Shell
         entry.Visibility=Visibility.Collapsed;
         entry.ToolTip="仅离线查看本机采样，手动选择要分析的记录";
         row.Children.Add(entry);
-        async void Refresh(){
-            if(preview||closing||!row.IsLoaded)return;
+        async Task<bool> Refresh(SupplyReviewData.Session? added=null,bool imported=false){
+            if(preview||closing||!row.IsLoaded)return false;
+            import.IsEnabled=false;
             Task<JsonObject>? request=null;
             try{
                 request=listingSupply??=control.ReviewSupply();
                 var data=await request;
-                if(closing||!row.IsLoaded)return;
-                sessions=SupplyReviewData.Sessions(data);
+                if(closing||!row.IsLoaded)return false;
+                var listed=SupplyReviewData.Sessions(data);
+                sessions=added==null?listed:SupplyReviewData.AfterImport(listed,added,imported);
                 entry.Visibility=sessions.Any(s=>s.Valid)?Visibility.Visible:Visibility.Collapsed;
                 if(sessions.Length>0&&entry.Visibility==Visibility.Collapsed)
                     Log("补给采样记录均不完整，无法复核。请检查记录目录。","warn");
+                return true;
             }catch(OperationCanceledException){}
             catch(Exception){
                 if(!closing&&row.IsLoaded){
                     sessions=[];entry.Visibility=Visibility.Collapsed;
                     Log("未能读取补给采样目录，请重新打开运行记录。","warn");
                 }
-            }finally{if(listingSupply==request)listingSupply=null;}
+            }finally{
+                if(listingSupply==request)listingSupply=null;
+                import.IsEnabled=!closing;
+            }
+            return false;
         }
-        row.Loaded+=(_,_)=>Refresh();
-        return Refresh;
+        import.Click+=async (_,_)=>{
+            if(preview||busy||running||closing||!Equipped||listingSupply!=null)return;
+            bool started=false;
+            try{
+                var path=ChooseSupplyImport();
+                if(path==null||closing||busy||running||!row.IsLoaded)return;
+                started=busy=true;Buttons();
+                import.IsEnabled=sample.IsEnabled=entry.IsEnabled=false;
+                import.Content="正在导入…";
+                var data=await control.ReviewSupply(importPath:path);
+                if(closing||!row.IsLoaded)return;
+                var (item,imported)=SupplyReviewData.ImportResult(data,SupplyReviewData.ImportId(path));
+                var refreshed=await Refresh(item,imported);
+                if(closing||!row.IsLoaded)return;
+                var result=imported?"已导入采样":"相同采样已存在，未重复复制";
+                var hint=refreshed?"请点「补给复核」，选择这份记录后再点「分析」。":"列表未能核对，请重新打开运行记录。";
+                MessageBox.Show(this,$"{result}。共 {item.Saved} 张，编号 {item.Id[..8]}。\n{hint}","导入采样");
+            }catch(OperationCanceledException){}
+            catch(Exception error){
+                if(!closing)MessageBox.Show(this,error is InvalidDataException or IOException?error.Message:
+                    "无法导入，请核对本机采样目录和文件。","导入采样",MessageBoxButton.OK,MessageBoxImage.Warning);
+            }finally{
+                if(started){
+                    busy=false;import.Content="导入采样";
+                    import.IsEnabled=sample.IsEnabled=entry.IsEnabled=true;
+                    if(!closing)Buttons();
+                }
+            }
+        };
+        row.Loaded+=async (_,_)=>await Refresh();
+        return ()=>Refresh();
     }
 
     static System.Windows.Media.Imaging.BitmapSource DecodeSupply(JsonObject data,string sha,SupplyReviewData.Session session)

@@ -89,34 +89,72 @@ def _joint_downgrades(changed, board, hand, chess, style):
     return conflicts
 
 
+def _without_moves(changed, board, hand):
+    """Cancel only intact moves from this tracker, keeping unmatched ends."""
+    sources = {p["uid"]: p for p, _ in changed if p}
+    moved = set()
+    for _, p in changed:
+        if not p or not _unique_uid(p, board, hand):
+            continue
+        prior = sources.get(p["uid"])
+        if (prior and prior["kind"] == p["kind"] and prior["id"] == p["id"]
+                and prior.get("items") == p.get("items")):
+            moved.add(p["uid"])
+    result = []
+    for a, b in changed:
+        if a and a["uid"] in moved:
+            a = None
+        if b and b.get("uid") in moved:
+            b = None
+        if a or b:
+            result.append((a, b))
+    return result
+
+
 def _slot_conflicts(changed, old, board, hand, chess, style):
     """Local evidence from a recovery scan on the same live Track.
 
     _record_conflicts brackets reconcile_holdings without an intervening
     transaction. Track._new allocates increasing UIDs. Only consider a
-    newly allocated occupant of the very same slot, never a moved piece.
+    newly allocated occupant of the same slot or a unique rank loss.
     """
-    if not changed or any(not _variant(chess, p) for pair in changed for p in pair):
+    if not changed or any(not _variant(chess, p) for pair in changed for p in pair if p):
         return {}
     previous = [p.get("uid") for p in [*old["board"].values(), *old["hand"]] if p]
     if any(type(i) is not int or i <= 0 for i in previous) or len(set(previous)) != len(previous):
         return {}
     highest = max(previous)
-    lost = Counter(a["id"] for a, _ in changed)
-    found = Counter(b["id"] for _, b in changed)
+    remaining = _without_moves(changed, board, hand)
+    # Keep one-sided changes in both counts. In particular two identical
+    # movers may both receive new UIDs, so neither is a proven replacement.
+    lost = Counter(a["id"] for a, _ in remaining if a)
+    found = Counter(b["id"] for _, b in remaining if b)
+    arrivals = {b["id"]: b for a, b in remaining if not a}
     conflicts = {}
-    for a, b in changed:
+    for a, b in remaining:
+        if not a:
+            continue
         name = _name(chess, a)
+        if not b:
+            # The old slot emptied. Pair only one missing elite with one
+            # new ordinary copy of its own family, even if a neighbor changed.
+            (base, elite), golden = _variant(chess, a)
+            if (not golden or lost[elite] != 1 or found[elite] or lost[base]
+                    or found[base] != 1 or base not in arrivals):
+                continue
+            b = arrivals[base]
         if (name not in style["core"] or not _unique_uid(b, board, hand) or b["uid"] <= highest
                 or not _rescan_items_match(a, b)):
             continue
         if _downgraded(chess, a, b):
-            # Another operator may have changed name. Require a net rank
-            # loss and unchanged copy count within this catalog pair.
+            # An extra new ordinary copy does not clear a same-slot loss.
+            # Only mark the occupant of that slot, not every namesake.
             missing = lost[a["id"]] - found[a["id"]]
-            if missing > 0 and missing == found[b["id"]] - lost[b["id"]]:
+            gained = found[b["id"]] - lost[b["id"]]
+            if missing > 0 and (gained == missing or (gained > missing and not lost[b["id"]])):
                 conflicts[b["uid"]] = name
-        elif (a.get("items") and b.get("items") == [] and _name(chess, b) != name
+        elif ((a.get("items") or len(remaining) == 1 < len(changed))
+              and b.get("items") == [] and _name(chess, b) != name
               and not any(lost[cid] for cid in _variant(chess, b)[0])):
             # A returned item alone proves neither a sale nor a replacement.
             # Exclude an incoming move/merge and an intact equal or better copy.
@@ -142,7 +180,7 @@ def _joint_rescan_conflict(old, now, board, chess, style, mode):
     reserve = [(a, b) for a, b in zip(prior, current) if identity(a) != identity(b)]
     if field or len(reserve) != 1:
         changed = field + reserve
-        if len(changed) > 1:
+        if len(changed) > 1 and (len(board) > 1 or board.keys() == old["board"].keys()):
             balanced = _joint_downgrades(changed, board, current, chess, style)
             if balanced:
                 return balanced
@@ -190,12 +228,7 @@ def reconnect_conflicts(checkpoint, view, chess, style):
     board = {f"{p['row']},{p['col']}": p for p in now["board"] if p}
     if not board or len(board) != len(now["board"]) or len(board) != len(old["board"]):
         return {}
-    if len(board) == 1:
-        # A sole deployment has no second tile to anchor a relocation.
-        if board.keys() != old["board"].keys():
-            return {}
-        return _joint_rescan_conflict(old, now, board, chess, style, state.get("mode_id"))
-    if board.keys() != old["board"].keys() or hand(old["hand"]) != hand(now["hand"]):
+    if len(board) == 1 or board.keys() != old["board"].keys() or hand(old["hand"]) != hand(now["hand"]):
         return _joint_rescan_conflict(old, now, board, chess, style, state.get("mode_id"))
     changed = [(old["board"][key], p) for key, p in board.items()
                if old["board"][key]["id"] != p["id"]]

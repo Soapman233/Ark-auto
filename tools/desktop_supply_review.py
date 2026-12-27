@@ -1,6 +1,7 @@
 """Offline review of completed MuMu samples. No device, input or live-session APIs."""
 import argparse
 import base64
+from contextlib import ExitStack
 from datetime import datetime
 from hashlib import sha256
 import io
@@ -11,6 +12,7 @@ import re
 import stat
 import sys
 import time
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 KIT = ROOT / ".runtime/ark-full/ArkHarness"
@@ -39,10 +41,12 @@ def regular(path, *, directory=False):
     return st
 
 
-def samples():
+def samples(*, create=False):
     folder = ROOT
     for child in ("runs","desktop","supply-samples"):
         folder = folder / child
+        if create:
+            folder.mkdir(exist_ok=True)
         regular(folder, directory=True)
     return folder
 
@@ -72,12 +76,17 @@ def parse(blob):
     return v
 
 
-def manifest(sid):
+def manifest(sid, *, folder=None, importing=False):
     require(bool(SESSION.fullmatch(sid)))
-    folder = samples() / sid
+    if folder is None:
+        folder = samples() / sid
     regular(folder,directory=True)
     summary_blob = read(folder / "sample.json", 8192)
     summary = parse(summary_blob)
+    if importing:
+        require(summary.keys() <= {"saved","reads","recorded","elapsedMs","bytes","readOnly",
+                                   "deviceInputs","verifiedLive","finished","message"})
+        require(isinstance(summary.get("message",""),str))
     saved, reads, elapsed = summary["saved"], summary["reads"], summary["elapsedMs"]
     require(summary["finished"] is True and summary["readOnly"] is True and summary["verifiedLive"] is False
             and integer(summary["deviceInputs"],0,0) and integer(saved,1,90)
@@ -94,6 +103,8 @@ def manifest(sid):
     total = 0
     for i,line in enumerate(lines,1):
         r = parse(line)
+        if importing:
+            require(r.keys()=={"index","file","startMs","readMs","size","sha256"})
         require(integer(r["index"],i,i) and integer(r["startMs"],0,44999)
                 and integer(r["readMs"],r["startMs"],min(elapsed,44999))
                 and isinstance(r["size"],list) and len(r["size"])==2
@@ -162,6 +173,114 @@ def checked_pixels(data):
         if src.mode=="RGBA":
             require(src.getchannel("A").getextrema()==(255,255))
         return src.resize((40,24)).convert("L").tobytes()
+
+
+def pin(stack, path, directory):
+    if os.name!="nt":
+        regular(path,directory=directory)
+        return
+
+    # Do not traverse reparse points. Keep the ancestor chain open without
+    # FILE_SHARE_DELETE. Selected files additionally deny writes while copied.
+    import ctypes as c
+    from ctypes import wintypes as w
+    k = c.windll.kernel32
+    create = k.CreateFileW
+    create.argtypes = (w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE)
+    create.restype = w.HANDLE
+    h = w.HANDLE(create(str(path), 0x80 if directory else 0x80000000,
+                        3 if directory else 1, None, 3, 0x02200000, None))
+    require(h.value != w.HANDLE(-1).value)
+    stack.callback(k.CloseHandle, h)
+    attrs = (w.DWORD*2)()
+    require(k.GetFileInformationByHandleEx(h, 9, attrs, c.sizeof(attrs))
+            and not attrs[0] & (0x400 | 0x1000 | 0x40000 | 0x400000)
+            and bool(attrs[0] & 0x10) == directory)
+    buf = c.create_unicode_buffer(32768)
+    require(0 < k.GetFinalPathNameByHandleW(h, buf, len(buf), 0) < len(buf)
+            and buf.value.casefold() == ("\\\\?\\" + str(path)).casefold())
+    regular(path, directory=directory)
+
+
+def source_folder(raw, stack):
+    # Validate the original path before following a junction, mapped drive or UNC.
+    path=Path(raw)
+    require(path.is_absolute() and not raw.startswith(("\\","//"))
+            and path.name=="sample.json" and path.parent.parent.name=="supply-samples"
+            and SESSION.fullmatch(path.parent.name) and ".." not in path.parts)
+    if os.name=="nt":
+        import ctypes
+        require(re.fullmatch(r"[A-Za-z]:",path.drive)
+                and not re.search(r'[<>:"|?*\x00-\x1f]', raw[3:])
+                and all(":" not in part and not part.endswith((" ","."))
+                        and not Path(part).is_reserved() for part in path.parts[1:]))
+        require(ctypes.windll.kernel32.GetDriveTypeW(path.anchor) in (2,3,6))
+    for parent in reversed(path.parents):
+        if parent!=Path(path.anchor):
+            pin(stack,parent,True)
+    return path.parent
+
+
+def import_session(raw):
+    """Copy one finished, user-selected local capture. Never replace an existing ID."""
+    with ExitStack() as stack:
+        src=source_folder(raw,stack)
+        for name in ("sample.json","frames.jsonl"):
+            pin(stack,src/name,False)
+        _,info,rows=manifest(src.name,folder=src,importing=True)
+        for row in rows:
+            pin(stack,src/row["file"],False)
+        parent=samples(create=True)
+        for node in (parent.parent.parent,parent.parent,parent):
+            pin(stack,node,True)
+        return copy_session(src,parent,info,rows)
+
+
+def copy_session(src,parent,info,rows):
+    sid=src.name
+    dst=parent/sid
+
+    def unchanged():
+        require(manifest(sid,folder=src,importing=True)[1]==info)
+        require(os.path.samestat(parent_stat,regular(samples(),directory=True)))
+
+    parent_stat=regular(parent,directory=True)
+    try:
+        dst.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        if manifest(sid)[1]!=info:
+            raise Invalid("本机已有同编号的其他记录，未覆盖。")
+        for row in rows:
+            data=image_bytes(src,row)
+            checked_pixels(data)
+            require(read(dst/row["file"],MAX_FILE)==data)
+        unchanged()
+        require(manifest(sid)[1]==info)
+        return dict(**info,imported=False)
+
+    # Keep partial copies out of the history even on failure. Windows rename
+    # refuses an existing target, including one created by a concurrent import.
+    with TemporaryDirectory(dir=parent,prefix=".import-") as tmp:
+        stage=Path(tmp)/sid
+        stage.mkdir()
+        def copy(name,data):
+            with (stage/name).open("xb") as f:
+                require(f.write(data)==len(data))
+        copy("sample.json",read(src/"sample.json",8192))
+        copy("frames.jsonl",read(src/"frames.jsonl",128*1024))
+        for row in rows:
+            data=image_bytes(src,row)
+            checked_pixels(data)
+            copy(row["file"],data)
+        require(manifest(sid,folder=stage,importing=True)[1]==info)
+        for row in rows:
+            require(sha256(read(stage/row["file"],MAX_FILE)).hexdigest()==row["sha256"])
+        unchanged()
+        require(not os.path.lexists(dst))
+        stage.rename(dst)
+    return dict(**info,imported=True)
 
 
 def preview(sid,name,digest):
@@ -291,12 +410,15 @@ def main():
     group=parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--list",action="store_true")
     group.add_argument("--session")
+    group.add_argument("--import-session")
     parser.add_argument("--image")
     parser.add_argument("--sha")
     args=parser.parse_args()
     if args.image is not None or args.sha is not None:
         require(bool(args.image and args.sha and args.session))
         return preview(args.session,args.image,args.sha)
+    if args.import_session is not None:
+        return import_session(args.import_session)
     return listing() if args.list else analyze(args.session)
 
 

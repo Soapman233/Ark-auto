@@ -74,6 +74,58 @@ public static class ReviewTests
         TestFlags("list",list,x=>SupplyReviewData.Sessions(x));
         TestFlags("report",report,x=>SupplyReviewData.Parse(x,session));
         TestFlags("image",image,x=>SupplyReviewData.VerifiedPng(x,selected.Sha,session));
+        var empty=Packet();
+        empty["samples"]=new JsonArray();
+        Check(SupplyReviewData.Sessions(empty).Length==0,"empty history before import");
+        string tail=@"supply-samples\"+id+@"\sample.json";
+        string path=@"D:\旧版 0.6.3 & 备份\"+tail;
+        Check(SupplyReviewData.ImportId(path)==id,"local path preserves the selected session");
+        Check(SupplyReviewData.ImportId(path.Replace('\\','/'))==id,"slash path");
+        foreach(var prefix in new[]{"", @"..\", @"\", @"D:", @"\\server\share\", "//server/share/",
+                    @"\\?\D:\", @"\\.\D:\", "file:///D:/", @"D:\..\a\", @"D:\a.\", @"D:\a \",
+                    @"D:\a:b\", "D:\\a\nb\\", @"D:\a\\", "9:\\"})
+            Reject("nonlocal or ambiguous prefix "+prefix,()=>SupplyReviewData.ImportId(prefix+tail));
+        foreach(var wrong in new[]{path+" ",path+".lnk",path+":stream",path.Replace(id,id.ToUpperInvariant()),
+                    path.Replace(id,id[1..]),path.Replace("supply-samples","other"),path.Replace("sample.json","frames.jsonl")})
+            Reject("wrong manifest "+wrong,()=>SupplyReviewData.ImportId(wrong));
+        foreach(var type in new[]{DriveType.Unknown,DriveType.NoRootDirectory,DriveType.Network,DriveType.CDRom})
+            Reject("disallowed drive "+type,()=>SupplyReviewData.RequireLocalDrive(type));
+        foreach(var type in new[]{DriveType.Fixed,DriveType.Removable,DriveType.Ram})
+            SupplyReviewData.RequireLocalDrive(type);
+        var receipt=Packet();
+        foreach(var key in new[]{"id","manifestSha","reads","saved","elapsedMs","partial"})
+            receipt[key]=sample[key]!.DeepClone();
+        receipt["imported"]=true;
+        TestFlags("import",receipt,x=>SupplyReviewData.ImportResult(x,id));
+        var added=SupplyReviewData.ImportResult(receipt,id);
+        Check(added.Imported&&added.Item.Id==id&&added.Item.Manifest==manifest,"import receipt");
+        Check(SupplyReviewData.AfterImport([session],added.Item,true).Single()==session,"match refreshed data");
+        Reject("wrong session selected",()=>SupplyReviewData.ImportResult(receipt,other[..32]));
+        foreach(var key in new[]{"id","manifestSha","reads","saved","elapsedMs","partial","imported"}){
+            var bad=receipt.DeepClone().AsObject();
+            bad.Remove(key);
+            Reject("missing "+key,()=>SupplyReviewData.ImportResult(bad,id));
+        }
+        void BadImport(string key,JsonNode value){
+            var bad=receipt.DeepClone().AsObject();
+            bad[key]=value;
+            Reject("invalid "+key,()=>SupplyReviewData.ImportResult(bad,id));
+        }
+        BadImport("imported","true");BadImport("id",id.ToUpperInvariant());
+        BadImport("manifestSha",manifest.ToUpperInvariant());BadImport("reads",91);
+        BadImport("saved",2);BadImport("saved",0);BadImport("elapsedMs",60001);BadImport("partial",true);
+        receipt["imported"]=false;
+        Check(!SupplyReviewData.ImportResult(receipt,id).Imported,"exact duplicate");
+        receipt["partial"]=true;receipt["reads"]=2;
+        Check(SupplyReviewData.ImportResult(receipt,id).Item.Partial,"legacy partial receipt");
+        Reject("missing after import",()=>SupplyReviewData.AfterImport([],added.Item,true));
+        Reject("missing after duplicate",()=>SupplyReviewData.AfterImport([],added.Item,false));
+        foreach(var changed in new[]{session with{Valid=false},session with{Manifest=other},session with{Reads=2},
+                    session with{ElapsedMs=501},session with{Saved=2},session with{Partial=true}})
+            Reject("changed after import",()=>SupplyReviewData.AfterImport([changed],added.Item,true));
+        var full=Enumerable.Range(1,50).Select(n=>session with{Id=n.ToString("x32")}).ToArray();
+        Reject("missing new import on full page",()=>SupplyReviewData.AfterImport(full,added.Item,true));
+        Check(SupplyReviewData.AfterImport(full,added.Item,false).First()==added.Item,"old duplicate beyond 50");
         var invalidList=list.DeepClone().AsObject();
         invalidList["samples"]![0]!.AsObject().Remove("manifestSha");
         Check(!SupplyReviewData.Sessions(invalidList).Any(s=>s.Valid),"list missing manifest");
@@ -204,7 +256,7 @@ public static class ReviewTests
 $source = $fixture.Replace('// INSERT_DATA_CLASS',$classes[0].ToString())
 $refs = [List[MetadataReference]]::new()
 $runtime = [IO.Path]::GetDirectoryName([object].Assembly.Location)
-foreach ($lib in 'System.Private.CoreLib','System.Runtime','System.Collections','System.Linq',
+foreach ($lib in 'System.Private.CoreLib','System.Runtime','System.Collections','System.Linq','System.IO.FileSystem.DriveInfo',
          'System.Text.Json','System.Memory','System.Security.Cryptography','System.Runtime.InteropServices') {
     $refs.Add([MetadataReference]::CreateFromFile((Join-Path $runtime "$lib.dll")))
 }

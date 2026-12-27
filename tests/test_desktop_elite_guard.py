@@ -252,6 +252,87 @@ class JointRecoveryTests(unittest.TestCase):
                 self.assertEqual(merged.id, live.gd.golden_id_of(cid))
                 self.assertEqual(live.choose("sell", merged.uid), dict(name="sell", uid=merged.uid))
 
+    def test_same_slot_and_relocated_reserve_with_other_changes(self):
+        for style in RULES:
+            core = STYLES_BY_ID[style]["core"][0]
+            normal, elite = (card(core, 0, rank)["id"] for rank in (False, True))
+            frost, bison = (card(n, 0)["id"] for n in ("霜叶", "拜松"))
+            # For each fresh decision, only the disputed destination may block a sale.
+            cases = (
+                # name, old hand, new hand, equipped slot 8, disputed slot
+                ("neighborMoves", {8: elite, 7: frost}, {8: normal, 6: bison}, False, 8),
+                ("neighborLeaves", {8: elite, 7: frost}, {8: normal}, False, 8),
+                ("neighborArrives", {8: elite}, {8: normal, 7: frost}, False, 8),
+                ("neighborShift", {8: elite, 7: frost}, {8: normal, 6: frost}, False, 8),
+                ("renameAndMove", {8: elite, 7: frost}, {7: bison, 6: normal}, False, 6),
+                ("addedSameName", {8: elite, 7: frost}, {8: normal, 7: bison, 6: normal}, False, 8),
+                ("gearShift", {8: elite, 7: frost}, {8: bison, 6: frost}, True, 8),
+                ("gearTwinElite", {8: elite, 7: elite}, {8: frost, 7: elite}, True, None),
+                ("incomingMove", {8: elite, 7: frost}, {8: frost, 6: bison}, True, None),
+                ("promotion", {8: normal, 7: frost}, {8: elite, 6: bison}, False, None),
+                ("intactElite", {8: elite, 7: normal}, {8: normal, 6: elite}, False, None),
+            )
+            for case, before, after, equipped, disputed in cases:
+                for slot in after:
+                    with self.subTest(style=style, case=case, slot=slot):
+                        live = roster(MODES[1], style, False, [], fixture=JointSelection)
+                        prepare_joint(live)
+                        # No third normal copy on the board when two appear in hand.
+                        live.model_state["self"]["board"][0]["id"] = card("杰克", 0)["id"]
+                        live.track = Track(live.gd)
+                        live.track.calibrate(live.model_state)
+                        for i, cid in before.items():
+                            live.track.hand[i] = live.track._new("chess", cid)
+                        if equipped:
+                            equip_hammer(live, live.track.hand[8])
+                        old = _before_scan(live)
+                        observed = live.track.to_screen()["self"]
+                        observed["hand"] = [dict(id=after[i]) if i in after else None for i in range(10)]
+                        result = self.scan(live, old, observed, shop=equipped)
+                        if case in ("neighborShift", "gearShift", "incomingMove"):
+                            dst = 8 if case == "incomingMove" else 6
+                            self.assertEqual(live.track.hand[dst].uid, old["track"]["hand"][7]["uid"])
+                        uid = live.track.hand[slot].uid
+                        if slot == disputed:
+                            self.assertIn(f"hand:{slot}", result["newPiecesAt"])
+                            with self.assertRaisesRegex(ValueError, "身份冲突"):
+                                live.choose("sell", uid)
+                            self.assertEqual(result["coreConflicts"], {uid: core})
+                        else:
+                            self.assertNotIn(uid, result.get("coreConflicts", {}))
+                            self.assertEqual(live.choose("sell", uid), dict(name="sell", uid=uid))
+
+    def test_sole_deployment_moves_to_empty_tile_with_or_without_rank_loss(self):
+        for style in RULES:
+            for current in (False, True):
+                for kind in ("sell", "bench"):
+                    with self.subTest(style=style, current=current, kind=kind):
+                        live = roster(MODES[1], style, True, [], fixture=JointSelection)
+                        prepare_joint(live)
+                        own = live.model_state["self"]
+                        own["board"], own["deployCount"] = own["board"][:1], 1
+                        live.track = Track(live.gd)
+                        live.track.calibrate(live.model_state)
+                        old = _before_scan(live)
+                        observed = live.track.to_screen()["self"]
+                        core = live.style["core"][0]
+                        cid = card(core, 0, current)["id"]
+                        own["deployTiles"]["9,7"] = CHESS[cid]["position"].lower()
+                        observed["board"][0].update(col=7, id=cid)
+                        result = self.scan(live, old, observed, shop=True)
+                        uid = live.track.board["9,7"].uid
+                        to = dict(to=dict(area="hand", idx=0)) if kind == "bench" else {}
+                        if current:
+                            self.assertEqual(uid, old["track"]["board"]["9,2"]["uid"])
+                            self.assertNotIn("coreConflicts", result)
+                            live.choose(kind, uid, **to)
+                        else:
+                            self.assertEqual(result["newPiecesAt"], ["board:9,7"])
+                            with self.assertRaisesRegex(ValueError, "身份冲突"):
+                                live.choose(kind, uid, **to)
+                            self.assertEqual(result["coreConflicts"], {uid: core})
+                        self.assertEqual(live.command, decode(live.proposal, live.model_state["self"])[1])
+
 
 class JointCopyTests(unittest.TestCase):
     def copies(self, count, *, unrelated=False, deployed=4):

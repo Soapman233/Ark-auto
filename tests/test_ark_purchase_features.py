@@ -6,6 +6,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from ark_branch_audit import _view
+import ark_standard_purchase as standard
 from ark_purchase_features import FIELDS, UNKNOWN, feature
 
 
@@ -42,6 +43,69 @@ class PurchaseTests(unittest.TestCase):
 
     def calc(self,e=None):
         return feature("test",self.e if e is None else e,styles=self.styles,catalog={"raw":self.raw})
+
+    def standard_case(self):
+        self.raw["config"]["modes"]["mode_multi_funny"]=dict(inactiveBondIds=[])
+        self.raw["bonds"]["lethaniaShip"]=dict(isCore=True,activeCount=3)
+        self.styles["leithanien"]=dict(self.styles["test"],main="lethaniaShip",
+                                      commander="band_jesica",support=["craft"])
+        self.me.update(bandId="band_jesica",lp=18,playerId="ai_0")
+        self.state["config"]=dict(standard.CONFIG)
+        self.state["match"].update(round=14,stageId="act3autochess_m01")
+        self.e.update(round=14,boss=True)
+        self.e["fixture"]=dict(state=_view(self.state),left=38.1,priorLp=18)
+        return self.e
+
+    def standard_features(self, event, style="leithanien"):
+        return standard.inspect(style,event,styles=self.styles,catalog=self.raw)
+
+    def test_standard_paid_proposals_only_measure_profile_and_round(self):
+        event=self.standard_case()
+        out=self.standard_features(event)
+        self.assertTrue(out["squadProfileAndRound"])
+        self.assertFalse(out["liveEligibilityVerified"])
+        self.assertEqual(out["budgetAboveMinimum"],0)
+        self.assertEqual(out["differences"]["delta_pair"],-1.)
+        self.assertFalse(self.standard_features(event,"test")["squadProfileAndRound"])
+        event["fixture"]["state"]["match"]["round"]=9
+        event.update(round=9,boss=False)
+        self.assertFalse(self.standard_features(event)["squadProfileAndRound"])
+
+    def test_standard_rejects_wrong_band_map_turn_or_post_action_information(self):
+        event=self.standard_case()
+        for keys,value in [
+            (["receipt"],{}),(["fixture","state","self","score"],0),(["action","selected"],True),
+            (["fixture","state","self","bandId"],"band_bonus"),(["fixture","state","self","playerId"],"ai_1"),
+            (["fixture","state","config","hiddenRound"],15),(["fixture","state","match","stageId"],"unknown"),
+            (["fixture","state","match","disabledBonds"],["lethaniaShip"]),
+            (["fixture","left"],38.09),(["fixture","left"],float("inf")),
+            (["fixture","priorLp"],None),(["boss"],1),(["boss"],False),(["round"],15)]:
+            sample=deepcopy(event)
+            target=sample
+            for key in keys[:-1]:
+                target=target[key]
+            target[keys[-1]]=value
+            with self.subTest(keys=keys,value=value),self.assertRaises(ValueError):
+                self.standard_features(sample)
+
+    def test_standard_batch_preserves_no_trigger_and_excludes_reused_or_missing_rows(self):
+        event=self.standard_case()
+        reg=dict(developmentOnly=True,train=False,deploy=False,scored=False,mode="mode_multi_funny",
+                 band="band_jesica",version="act3autochess@V3_1_1",hiddenRound=None,width=10,split="dev",
+                 runnable=[dict(style="test",start=10,split="dev"),dict(style="leithanien",start=20,split="dev")])
+        rows=[dict(style="test",seed=19,pre=None),dict(style="leithanien",seed=20,pre=event)]
+        def run(data,registration=reg):
+            return standard.coverage(registration,data,styles=self.styles,catalog=self.raw)
+        out=run(rows)
+        self.assertEqual([out[k] for k in ("openings","firstPaid","noTrigger","squadProfileAndRound")],[2,1,1,1])
+        self.assertFalse(out["scored"])
+        for wrong in (rows[::-1],rows[:1],rows+rows,[rows[0]]*2,[dict(rows[0],seed=20),rows[1]],
+                      [dict(rows[0],result=1),rows[1]]):
+            with self.assertRaises(ValueError):
+                run(wrong)
+        for invalid in (dict(reg,train=True),dict(reg,scored=True),dict(reg,width=11)):
+            with self.assertRaises(ValueError):
+                run(rows,invalid)
 
     def test_same_price_preserves_cost_but_reverses_pair_and_core(self):
         x = self.calc()

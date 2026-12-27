@@ -44,6 +44,80 @@ class ReviewTests(unittest.TestCase):
         (self.folder/"sample.json").write_text(json.dumps(self.info))
         (self.folder/"frames.jsonl").write_text("".join(json.dumps(r)+"\n" for r in self.lines))
 
+    def import_to_new(self):
+        new=review.ROOT/"新 便携版"
+        new.mkdir(exist_ok=True)
+        with patch.object(review,"ROOT",new),patch.object(capture,"validated_size",return_value=[1280,720]), \
+             patch.object(review,"checked_pixels"),patch.object(review,"offline_reader",side_effect=AssertionError):
+            return review.import_session(str(self.folder/"sample.json"))
+
+    def test_import_legacy_idempotent_and_local_only(self):
+        del self.info["recorded"]
+        self.info["reads"]+=1
+        self.save()
+        (self.folder/"other.txt").write_text("skip")
+        first=self.import_to_new()
+        self.assertTrue(first["imported"] and first["partial"])
+        self.assertEqual(first["id"],SID)
+        self.assertEqual(first["manifestSha"],review.manifest(SID)[1]["manifestSha"])
+        self.assertEqual(self.import_to_new(),dict(first,imported=False))
+        dest=review.ROOT/"新 便携版"/"runs/desktop/supply-samples"/SID
+        self.assertEqual({p.name for p in dest.iterdir()},{r["file"] for r in self.lines}|{"sample.json","frames.jsonl"})
+        for p in dest.iterdir():
+            self.assertEqual(p.read_bytes(),(self.folder/p.name).read_bytes())
+
+    def test_import_no_overwrite_on_id_collision_or_changed_destination(self):
+        self.import_to_new()
+        dest=review.ROOT/"新 便携版"/"runs/desktop/supply-samples"/SID
+        original=(dest/"sample.json").read_bytes()
+        with patch.dict(self.info,elapsedMs=2025):
+            self.save()
+            with self.assertRaises(review.Invalid):
+                self.import_to_new()
+        self.assertEqual(original,(dest/"sample.json").read_bytes())
+        self.save()
+        (dest/"frame-002.png").write_bytes(b"Q")
+        with self.assertRaises(review.Invalid):
+            self.import_to_new()
+        self.assertEqual((dest/"frame-002.png").read_bytes(),b"Q")
+
+    def test_import_bad_paths_rejected_before_access(self):
+        file=str(self.folder/"sample.json")
+        for bad in ("sample.json",file.replace(SID,".."),file.replace("supply-samples","runs"),
+                    file+":data",file.replace(SID,"bad"),"//somehost/share/supply-samples/"+SID+"/sample.json",
+                    "\\\\?\\C:\\supply-samples\\"+SID+"\\sample.json",str(self.folder/"frames.jsonl")):
+            with self.subTest(bad=bad),patch.object(review,"regular",side_effect=AssertionError), \
+                 self.assertRaises(review.Invalid):
+                review.import_session(bad)
+
+    def test_import_invalid_metadata_and_linked_frame(self):
+        with patch.dict(self.lines[0],extra="unrelated"):
+            self.save()
+            with self.assertRaises(review.Invalid):
+                self.import_to_new()
+        self.save()
+        os.link(self.folder/"frame-000.png",self.folder/"alias")
+        with self.assertRaises(review.Invalid):
+            self.import_to_new()
+
+    def test_import_incomplete_copy_never_listed(self):
+        frame=self.folder/"frame-002.png"
+        frame.write_bytes(b"Q")
+        with self.assertRaises(review.Invalid):
+            self.import_to_new()
+        dest=review.ROOT/"新 便携版"/"runs/desktop/supply-samples"
+        self.assertEqual(list(dest.iterdir()),[])
+        self.assertEqual(frame.read_bytes(),b"Q")
+
+    def test_import_rechecks_manifest_before_publish(self):
+        def change(folder,row):
+            self.info["elapsedMs"]+=1
+            self.save()
+            return (folder/row["file"]).read_bytes()
+        with patch.object(review,"image_bytes",side_effect=change),self.assertRaises((review.Invalid,PermissionError)):
+            self.import_to_new()
+        self.assertEqual(list((review.ROOT/"新 便携版"/"runs/desktop/supply-samples").iterdir()),[])
+
     def test_listing_reads_only_metadata(self):
         with patch.object(review,"image_bytes",side_effect=AssertionError), \
              patch.object(review,"offline_reader",side_effect=AssertionError):
@@ -188,7 +262,13 @@ def replay():
                 clock.stopped=True
         status=fixture.run(folder,source,clock,observe)
         assert status["saved"]==5 and status["recorded"]==6, status
+        review.ROOT=Path(temp)/"新 便携包"
+        review.ROOT.mkdir()
+        with patch.object(sys,"argv",["review","--import-session",str(folder/"sample.json")]):
+            imported=review.main()
+            assert imported["imported"] and imported["saved"]==5 and not review.main()["imported"]
         data=review.analyze(SID)
+        assert data["manifestSha"]==imported["manifestSha"]
         rows=data["frames"]
         assert data["reviewed"]==5 and data["partial"] is False
         assert [r["index"] for r in rows]==[1,3,4,5,6]
@@ -199,7 +279,7 @@ def replay():
             op=review.preview(SID,row["file"],row["sha256"])
             assert base64.b64decode(op["png"])==images[row["index"]-1]
         # Replay timing is synthetic. No same-match or action assertion.
-        report=dict(offline=True,deviceInputs=0,verifiedLive=False,receipt=False,syntheticTiming=True,frames=rows)
+        report=dict(offline=True,deviceInputs=0,verifiedLive=False,receipt=False,syntheticTiming=True,importResult=imported,frames=rows)
     out=Path(os.environ.get("ARK_EVIDENCE_OUTPUT",ROOT/"runs/desktop/assessment064"))/"supply-review"
     out.mkdir(parents=True,exist_ok=True)
     label="source" if APP==ROOT else "bundle"

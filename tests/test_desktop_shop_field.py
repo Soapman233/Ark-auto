@@ -12,6 +12,7 @@ KIT=APP/".runtime/ark-full/ArkHarness"
 sys.path[:0]=[str(APP/"tools"),str(KIT)]
 os.environ.update(PATH=str(KIT/"runtime")+os.pathsep+os.environ["PATH"],OMP_NUM_THREADS="1",OPENBLAS_NUM_THREADS="1")
 import desktop_shop_field
+import desktop_squad
 import desktop_candidates as dc
 from harness.catalog import load, NEWSIM_VERSION
 from harness.config import settings
@@ -33,6 +34,7 @@ def make(case):
     own=view["self"]
     if case=="empty":own["hand"]=[None]*10
     if case=="no_tile":own["deployTiles"]={}
+    if case=="squad":own["bandId"]="band_jesica"
     return view
 
 from desktop_recovery import ready_context
@@ -84,6 +86,22 @@ class Worker(DesktopLive,ShopRecovery,FacingGuard,MoveGuard,Scan,Live):
         self._unconfirmed_card=(0,7,3,0,s["shop"]["slots"][0]["id"],2)
         self._shop_copies={}
         self._recovery_attempts={(0,7,"shop_confirmation")}
+        if case in ("withdrawn","squad"):
+            if case=="squad":
+                styles=json.loads((APP/"client/data/styles.json").read_bytes())
+                self.style=next(x for x in styles if x["id"]=="leithanien")
+                self.req.update(squad10=True,style=self.style["id"],round=7)
+                self.report=NS(doc={})
+                self.squad10=desktop_squad.load(self.req,self.style,self.report)
+            self.backend.benched={6}
+            self.row=deepcopy(withdraw)
+            receipt=self.row.pop("result")
+            self.command=self.row["command"]
+            self.state.actions=1
+            with patch.object(self,"log"):
+                self._receipt(receipt)
+            assert self._shop_withdraw.uid==6
+            self.backend.counts["buys"]=1
         if case=="different":self._unconfirmed_card=(0,7,3,1,s["shop"]["slots"][1]["id"],2)
         if case!="missing_rescan":
             self.state.dirty_areas=["board","temp","hand"]
@@ -105,11 +123,12 @@ class Worker(DesktopLive,ShopRecovery,FacingGuard,MoveGuard,Scan,Live):
 class ShopFieldTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        global source,catalog
+        global source,catalog,withdraw
         previous=Path.cwd()
         os.chdir(KIT)
         cls.addClassCleanup(os.chdir,previous)
         row=json.loads(archive.read_text("utf8").splitlines()[56])
+        withdraw=json.loads(archive.read_text("utf8").splitlines()[55])
         source=row["state"]
         assert source["self"]["deployCount"]==7 and row["command"]==dict(name="buy",slot=0)
         catalog=load()
@@ -136,6 +155,59 @@ class ShopFieldTests(unittest.TestCase):
                     self.assertEqual(w.io_move(),"native")
                     with self.assertRaises(RuntimeError):w.io_move()
                     move.assert_called_once()
+
+    def test_no_field(self):
+        from desktop_joint_audit import _paid_guard_evidence
+        for case in ("withdrawn","squad"):
+            with self.subTest(case=case):
+                w=Worker(self.sc,case)
+                seq=self.sc.seq
+                w.io_decide()
+                self.assertEqual(w.command,dict(name="ready"))
+                self.assertEqual(w.row["decisionSource"],"shop-guard")
+                self.assertEqual(w.backend.counts["buys"],1)
+                self.assertEqual(w.backend.benched,{6})
+                self.assertEqual(self.sc.seq,seq+1)
+                self.assertEqual(w.row["shopNoField"]["fields"],0)
+                self.assertEqual(w.row["shopNoField"]["action"],{"kind":"end"})
+                self.assertEqual(w.row["shopNoField"]["withdrawnCommandId"],withdraw["commandId"])
+                paid=dict(id=w._unconfirmed_card[4],price=2,slot=0,kind="chess",shopLevel=3)
+                recovery=dict(decision="prep recovery",result=dict(reason="shop_confirmation",
+                              selected=paid,command=dict(name="buy",slot=0)))
+                rescan=dict(decision="holdings refresh",result=dict(shopReconciled=True))
+                self.assertTrue(_paid_guard_evidence([recovery,rescan,w.row]))
+                with patch.object(Live,"ready_battle",return_value="guarded") as send, patch.object(w,"log"):
+                    w.io_ready()
+                    with self.assertRaises(RuntimeError):w.io_ready()
+                    send.assert_called_once_with(w.model_state,screen_tasks=None)
+
+    def test_stale_no_field(self):
+        for case in ("pending","clock","ledger","epoch","receipt","counter","cooldown","receipt_uid",
+                     "proof","transaction","stop","offer","command","expired","core"):
+            with self.subTest(case=case):
+                w=Worker(self.sc,"withdrawn")
+                if case=="counter":w.backend.counts["buys"]+=1
+                if case=="receipt":w._shop_withdraw=None
+                if case=="receipt_uid":w._shop_withdraw.uid=42
+                if case in ("counter","receipt","receipt_uid"):
+                    with self.assertRaises(RuntimeError):w.io_decide()
+                    continue
+                w.io_decide()
+                if case=="pending":w.state.pending_action={"action":"buy"}
+                if case=="clock":w.state._deadline=perf_counter()+10
+                if case=="ledger":w.track.hand[9]=None
+                if case=="epoch":w._desktop_ready_epoch=2
+                if case=="cooldown":w.backend.benched.clear()
+                if case=="proof":del w.row["shopNoField"]
+                if case=="transaction":w.state.pending_equipment_reward={"kind":"command"}
+                if case=="stop":w.stop_event=NS(is_set=lambda:True)
+                if case=="offer":w.observed["self"]["shop"]["slots"][0]["price"]+=1
+                if case=="command":w.command["name"]="end"
+                if case=="expired":w._shop_field_end.plan.ticket.started-=6
+                if case=="core":w.core_conflicts={6:"sample"}
+                with patch.object(Live,"io_ready") as send:
+                    with self.assertRaises(RuntimeError):w.io_ready()
+                    send.assert_not_called()
 
     def test_counterexamples(self):
         for case in "benched empty no_tile consumed missing_rescan reconnect not_enough stop pending quantity core".split():

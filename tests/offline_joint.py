@@ -56,6 +56,9 @@ SUITES = {
         "test_changed_binding_stops_before_next_page",
     ],
     "joint_audit.AuditTests": [
+        "test_066_sale_receipts_each_require_their_own_input",
+        "test_066_noop_and_recovery_do_not_claim_shop_inputs",
+        "test_066_rotated_native_input_identity_and_damage",
         "test_064_input_floor_recomputed_from_the_effective_deadline",
         "test_065_scan_applied_is_boolean_or_absent",
         "test_065_recovery_cannot_lend_a_sale_to_another_round",
@@ -110,7 +113,7 @@ def main():
               "test_ark_paid_risk.PaidRiskTests", "test_ark_purchase_features.PurchaseTests"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 242)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 253)
 
 
 if __name__ == "__main__":
