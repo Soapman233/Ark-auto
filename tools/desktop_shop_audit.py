@@ -23,7 +23,8 @@ _ENTRY = {"match start","match attached"}
 _ACTION = {"prep", "prep recovery", "recruitment reward", "holdings refresh", "prep start"}
 _PURCHASE = {"Shop.Buy", "Scene.ShopChoice", "Shop.BuySlot", "Shop.BuyPopup", "Shop.Submitted",
              "Scene.ReopenPurchase", "Scene.ConfirmPurchase", "__ScenePrivate.Shop.OpenSlot",
-             "Shop.ConfirmationUnavailable", "Observe.UnexpectedScreen", "Reward.Submit", "Prep.Buy"}
+             "Shop.ConfirmationUnavailable", "Desktop.ShopBlocked", "Observe.UnexpectedScreen",
+             "Reward.Submit", "Prep.Buy"}
 _ROUTE = ("Live.Step", "Live.Snapshot", "Prep.Entry", "Prep.Read", "Prep.State")
 _TRACK = _PURCHASE | set(_ROUTE) | set(_AREAS.values()) | {
     "Prep.Dispatch", "Prep.Decide", "Reward.Encode", "Holdings.Start", "Holdings.Done", "Battle.ClickReady"}
@@ -126,6 +127,9 @@ def _failed(events, row, device):
     result = row["result"]
     reward = result["command"]["name"]=="reward"
     selected = result["reason"]=="shop_confirmation"
+    blocked = "shopBlocked" in result
+    if blocked and (not selected or result["shopBlocked"] is not True):
+        return False
     trace = [v for v in events if v["name"] in _PURCHASE]
     # A previous successful receipt is written inside its outer Custom
     # callback. Its completion can therefore trail the previous row's t.
@@ -135,7 +139,7 @@ def _failed(events, row, device):
     expected = [("Shop.Buy","DoNothing"),("Scene.ShopChoice","DoNothing")]
     if selected:
         expected.extend([("Shop.BuySlot","Click" if device=="adb" else "LongPress"),
-                         ("Shop.ConfirmationUnavailable","StopTask")])
+                         ("Desktop.ShopBlocked" if blocked else "Shop.ConfirmationUnavailable","StopTask")])
     else:
         expected.append(("Observe.UnexpectedScreen","StopTask"))
     expected.append(("Reward.Submit" if reward else "Prep.Buy","Custom"))

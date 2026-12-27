@@ -122,7 +122,12 @@ internal sealed partial class Controller
     }
     JsonObject Style(string id)=>styles.SingleOrDefault(s=>s?["id"]?.ToString()==id)?.AsObject()??throw new Exception("未找到所选流派。");
     string Marker(string device)=>Recovery.Marker(root,device);
-    JsonObject Locks()=>StopPermit.Snapshot(Marker);
+    JsonObject Locks()
+    {
+        var locks=StopPermit.Snapshot(Marker);
+        pendingCapture?.ObserveStops(locks,worker!=null,RunDir);
+        return locks;
+    }
     string TrainingPath=>Path.Combine(runs,"training-candidates.json");
     JsonArray Candidates()=>Read(TrainingPath)?.AsArray()??new();
     string RunDir=>Path.Combine(runs,session!);
@@ -459,8 +464,14 @@ internal sealed partial class Controller
         if(session!=null)status=Recovery.CheckSession(status,session);
         if(worker!=null&&exited){
             if(pendingCapture!=null&&(stopping||worker.ExitCode!=2))pendingCapture=null;
-            Restore();
-            Recovery.Interrupt(RunDir,status,stopping);
+            try {
+                Restore();
+                Recovery.Interrupt(RunDir,status,stopping);
+            } catch {
+                // Retry recovery with the same worker, never its capture permission.
+                pendingCapture=null;
+                throw;
+            }
             worker.Dispose();worker=null;
         }
         status["session"]=session;

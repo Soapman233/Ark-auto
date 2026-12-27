@@ -138,6 +138,43 @@ class JointReview(unittest.TestCase):
                         self.assertIn("workerMismatch", result["failures"][0]["flags"])
                         self.assertIn("reusedCommand", result["failures"][1]["flags"])
 
+    def test_071_ready_reserve_excludes_logging_delay(self):
+        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
+            self.check_current_review("v0.7.1")
+
+    def check_verified_at(self, root, version, build):
+        # In R1 of the middle game the native confirmation starts 1.300 s
+        # after the apparent start. Only verification time varies below.
+        folder = root/NAMES[1]
+        path = folder/"live/alpha-ark/game00/decisions.jsonl"
+        rows = list(map(json.loads, path.read_bytes().splitlines()))
+        at = rows[3]["t"]
+        timing = rows[3]["readyTiming"]
+        timing["beforeSec"] = 4.308
+        proof = rows[4]["result"]["ready"]["readyProof"]
+        self.assertTrue(proof["confirmedPrompt"])
+        proof["clickBudgetMs"] = 3308
+        status = json.loads((folder/"status.json").read_bytes())
+        status["minReadyMarginSec"] = 2.308
+        (folder/"status.json").write_text(json.dumps(status), encoding="utf8")
+        (folder/"worker.log").write_text("".join(
+            json.dumps({k:r[k] for k in WORKER_FIELDS if k in r})+"\n" for r in rows), encoding="utf8")
+        for value, ok in ((at, True), (at-.007, True), (at-.008, False), (at-.020, False),
+                          (at+.001, False), (at-1, False), (True, False), (str(at), False),
+                          (0, False), (None, False)):
+            with self.subTest(verifiedAt=value):
+                if value is None:
+                    timing.pop("verifiedAt")
+                else:
+                    timing["verifiedAt"] = value
+                path.write_text("".join(json.dumps(r)+"\n" for r in rows), encoding="utf8")
+                result = progress.assess(root, version, build, check_entry=True)
+                self.assertEqual(result["reviewCandidate"], ok, result)
+                self.assertEqual(result["lastSessions"], NAMES if ok else NAMES[2:])
+                if not ok:
+                    self.assertEqual([f["session"] for f in result["failures"]], NAMES[1:2])
+                    self.assertIn("readySequence", result["failures"][0]["flags"])
+
     def check_current_review(self, version):
         with TemporaryDirectory() as tmp, patch.object(fixture, "MULTI", "mode_multi_funny"):
             root = Path(tmp)
@@ -153,21 +190,23 @@ class JointReview(unittest.TestCase):
                 status = json.loads((folder/"status.json").read_bytes())
                 status.update(clientVersion=version, buildId=build, modeId=fixture.MULTI, supplyPicks=0,
                               supplyHandoffs=0, minReadyMarginSec=2.5)
-                if version in ("v0.6.7", "v0.6.8", "v0.6.9", "v0.7.0"):
+                if version in ("v0.6.7", "v0.6.8", "v0.6.9", "v0.7.0", "v0.7.1"):
                     status.update(style=request["style"],requestedStyle=request["style"],styleFallbackReason=None)
                 (folder/"status.json").write_text(json.dumps(status), encoding="utf8")
                 path = folder/"live/alpha-ark/game00/decisions.jsonl"
                 rows = [json.loads(line) for line in path.read_bytes().splitlines()]
-                if version in ("v0.6.7", "v0.6.8", "v0.6.9", "v0.7.0"):
+                if version in ("v0.6.7", "v0.6.8", "v0.6.9", "v0.7.0", "v0.7.1"):
                     rows[0]["action"].update(incompleteBonds=[],styleSelection=dict(
                         requested=request["style"],chosen=request["style"],reason=None))
-                if version in ("v0.6.9", "v0.7.0"):
+                if version in ("v0.6.9", "v0.7.0", "v0.7.1"):
                     status.update(start="jointBriefing", waitingBriefing=False)
                     rows[0]["screen"] = "briefing"
                     for index, row in enumerate(rows):
+                        if version == "v0.7.1" and row["decision"] == "starting battle":
+                            row["readyTiming"]["verifiedAt"] = row["t"]
                         if "commandId" in row:
                             row["commandId"] = f"{NAMES.index(name):012x}40008000{index:012x}"
-                if version in ("v0.6.8", "v0.6.9", "v0.7.0"):
+                if version in ("v0.6.8", "v0.6.9", "v0.7.0", "v0.7.1"):
                     status.update(styleStats=fixture.synthetic_style_rows(rows))
                     (folder/"status.json").write_text(json.dumps(status), encoding="utf8")
                 # ClickReady is 1 second into R1's 2-second Ready, with 3500 ms
@@ -183,6 +222,8 @@ class JointReview(unittest.TestCase):
             clean = progress.assess(root, version, build, check_entry=True)
             self.assertTrue(clean["reviewCandidate"], clean)
             self.assertEqual(clean["readySummary"]["leastMargin"]["marginSec"], 2.5)
+            if version == "v0.7.1":
+                return self.check_verified_at(root, version, build)
             if version == "v0.7.0":
                 return self.check_worker_tail(root, version, build)
             if version == "v0.6.9":

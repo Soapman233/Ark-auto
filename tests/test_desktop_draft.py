@@ -195,7 +195,7 @@ class DraftTests(unittest.TestCase):
         self.cards = [dict(idx=i, id=f"id{i}", soldOut=i in (0, 1, 3), kind="tactic") for i in range(6)]
         self.boxes = [(10+i, 22, 50, 18) for i in range(6)]
         self.expected = dict(signature=draft._signature(self.cards), slot=5, id="id5", priorRound=8,
-                             round=9, game=0, mode="mode_multi_funny")
+                             round=9, game=0, mode="mode_multi_funny", origin=draft._origin(self.live))
         window = self.expected["window"] = draft.tactic_clock.Window()
         window.check(draft.READ, 10, time.perf_counter())
         self.timer = patch.object(draft.tactic_clock, "seconds", return_value=9)
@@ -231,6 +231,17 @@ class DraftTests(unittest.TestCase):
             self.cards[2]["soldOut"] = False
             self.cards[5]["id"] = "changed"
             self.assertIsNone(self.check.inspect(None, draft.PICK))
+
+    def test_invalidated_origin_blocks_pick_and_confirmation(self):
+        with self.grid, patch.object(draft, "_confirmations", return_value=[]) as buttons:
+            self.live.state.stage_id = "another_map"
+            self.assertIsNone(self.check.inspect(None, draft.PICK))
+            self.live.state.stage_id = None
+            self.assertEqual(self.check.inspect(None, draft.PICK), self.boxes[5])
+            buttons.return_value = [(5, (10, 20, 30, 40))]
+            self.live._desktop_ready_epoch = 1
+            self.assertIsNone(self.check.inspect(None, draft.CONFIRM))
+            self.assertFalse(self.check.confirmed)
 
     def test_exact_confirmation_slot_after_our_own_selection(self):
         frame = Mock()

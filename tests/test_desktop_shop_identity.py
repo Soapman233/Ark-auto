@@ -93,7 +93,9 @@ def replay(prior=False):
     images["clockJump"]=substitute("buy","early",1096,21,101,54)
 
     class Static(OfflineController):
+        captures=0
         def screencap(self):
+            self.captures+=1
             return images[self.after if self.inputs else self.before]
         def click(self,x,y,*args):
             self.inputs.append([x,y])
@@ -127,6 +129,8 @@ def replay(prior=False):
         catalog=load()
         def test(label,before,after,mode=MODE,budget=65):
             ctrl.before,ctrl.after,ctrl.inputs=before,after,[]
+            ctrl.captures=0
+            blocked=False
             seen.clear()
             reader.mode_id_hint,reader.shop_level_hint,reader.band_id_hint=mode,1,"band_amiya"
             deadline=perf_counter()+budget
@@ -135,6 +139,7 @@ def replay(prior=False):
                      gd=catalog.for_mode(mode),
                      prep_deadline=lambda:deadline,start_prep_timer=lambda rnd,at,left:caps.append([rnd,round(left,3)]))
             tasker.screen_recognizers.desktop_wait_owner=owner
+            started=perf_counter()
             try:
                 with patch.object(desktop_shop,"_joint_target",side_effect=trace):
                     receipt=shop.buy_slot(tasker,reader,0,expected_id="chess_char_1_10_a",
@@ -144,13 +149,16 @@ def replay(prior=False):
             except ladder_recovery._NoPurchaseInput:
                 assert not ctrl.inputs
                 status="noInput"
-            except ladder_recovery._SelectedOnly:
+            except ladder_recovery._SelectedOnly as exc:
                 assert len(ctrl.inputs)==1
                 status="selectedOnly"
+                blocked=getattr(exc,"blocked",False)
             finally:
                 tasker.screen_recognizers.desktop_wait_owner=None
             cases[label]=dict(before=before,after=after,expectedMode=mode,inputs=ctrl.inputs,
-                              status=status,localBudgetSec=budget,appliedClockBounds=caps,
+                              status=status,localBudgetSec=budget,appliedClockBounds=caps,blocked=blocked,
+                              captures=ctrl.captures,elapsedMs=round((perf_counter()-started)*1000,1),
+                              targetReads=len(seen),
                               uniqueHudReads=list({json.dumps(i,sort_keys=True):i for i in seen}.values()))
             print(label,status,cases[label]["uniqueHudReads"],flush=True)
             return status
@@ -166,6 +174,10 @@ def replay(prior=False):
         if not prior:
             cap,=cases["valid"]["appliedClockBounds"]
             assert cap[0]==1 and 0<cap[1]<=19
+            if hasattr(desktop_shop,"_BLOCKED"):
+                assert {name for name,c in cases.items() if c["blocked"]}=={"trainingAtPopup","clockJump"}
+                for name in ("trainingAtPopup","clockJump"):
+                    assert cases[name]["targetReads"]==2 and cases[name]["captures"]==2,cases[name]
         ctrl.before,ctrl.after,ctrl.inputs="start","buy",[]
         recovery={}
         for mode in (MODE,"mode_multi_normal"):

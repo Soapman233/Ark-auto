@@ -27,6 +27,16 @@ SUITES = {
     "mumu_supply_view": ["SupplyTests"],
     "mumu_supply_policy": ["Policy"],
     "phase_watch": ["PhaseWatch"],
+    "draft_round.DraftHandoff": [
+        "test_verified_ready_only_after_skip",
+        "test_manual_battle_entry_and_interruption_do_not_authorize_a_draft",
+        "test_no_wait_or_reopen_after_an_unbound_banner",
+        "test_dropped_handoff_blocks_native_resume_and_turn_wait",
+        "test_boundary_identifiers_after_ready_cannot_transfer_credit",
+        "test_one_use_only_and_original_timestamp",
+        "test_changed_context_or_visible_round_cannot_change_timer",
+    ],
+    "draft.DraftTests": ["test_invalidated_origin_blocks_pick_and_confirmation"],
     "supply_clock": ["SupplyClock"],
     "supply_rack": ["Guard"],
     "supply_native": ["NativeTests"],
@@ -127,7 +137,7 @@ def main():
               "test_ark_standard_fit.StandardFit"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 337)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 345)
 
 
 if __name__ == "__main__":

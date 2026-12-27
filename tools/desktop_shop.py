@@ -13,6 +13,7 @@ from desktop_shop_gate import obstruction
 
 
 _POPUP = "Desktop.VerifyShopPopup"
+_BLOCKED = "Desktop.ShopBlocked"
 
 
 def _joint(reader):
@@ -89,6 +90,8 @@ def _joint_target(shop, order, frame, current_round, level, funds, position, *, 
 
 def _popup(shop, native, order, frame):
     """Bind the confirmation to the single offer opened by this task."""
+    if getattr(order, "_shop_blocked", False) is True:
+        return None
     selected = getattr(order, "_joint_selection", None)
     if not selected or selected[0] != order.reader.mode_id_hint or not _joint(order.reader):
         return None
@@ -141,6 +144,12 @@ def _install(shop):
     class Confirmation:
         def analyze(self, context, argv):
             kind = json.loads(argv.custom_recognition_param)
+            if kind == _BLOCKED:
+                # Only a permanently revoked order gets a passive StopTask.
+                # Missing text, a slow popup or a mismatched card still wait.
+                if getattr(self, "_shop_blocked", False) is True and getattr(self, "_joint_selection", None):
+                    return (0, 0, 1, 1)
+                return None
             if getattr(self, "_shop_owner", None) is not None and not _joint(self.reader):
                 self._shop_blocked = True
                 return None
@@ -260,8 +269,13 @@ def _install(shop):
             override = {**(override or {}),
                         "Scene.ReopenPurchase": {"enabled": False},
                         "Scene.ConfirmPurchase": {"enabled": False},
+                        "Shop.BuySlot": {**(override or {}).get("Shop.BuySlot", {}),
+                                         "next": ["Shop.BuyPopup", _BLOCKED]},
                         "Shop.BuyPopup": {"recognition": "And", "all_of": [
                             "InScene.PurchaseConfirmation", "Shop.Expanded", _POPUP]},
+                        _BLOCKED: dict(recognition="Custom", custom_recognition="ArkShopBuy",
+                                       custom_recognition_param=_BLOCKED, action="StopTask",
+                                       pre_delay=0, post_delay=0, max_hit=1),
                         _POPUP: {"recognition": "Custom", "custom_recognition": "ArkShopBuy",
                                  "custom_recognition_param": _POPUP}}
             order._shop_owner = owner

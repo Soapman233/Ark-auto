@@ -426,6 +426,23 @@ class ReadyDeadline(unittest.TestCase):
                 self.assertIsNone(getattr(w, "_desktop_verified_ready", None))
                 self.assertEqual((w.calls, w.clicks), (0, 0))
 
+    def test_071_verification_time_precedes_delayed_log(self):
+        original = Worker.log
+        logged = []
+
+        def delayed(w, row):
+            if row.get("decision") == "starting battle":
+                w.now.ms += 20
+                logged.append(w.now.time())
+            return original(w, row)
+
+        with patch.object(Worker, "log", delayed):
+            w = self.run_case(before=4, accepted=True)
+        timing = w.events[0]["readyTiming"]
+        self.assertEqual(timing["elapsedMs"], 1250)
+        self.assertEqual(logged, [1_797_863_001.270])
+        self.assertEqual(timing["verifiedAt"], 1_797_863_001.250)
+
     def test_positive_receipt_uses_earliest_hud_bound(self):
         for before in (4, 18):
             with self.subTest(before=before):

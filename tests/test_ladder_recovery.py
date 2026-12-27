@@ -57,6 +57,23 @@ class RecoveryTests(unittest.TestCase):
     def step(self, live):
         return self.bridge.dispatch(live, "Live.Step", live.facts)
 
+    def test_revoked_popup_requires_single_selection_and_irreversible_block(self):
+        order = Obj(expected_round=7, expected_id="black", slot=3, expected_price=2, reward_kind=None)
+        purchase = dict(slot=3, id="black", kind="chess", round=7, shopLevel=3, price=2, fundsBefore=2)
+        data = Mock(return_value=dict(position=dict(engineIndex=3), purchase=purchase))
+        job = selected_trace()
+        job.nodes[-1].name = "Desktop.ShopBlocked"
+        order._shop_blocked = True
+        self.assertIsNone(recovery._selected(job, order, data))
+        del job.nodes[3]
+        self.assertEqual(recovery._selected(job, order, data), purchase)
+        for flag in (False, 1, None):
+            order._shop_blocked = flag
+            self.assertIsNone(recovery._selected(job, order, data))
+        order._shop_blocked = True
+        job.nodes[-1].action.action.value="Click"
+        self.assertIsNone(recovery._selected(job, order, data))
+
     def test_one_selection_only_and_matching_order(self):
         order = Obj(expected_round=7, expected_id="black", slot=3, expected_price=0, reward_kind="chess")
         purchase = dict(slot=3, id="black", kind="chess", round=7, shopLevel=3, price=0, fundsBefore=2)

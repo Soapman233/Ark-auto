@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from time import perf_counter
+from time import perf_counter, time
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
@@ -90,7 +90,7 @@ class DraftHandoff(unittest.TestCase):
         self.assertIsNone(p._draft_ready)
         p.io_snapshot()
         self.assertEqual(p.draft_round({},"bounty"),"native")
-        for scene in ("disconnect","transition","preparation","tacticSelection","battle","matchEnded"):
+        for scene in ("disconnect","preparation","tacticSelection","battle","matchEnded"):
             p=Port()
             p.link()
             self.assertIsNotNone(p._draft_exit)
@@ -98,7 +98,47 @@ class DraftHandoff(unittest.TestCase):
             p.io_snapshot()
             p.next_scene="specialSelection"
             p.io_snapshot()
-            self.assertEqual(p.draft_round({},"bounty"),"native")
+            with self.assertRaisesRegex(RuntimeError,"衔接中断"):
+                p.draft_round({},"bounty")
+            p.start_prep_timer.assert_not_called()
+
+    def test_no_wait_or_reopen_after_an_unbound_banner(self):
+        for scene in ("transition","decisionCollapsed"):
+            p=Port()
+            p.link()
+            p.next_scene=scene
+            with self.assertRaisesRegex(RuntimeError,"衔接中断"):
+                p.io_snapshot()
+            with self.assertRaisesRegex(RuntimeError,"衔接中断"):
+                p.io_bounty_turn()
+            self.assertIsNone(p._draft_exit)
+            p.start_prep_timer.assert_not_called()
+
+    def test_dropped_handoff_blocks_native_resume_and_turn_wait(self):
+        for screen, (_, kind) in draft._SCREENS.items():
+            for rnd in (8, 15, True, 9.0):
+                p=Port()
+                p.link()
+                p._observation.update(screen=screen,round=rnd)
+                p.io_snapshot()
+                with self.assertRaisesRegex(RuntimeError,"衔接中断"):
+                    p.draft_round(dict(round=9),kind)
+                with patch.object(draft,"_run") as run, self.assertRaisesRegex(RuntimeError,"衔接中断"):
+                    p.io_draft_encode("tactic")
+                run.assert_not_called()
+                p.start_prep_timer.assert_not_called()
+                p.state.round=9
+                self.assertEqual(p.draft_round({},kind),"native")
+
+    def test_boundary_identifiers_after_ready_cannot_transfer_credit(self):
+        for field in ("stage_id","band_id","_desktop_ready_epoch"):
+            p=Port()
+            p.link()
+            setattr(p if field.startswith("_") else p.state,field,1)
+            p.io_snapshot()
+            self.assertIsNone(p._draft_exit)
+            with self.assertRaisesRegex(RuntimeError,"衔接中断"):
+                p.draft_round({},"bounty")
             p.start_prep_timer.assert_not_called()
 
     def test_one_use_only_and_original_timestamp(self):
@@ -108,7 +148,9 @@ class DraftHandoff(unittest.TestCase):
         p.io_snapshot()
         self.assertEqual(p.draft_round({},"bounty"),9)
         p.start_prep_timer.assert_called_once_with(9,entered)
-        self.assertEqual(p.draft_round({},"bounty"),"native")
+        with self.assertRaisesRegex(RuntimeError,"衔接中断"):
+            p.draft_round({},"bounty")
+        p.start_prep_timer.assert_called_once()
 
     def test_changed_context_or_visible_round_cannot_change_timer(self):
         for n in (8,10,9.0,True):
@@ -215,6 +257,33 @@ def replay(write=False):
                 rows.append(dict(mode=mode,expected=n,kind=kind,inferred=inferred,
                                  margin=round(state._deadline-perf_counter(),3)))
 
+    # Duplicate the unsafe sequence with the real native draft_round heuristic:
+    # an interrupted handoff after skipping the R8 scan must never encode R8.
+    refused=[]
+    for margin in (-30,12):
+        for invalid,displayed in (("transition",None),("bountySelection",None),("tacticSelection",15)):
+            live=Worker(catalog.for_mode("mode_multi_funny"),8)
+            live.state.disarm_prep_clock()
+            live.state.prep_expires_at=time()+margin
+            result=NS(finished=lambda k:k=="Scene.BattleExit",nodes=[NS(completed=True,recognition=None)])
+            snap=dict(screen="tacticSelection",round=None)
+            with patch.object(native,"recognition_data",return_value=[dict(snapshot=snap)]):
+                draft.record_draft_exit(live,8,result)
+            assert live._draft_exit and Live.draft_round(live,{},"tactic")==8
+            with (patch.object(flow,"observe_snapshot",side_effect=[dict(screen=invalid,round=displayed),snap]),
+                  patch.object(draft,"_run") as run):
+                try:
+                    live.io_snapshot()
+                    live.io_snapshot()
+                    live.io_draft_encode("tactic")
+                except RuntimeError as exc:
+                    assert "衔接中断" in str(exc),exc
+                else:
+                    raise AssertionError("stale native round reached card selection")
+                run.assert_not_called()
+                assert live._draft_exit is None and live.state.clock_round==8 and not live.state.pending_action
+                refused.append(dict(margin=margin,screen=invalid,round=displayed,native=8))
+
     class Passive(native.OfflineController):
         inputs=captures=0
         def screencap(self):
@@ -252,7 +321,7 @@ def replay(write=False):
     assert 0<actual.state._deadline-perf_counter()<=125
     print("PASS",len(rows),"synthetic exits, 1 archived tactic screen,",ctrl.captures,"captures, no input")
     if write:
-        report=dict(offline=True,deviceInputs=0,liveMatch=False,rows=rows,version=APP.name,
+        report=dict(offline=True,deviceInputs=0,liveMatch=False,rows=rows,refused=refused,version=APP.name,
                     fixture="Stub previous Ready proof, spent 30s in battle. Matrix uses scripted snapshots. "
                             "Final case reuses a static R9 tactic PNG for real WaitBattle and Observe. No submission.",
                     realFrame=dict(sha256=sha256(source.read_bytes()).hexdigest(),captures=ctrl.captures,

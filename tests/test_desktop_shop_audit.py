@@ -66,7 +66,7 @@ def log(event, idx, origin=T):
                                      "Holdings.Start","Holdings.Done") else "Custom"
     if name in ("Shop.BuySlot","Shop.BuyPopup","Battle.ClickReady"):
         action="Click"
-    if name in ("Shop.ConfirmationUnavailable","Observe.UnexpectedScreen"):
+    if name in ("Shop.ConfirmationUnavailable","Observe.UnexpectedScreen","Desktop.ShopBlocked"):
         action="StopTask"
     info = dict(name=name,action=action,action_id=idx+1,success=name not in ("Reward.Submit","Prep.Buy"))
     if name=="Shop.BuySlot":
@@ -87,6 +87,19 @@ class ShopAuditTests(unittest.TestCase):
         for options in ({},{"short":True},{"paid":True},{"paid":True,"short":True},{"paid":True,"pre":True}):
             with self.subTest(options=options):
                 self.assertFalse(self.check_run(*fixture(**options)))
+
+    def test_revoked_popup_cannot_replace_an_unobserved_timeout(self):
+        for paid in (False,True):
+            rows,events=fixture(paid=paid)
+            rows[2]["result"]["shopBlocked"]=True
+            self.assertIn("shopRecoveryNative",self.check_run(rows,events))
+            events[4]=(4,"Desktop.ShopBlocked")
+            self.assertFalse(self.check_run(rows,events))
+            for flag in (1,False,None):
+                rows[2]["result"]["shopBlocked"]=flag
+                self.assertIn("shopRecoveryNative",self.check_run(rows,events))
+            del rows[2]["result"]["shopBlocked"]
+            self.assertIn("shopRecoveryNative",self.check_run(rows,events))
 
     def test_legacy_skips_new_fields_and_unknown_new_reason_rejected(self):
         rows,events=fixture()

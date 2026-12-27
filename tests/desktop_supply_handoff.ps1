@@ -143,6 +143,33 @@ public static class HandoffTests
             Deny(Accepted(),"missing task folder");
             Directory.CreateDirectory(run);
             Deny(Ticket(),"verify before worker exit");
+            JsonObject Locks(string? version)=>new JsonObject{
+                ["adb"]=version!=null,["adbVersion"]=version,["pc"]=true,["pcVersion"]="pc-stop"};
+            void Revoked(JsonObject snapshot,bool active,string? approved,string name){
+                var ticket=Ticket(approved);
+                ticket.ObserveStops(snapshot,active,run);
+                ticket.ObserveStops(Locks(approved),false,run);
+                Check(!ticket.Take(Status(at),at),name);
+            }
+            Revoked(Locks("other"),true,null,"transient external stop");
+            Revoked(Locks("other"),true,"old","stop while original parked");
+            Revoked(Locks("old"),true,"old","even the original must stay parked while active");
+            Revoked(Locks("other"),false,null,"stop at first exit snapshot");
+            Revoked(Locks("other"),false,"old","replacement at first exit snapshot");
+            Revoked(Locks(null),false,"old","missing restored identity");
+            Revoked(Locks(""),true,null,"unreadable external stop");
+            Revoked(new JsonObject{["adb"]=false},true,null,"missing identity field");
+            Revoked(new JsonObject{["adb"]=false,["adbVersion"]="other"},true,null,"inconsistent snapshot");
+            var local=Ticket();
+            File.WriteAllText(stop,"stop");
+            local.ObserveStops(Locks(null),true,run);
+            File.Delete(stop);
+            local.ObserveStops(Locks(null),false,run);
+            Check(!local.Take(Status(at),at),"session stop disappeared before exit");
+            var next=Ticket();
+            next.ObserveStops(Locks(null),true,run);
+            next.ObserveStops(Locks(null),false,run);
+            Check(next.Take(Status(at),at),"fresh consent independent of past stops and PC");
             // At the poll, the stop was one millisecond in the future. The
             // real verification clock has since passed it, without a sleep.
             var future=Ticket();
@@ -171,9 +198,16 @@ public static class HandoffTests
             Write("one");
             var identity=StopIdentity.Read(marker)!;
             var restored=Accepted(identity);
+            var approved=Ticket(identity);
             File.Move(marker,prior);
+            approved.ObserveStops(Locks(null),true,run);
             Deny(restored,"earlier stop still parked");
             File.Move(prior,marker);
+            approved.ObserveStops(Locks(StopIdentity.Read(marker)),false,run);
+            approved.ObserveStops(Locks(StopIdentity.Read(marker)),false,run);
+            var now=Now();
+            Check(approved.Take(Status(now),now),"matching restored identity survives repeated exit snapshots");
+            approved.Verify(root);checks++;
             restored.Verify(root);checks++;
             Check(StopIdentity.Read(marker)==identity,"original marker returned");
             var changed=Accepted(identity);

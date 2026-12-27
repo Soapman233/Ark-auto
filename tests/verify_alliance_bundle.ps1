@@ -1,9 +1,9 @@
 # Validate the exact single-file release using an isolated offline extraction.
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$name='ArkAuto-Joint070-Alliance13-win-x64'
+$name='ArkAuto-Joint071-Alliance13-win-x64'
 $exe="$root/dist/$name.exe"
-$replaysDir="$root/runs/desktop/assessment070"
+$replaysDir="$root/runs/desktop/assessment071"
 $output="$replaysDir/bundle"
 $null=New-Item -ItemType Directory -Path $output -Force
 $check=New-Item -ItemType Directory -Path "$root/.runtime/verify-alliance-$([guid]::NewGuid().ToString('N'))"
@@ -40,7 +40,7 @@ try {
         $modules.Name -notcontains 'desktop_final_guard.py' -or
         $modules.Name -notcontains 'desktop_reverse.py' -or
         $modules.Name -notcontains 'desktop_tactic_clock.py' -or
-        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.7.0') {throw 'Wrong build or missing recovery module'}
+        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.7.1') {throw 'Wrong build or missing recovery module'}
     foreach ($module in 'control','supply_capture','supply_review','supply_scene','shop_gate','shop_window','shop_field','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
                         'mumu_supply_view','mumu_supply_policy','phase_watch') {
         if ($modules.Name -notcontains "desktop_$module.py") {throw "Missing desktop_$module.py"}
@@ -70,6 +70,7 @@ try {
         'supply_model','supply_model --policy','supply_clock','supply_audit','supply_native',
         'supply_rack','supply_rack --replay','supply','supply --replay','supply_route','supply_route --replay',
         'shop_window','shop_window --native','shop_folded','shop_folded --native','core_carry','shop_field',
+        'shop_identity','shop_identity --frames',
         'prep_link','prep_link --shop','prep_link --frames','draft_round','draft_round --record',
         'tactic_clock','draft --timing','scan56','scan56 --frames','reward_chain','reward_chain --record','reverse',
         'reward57','reward57 --record','clock57','clock57 --record','core57','core57 --record','skillful_pair',
@@ -196,6 +197,7 @@ try {
         }
     }
     if ($peers.canClick -ne $false -or $peers.observations.Count -ne 2 -or
+        $peers.confirmedHandoffs -ne 2 -or $peers.partialOcrHandoffs -ne 2 -or
         @($peers.observations|Where-Object {$_.canClick -ne $false -or $_.turn -ne 'other' -or $_.cards.Count -ne 6}).Count -or
         $peers.rejectedFrames -ne 5 -or $peers.rejectedOcclusions -ne 12 -or $peers.rejectedPolarityConflicts -ne 4 -or
         $masks.frameReport -ne (Get-FileHash $peerFile).Hash -or !$masks.reconstructed -or !$masks.syntheticAvailability -or
@@ -239,7 +241,15 @@ try {
     $rounds=Get-Content "$replaysDir/review/draft-round-bundle.json" -Raw -Encoding utf8|ConvertFrom-Json
     $clocks=Get-Content "$output/shop-clock/bundle.json" -Raw -Encoding utf8|ConvertFrom-Json
     $final=Get-Content "$output/final-guard.json" -Raw -Encoding utf8|ConvertFrom-Json
+    $shopProof=Get-Content "$output/shop/bundle.json" -Raw -Encoding utf8|ConvertFrom-Json
+    foreach ($revoked in $shopProof.cases.trainingAtPopup,$shopProof.cases.clockJump) {
+        if ($shopProof.deviceInputs -ne 0 -or $revoked.blocked -ne $true -or $revoked.status -ne 'selectedOnly' -or
+            $revoked.captures -ne 2 -or $revoked.targetReads -ne 2 -or $revoked.inputs.Count -ne 1) {
+            throw 'Revoked shop order did not stop immediately after one selection'
+        }
+    }
     if ($draft.deviceInputs -ne 0 -or $rounds.deviceInputs -ne 0 -or $rounds.rows.Count -ne 30 -or
+        $rounds.refused.Count -ne 6 -or
         @($draft.cases.psobject.Properties).Count -ne 16 -or $clocks.deviceInputs -ne 0 -or
         !$clocks.cases.buy.insideReserve -or $clocks.cases.buy.remaining -gt 18 -or
         $final.deviceInputs -ne 0 -or $final.verifiedLive -or $final.rows.Count -ne 8 -or

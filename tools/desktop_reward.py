@@ -112,8 +112,13 @@ def recheck_joint(live, key, view, seconds, previous):
             or shop.get("level") != chain["level"] or shop.get("levelPreview")
             or previous is not None and (seconds is None or seconds > previous)):
         raise RuntimeError("免费招募后场面或倒计时异常，已停止接管")
+    # A single priced slot can appear while free cards are still fading.
+    # Do not forget the claimed page until every visible unsold offer is paid.
+    slots = shop.get("slots")
+    available = [p for p in slots if p is not None and p.get("sold") is not True] if isinstance(slots,list) else []
     if (shop.get("rewardPhase") is False and not shop.get("rewardPending") and not shop.get("rewardOffer")
-            and any(p and type(p.get("price")) is int and p["price"] > 0 for p in shop.get("slots") or [])):
+            and available and all(p.get("sold") is False and type(p.get("price")) is int
+                                  and p["price"] > 0 for p in available)):
         live._joint_reward_chain = None
         return False
     page = _joint_page(shop)

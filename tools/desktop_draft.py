@@ -8,6 +8,7 @@ import re
 import time
 from types import SimpleNamespace
 import desktop_tactic_clock as tactic_clock
+from desktop_phase_watch import segment
 
 
 READ, PICK, CONFIRM = "Desktop.TacticRead", "Desktop.TacticPick", "Desktop.TacticConfirm"
@@ -16,6 +17,10 @@ WAIT, SUBMIT = "Desktop.TacticWait", "Desktop.TacticSubmit"
 _SCREENS = {"bountySelection": ("specialSelection", "bounty"),
             "equipmentSelection": ("equipmentSelection", "supply"),
             "tacticSelection": ("tacticSelection", "tactic")}
+
+
+def _origin(live):
+    return (*segment(live), getattr(live.state, "band_id", None))
 
 
 def _skipped_scan(live):
@@ -39,7 +44,8 @@ def record_draft_exit(owner, expected, result):
     if not isinstance(key, tuple) or len(key) != 3:
         return
     owner._draft_ready = owner._draft_exit = None
-    if (key != _skipped_scan(owner) or expected != key[2] or owner.state._deadline is not None
+    if (key != _skipped_scan(owner) or owner._draft_origin != _origin(owner)
+            or type(expected) is not int or expected != key[2] or owner.state._deadline is not None
             or not result.finished("Scene.BattleExit") or not result.nodes[-1].completed):
         return
     from harness.screen.native import recognition_data
@@ -55,7 +61,7 @@ def _same_draft(live, link):
     key, screen, _ = link
     snap = live._observation or {}
     rnd = snap.get("round")
-    return (key == _skipped_scan(live) and live.state._deadline is None
+    return (key == _skipped_scan(live) and live._draft_origin == _origin(live) and live.state._deadline is None
             and snap.get("screen") == screen and live.facts.get("screen") == _SCREENS[screen][0]
             and (rnd is None or type(rnd) is int and rnd == key[2]+1))
 
@@ -186,7 +192,8 @@ class _Check:
         if (not 0 <= slot < len(cards) or cards[slot]["id"] != self.expected["id"]
                 or cards[slot]["soldOut"] or self.live.state.round != self.expected["priorRound"]
                 or self.live.state.mode_id != self.expected["mode"] or self.live.state.reconnecting
-                or self.live.state.game != self.expected["game"]):
+                or self.live.state.game != self.expected["game"]
+                or self.expected.get("origin") != _origin(self.live)):
             return
         self.live.guard.check()
         if step == PICK and buttons == []:
@@ -250,13 +257,19 @@ def _run(live, check, *, submit=False):
 class JointDraftMixin:
     _joint_tactic = None
     _joint_submitted = None
-    _draft_ready = _draft_exit = None
+    _draft_ready = _draft_exit = _draft_origin = _draft_skip = None
 
     def ready_battle(self, replay_state, *, screen_tasks=None):
         self._draft_ready = self._draft_exit = None
+        before = _origin(self)
         result = super().ready_battle(replay_state, screen_tasks=screen_tasks)
         proof = result.get("readyProof") if isinstance(result, dict) else None
-        if isinstance(proof, dict) and (key := _skipped_scan(self)) is not None:
+        if (key := _skipped_scan(self)) is not None:
+            # Keep the exclusion even after a missing, interrupted or consumed
+            # exit. The native resume heuristic would reuse the previous round.
+            self._draft_origin = before
+            self._draft_skip = self.state.game, self.state.round
+        if key is not None and before == _origin(self) and isinstance(proof, dict):
             from desktop_ready import SIGNALS
             hud = proof.get("hudSeconds")
             if (result.get("submitted") is True and not result.get("alreadyTracked")
@@ -274,11 +287,26 @@ class JointDraftMixin:
         self._draft_ready = None
         link, self._draft_exit = self._draft_exit, None
         result = super().io_snapshot()
-        if link is not None and _same_draft(self, link):
-            self._draft_exit = link
+        if link is not None:
+            if _same_draft(self, link):
+                self._draft_exit = link
+            elif self.facts.get("screen") in ("transition", "decisionCollapsed"):
+                # A new objective banner or a folded decision cannot carry
+                # the previous exit through a long wait or a blind reopen.
+                self._require_draft_exit()
         return result
 
+    def _require_draft_exit(self):
+        if (self._draft_exit is None and self._draft_skip is not None
+                and self._draft_skip == (self.state.game, self.state.round)):
+            raise RuntimeError("跳过盘点后选牌衔接中断，无法确认新回合，请手动接管")
+
+    def io_bounty_turn(self):
+        self._require_draft_exit()
+        return super().io_bounty_turn()
+
     def draft_round(self, match, kind):
+        self._require_draft_exit()
         link, self._draft_exit = self._draft_exit, None
         if link is None:
             return super().draft_round(match, kind)
@@ -295,6 +323,8 @@ class JointDraftMixin:
         return rnd
 
     def io_draft_encode(self, kind):
+        # Fail before entering the 38-second turn wait on a broken handoff.
+        self._require_draft_exit()
         if kind != "tactic" or not self.a.multi:
             return super().io_draft_encode(kind)
         if self.state.mode_id not in self.multi_modes or self.facts.get("screen") != "tacticSelection":
@@ -327,7 +357,7 @@ class JointDraftMixin:
         self.offer, self.model_state = cards[slot], st
         self._joint_tactic = dict(signature=check.signature, slot=slot, id=self.offer["id"], round=rnd,
                                   game=self.state.game, priorRound=self.state.round, mode=self.state.mode_id,
-                                  window=check.window)
+                                  window=check.window, origin=_origin(self))
 
     def flow(self, action, *, screen_tasks=None, **kw):
         if action != "select-tactic" or (not self.a.multi and self._joint_tactic is None):

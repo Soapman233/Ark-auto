@@ -99,7 +99,7 @@ class Report:
         self.done = False
         self.error = None
         self.supply_stop = None
-        self.supply_observed_ms = None
+        self.supply_observation = None
         self.standard_wait = (req.get("device") == "adb" and req.get("token") == "127.0.0.1:16384"
                               and req.get("mode") == "joint" and req.get("start") == "jointBriefing")
         self.protected_ids = set()
@@ -150,6 +150,7 @@ class Report:
                 time.sleep(.02)
 
     def observe(self, row):
+        self.supply_observation = None
         kind = row.get("decision")
         result = row.get("result") if isinstance(row.get("result"), dict) else {}
         if kind == "tactic draft" and result.get("tacticTiming"):
@@ -213,14 +214,9 @@ class Report:
             self.doc["decisionLeftSec"] = row["timeLeftSec"]
         if kind == "stop":
             self.error = row.get("error")
-            self.supply_observed_ms = None
             if (row.get("screen") == "equipmentSelection" and isinstance(self.error, str)
                     and self.error.startswith("道具补给")):
                 self.supply_stop = self.error
-                if (self.standard_wait and self.doc.get("waitingBriefing") is False
-                        and self.doc.get("modeId") == "mode_multi_funny" and self.doc.get("commander")
-                        and not row.get("commandId") and not row.get("action")):
-                    self.supply_observed_ms = time.time_ns() // 1_000_000
             return
         if kind == "match end":
             result = row.get("result")
@@ -755,6 +751,9 @@ class DesktopLive(PrepLink):
         if self.clock is not None:
             self.clock.observe(row)
         self.report.observe(row)
+        if getattr(self, "_supply_observation", None) is not None:
+            from desktop_mumu_supply_view import take_observation
+            self.report.supply_observation = take_observation(self, row)
 
     def flow(self, action, *, screen_tasks=None, **kw):
         if action != "ready-battle" or not self.a.multi:
@@ -822,6 +821,9 @@ class DesktopLive(PrepLink):
                 deadline = min(current, tighter)
             else:
                 deadline = session.desktop_ready_deadline
+            # Sample wall time first so a scheduling gap cannot extend the
+            # reconstructed deadline. Live.log may run after this receipt.
+            verified_at = time.time()
             now = time.perf_counter()
             if deadline is not None and not now + .001 <= deadline:
                 raise RuntimeError("多人就绪回执超时，未能核实本轮就绪，不重复提交")
@@ -833,7 +835,7 @@ class DesktopLive(PrepLink):
                     budget = min(initial, round(deadline-start, 3))
                 if budget is not None and round(budget*1000) <= elapsed:
                     raise RuntimeError("多人就绪回执超时，未能核实本轮就绪，不重复提交")
-                self._ready_timing = dict(beforeSec=budget, elapsedMs=elapsed)
+                self._ready_timing = dict(beforeSec=budget, elapsedMs=elapsed, verifiedAt=verified_at)
                 if initial != budget:
                     self._ready_timing["initialBeforeSec"] = initial
             if self.squad10 is not None:
@@ -1199,6 +1201,7 @@ def run(req, directory):
 def _run_locked(req, directory, locks):
     report = Report(directory, req)
     guard = Guard(req, directory)
+    engine_stop = False
     report.write("starting", "正在核对单局请求")
     try:
         guard.check()
@@ -1210,6 +1213,7 @@ def _run_locked(req, directory, locks):
                 return 0
     except SystemExit as exc:
         # ArkHarness.main signals normal completion as SystemExit(0) as well.
+        engine_stop = type(exc.code) is int and exc.code == 2
         if exc.code and not report.error:
             report.error = str(exc.__cause__ or (exc.code if isinstance(exc.code, str)
                                else "引擎未能完成单局，请查看 worker.log"))
@@ -1235,8 +1239,10 @@ def _run_locked(req, directory, locks):
     else:
         # This is a fresh stop observation, never an instruction to start sampling.
         # Neither the user's choice nor marker identity is persisted in a request.
-        if report.supply_observed_ms is not None and report.error == report.supply_stop:
-            report.doc["equipmentStopMs"] = report.supply_observed_ms
+        proof = report.supply_observation
+        if (engine_stop and proof is not None and proof.fresh()
+                and report.error == report.supply_stop == proof.message):
+            report.doc["equipmentStopMs"] = proof.seen_ms
         report.write("error", report.error or "未检测到本局结算，已停止")
         return 2
     return 0

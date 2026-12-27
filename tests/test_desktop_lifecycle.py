@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import patch
 
@@ -13,6 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 APP = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", ROOT)).resolve()
 sys.path.insert(0, str(APP / "tools"))
 import desktop_control as control
+import desktop_fastview as fast
+import desktop_mumu_supply_view as supply
 import desktop_probe as probe
 import desktop_worker as worker
 
@@ -74,13 +77,23 @@ class LifecycleTests(unittest.TestCase):
                 self.assertFalse(row.get("supplyHandoffs"))
                 self.assertNotIn("equipmentStopMs", row)
 
-    def _equipment_exit(self, *rows, request=None, status=None, reason=None, failure=None):
+    def _equipment_exit(self, *rows, request=None, status=None, reason=None, failure=None,
+                        scan=True, save_ms=0, cleanup_ms=0):
         req = dict(device="adb", token="127.0.0.1:16384", mode="joint", start="jointBriefing",
                    session="offline", style="leithanien", clientVersion="v0.7.0", buildId="A"*16,
                    allowPivot=False, preferReward=False, boardEvidence=False)
         req.update(request or {})
+        elapsed = 0
+
+        class Sink:
+            def log(self, row):
+                pass
+
+        class Session(worker.DesktopLive, Sink):
+            pass
 
         def replay(req, report, guard):
+            nonlocal elapsed
             report.write("running", "等待简报", start=req["start"], waitingBriefing=True)
             report.write("running", "正在复核标准模拟简报", waitingBriefing=False)
             report.write("running", "已确认标准模拟", modeId="mode_multi_funny", requestedStyle=req["style"])
@@ -91,13 +104,32 @@ class LifecycleTests(unittest.TestCase):
                                 action=dict(mode=req["modeId"], band=req["commander"])))
             report.observe(dict(screen="battle", decision="waiting for battle result", round=2))
             report.doc.update(status or {})
-            with patch.object(worker.time, "time_ns", return_value=1_800_000_000_123_999_999):
-                for row in rows:
-                    report.observe(row)
+            live = Session()
+            live.req, live.guard, live.report = req, guard, report
+            live.a = NS(multi=True)
+            live.state = NS(game=0, round=2, band_id=req["commander"], mode_id=req["modeId"],
+                            stage_id="act3autochess_m01", reconnecting=False, pending_action=None)
+            live.facts = dict(screen="equipmentSelection", multi=True)
+            if scan:
+                data = dict(state=dict(config=dict(modeId=req["modeId"]), match={}, equipmentOffers=[]))
+                if PEER_VIEW in rows:
+                    data["peerSupply"] = dict(title="道具补给", turn="other", seconds=15, canClick=False,
+                        cards=[dict(idx=i, id=k, name=k, tier=1, soldOut=i in (1,4))
+                               for i,k in enumerate(PEER_VIEW["result"]["ids"])])
+                with patch.object(fast, "_supply_frame", return_value=data), self.assertRaises(RuntimeError):
+                    supply.handoff(live)
+            elapsed += save_ms
+            for row in rows:
+                if scan and row == PEER_VIEW:  # Already emitted by the real handoff.
+                    continue
+                live.log(row)
+            elapsed += cleanup_ms
             guard.reason = reason
             raise failure or SystemExit(2)
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(worker.Guard, "check"), \
+                patch.object(supply,"time_ns",side_effect=lambda:1_800_000_000_123_999_999 + elapsed*1_000_000), \
+                patch.object(supply,"perf_counter",side_effect=lambda:elapsed/1000), \
                 patch.object(worker.Guard, "watch_owner"), patch.object(worker.desktop_control, "claim"), \
                 patch.object(worker.traceback, "print_exc"), patch.object(worker, "launch", side_effect=replay) as launch:
             path = Path(tmp) / "status.json"
@@ -111,7 +143,7 @@ class LifecycleTests(unittest.TestCase):
     def test_equipment_stop_records_observation_time_without_credit(self):
         for rows in ((PEER_VIEW, PEER_STOP), (EQUIPMENT_STOP,)):
             with self.subTest(stop=rows[-1]["error"]):
-                result = self._equipment_exit(*rows)
+                result = self._equipment_exit(*rows, save_ms=2300, cleanup_ms=1000)
                 self.assertEqual(result["state"], "error")
                 self.assertEqual(result["message"], rows[-1]["error"])
                 self.assertIs(type(result["equipmentStopMs"]), int)
@@ -119,6 +151,23 @@ class LifecycleTests(unittest.TestCase):
                 self.assertEqual(result["round"], 2)
                 self.assertEqual((result["supplyPicks"], result["supplyHandoffs"]), (0, 0))
                 self.assertNotIn("stopReason", result)
+
+    def test_equipment_exit_needs_an_in_memory_scan_and_matching_engine_stop(self):
+        for rows in ((PEER_VIEW, PEER_STOP), (EQUIPMENT_STOP,)):
+            self.assertNotIn("equipmentStopMs", self._equipment_exit(*rows, scan=False))
+            for failure in (SystemExit(0), SystemExit(3), RuntimeError(rows[-1]["error"])):
+                with self.subTest(error=failure):
+                    self.assertNotIn("equipmentStopMs", self._equipment_exit(*rows, failure=failure))
+        for rows in ((EQUIPMENT_STOP, PEER_STOP), (PEER_VIEW, EQUIPMENT_STOP),
+                     (EQUIPMENT_STOP, EQUIPMENT_STOP), (EQUIPMENT_STOP, dict(decision="other"))):
+            with self.subTest(rows=rows):
+                self.assertNotIn("equipmentStopMs", self._equipment_exit(*rows))
+
+    def test_equipment_expiry_includes_checkpoint_and_engine_cleanup(self):
+        for save, cleanup in ((8001,0), (3400,4601), (0,8001), (-1,0)):
+            with self.subTest(save=save, cleanup=cleanup):
+                result = self._equipment_exit(EQUIPMENT_STOP, save_ms=save, cleanup_ms=cleanup)
+                self.assertNotIn("equipmentStopMs", result)
 
     def test_equipment_stop_requires_mumu_zero_and_confirmed_standard_briefing(self):
         for request in (dict(device="pc"), dict(token="127.0.0.1:16416"), dict(token="192.0.2.1:16384"),

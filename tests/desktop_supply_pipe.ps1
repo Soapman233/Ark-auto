@@ -17,6 +17,9 @@ function Get-SampleMembers([string]$file) {
     }).Members
 }
 $sample=(Get-SampleMembers 'SupplySamples.cs') -join [Environment]::NewLine
+$capture=((Get-SampleMembers 'Controller.cs') | Where-Object {
+    $_ -is [MethodDeclarationSyntax] -and $_.Identifier.ValueText -cin 'Locks','TakeCapture'
+}) -join [Environment]::NewLine
 $locks=((Get-SampleMembers 'SupplyReview.cs') | Where-Object {
     $_ -is [FieldDeclarationSyntax] -or
     $_.Identifier.ValueText -cin 'SupplyExitedLocked','BeginSupply','EndSupply','FinishSupplyProcess'
@@ -37,26 +40,50 @@ public sealed class SamplePipeFixture(string root,string python)
     bool smoke=false, Equipped=true, CatalogOnly=false, probing=false, launching=false;
     object? worker=null;
     object? verified {get;set;}
+    const string session="20261227-124500-0abcde";
+    string RunDir=>Path.Combine(root,"runs","desktop",session);
+    string Marker(string device)=>Path.Combine(root,".runtime",device=="pc"?"STOP-PC":"STOP-MUMU");
+    SupplyHandoff? pendingCapture;
+    bool stopping=false;
+    // CAPTURE
     // SAMPLE
     // LOCKS
     public async Task<string> Run(string scenario)
     {
-        const string session="20261227-124500-0abcde";
-        var marker=Path.Combine(root,".runtime","STOP-MUMU");
-        var run=Path.Combine(root,"runs","desktop",session);
+        var marker=Marker("adb");
+        var run=RunDir;
         Directory.CreateDirectory(run);
         Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
-        if(scenario!="absent")File.WriteAllText(marker,"old");
+        if(scenario is not ("absent" or "transient"))File.WriteAllText(marker,"old");
         var request=new JsonObject{["session"]=session,["mode"]="joint",["device"]="adb",
             ["start"]="jointBriefing",["token"]="127.0.0.1:16384",["clientVersion"]="v0.7.0",["buildId"]="test"};
-        var ticket=SupplyHandoff.Arm(true,request,72,StopIdentity.Read(marker))!;
+        var original=StopIdentity.Read(marker);
+        pendingCapture=SupplyHandoff.Arm(true,request,72,original)??throw new Exception("Bad request");
+        var prior=Path.Combine(run,"prior-stop");
+        if(original!=null)File.Move(marker,prior);
+        worker=new object();
+        bool transient=scenario is "transient" or "transient-restored" or "transient-local";
+        var pulse=scenario=="transient-local"?Path.Combine(run,"STOP"):marker;
+        if(transient)File.WriteAllText(pulse,"external");
+        Locks();
+        if(transient)File.Delete(pulse);
+        if(original!=null)File.Move(prior,marker);
+        worker=null;
+        Locks();
+        if(StopIdentity.Read(marker)!=original)throw new Exception("Original marker changed");
         var status=request.DeepClone().AsObject();
         status["active"]=false;status["pid"]=72;status["commander"]="band_bonus";
         status["state"]="error";status["modeId"]="mode_multi_funny";status["waitingBriefing"]=false;
         status["supplyPicks"]=0;status["supplyHandoffs"]=0;
         status["equipmentStopMs"]=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         status["message"]="道具补给未核实本人回合，未点击，请手动接手选择并确认到账";
-        if(!ticket.Take(status,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))throw new Exception("Bad fixture");
+        var ticket=TakeCapture(status);
+        if(transient){
+            if(ticket!=null||TakeCapture(status)!=null)throw new Exception("Transient stop was forgotten");
+            return new JsonObject{["scenario"]=scenario,["sourceOpened"]=false,["firstMs"]=-1,
+                ["elapsedMs"]=0,["rejected"]=true,["beforeStart"]=true}.ToJsonString();
+        }
+        if(ticket==null)throw new Exception("Bad fixture");
         var timer=Stopwatch.StartNew();
         long first=-1;
         bool rejected=false;
@@ -127,10 +154,10 @@ try {
     # Keep StopIdentity private to this assembly so independent tests in one host
     # can compile other projections of the same production code.
     $trees=[List[SyntaxTree]]::new()
-    foreach ($file in 'SupplyHandoff.cs','StopIdentity.cs'){
+    foreach ($file in 'SupplyHandoff.cs','StopIdentity.cs','StopPermit.cs'){
         $trees.Add([CSharpSyntaxTree]::ParseText([IO.File]::ReadAllText("$root/client/shell/$file")))
     }
-    $trees.Add([CSharpSyntaxTree]::ParseText($fixture.Replace('// SAMPLE',$sample).Replace('// LOCKS',$locks)))
+    $trees.Add([CSharpSyntaxTree]::ParseText($fixture.Replace('// SAMPLE',$sample).Replace('// LOCKS',$locks).Replace('// CAPTURE',$capture)))
     $refs=[List[MetadataReference]]::new()
     $runtime=[IO.Path]::GetDirectoryName([object].Assembly.Location)
     foreach ($lib in 'System.Private.CoreLib','System.Runtime','System.Collections','System.Text.Json','System.Memory',
@@ -147,7 +174,8 @@ try {
         if(!$compiled.Success){throw (($compiled.Diagnostics | Where-Object Severity -eq Error) -join [Environment]::NewLine)}
         $fixtureType=[Reflection.Assembly]::Load($buffer.ToArray()).GetType('ArkAuto.SamplePipeFixture')
     } finally {$buffer.Dispose()}
-    $events=foreach ($scenario in 'normal','manual','absent','changed','stopped','foreign','stale','unexpected'){
+    $events=foreach ($scenario in 'normal','manual','absent','changed','stopped','foreign','stale','unexpected',
+                                  'transient','transient-restored','transient-local'){
         $case=Join-Path $dir.FullName $scenario
         $null=New-Item -ItemType Directory -Path "$case/tools" -Force
         Copy-Item -LiteralPath "$root/tools/desktop_supply_capture.py" -Destination "$case/tools/synthetic_capture.py"

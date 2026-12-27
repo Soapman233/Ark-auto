@@ -14,6 +14,7 @@ APP = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", ROOT)).resolve()
 KIT = APP / ".runtime/ark-full/ArkHarness"
 sys.path[:0] = [str(APP/"tools"), str(KIT)]
 import desktop_mumu_supply_view as view
+import desktop_fastview as fast
 
 NAMES = ("随身身份牌", "拟态物质", "伪装服", "乌萨斯呼吸器", "伪装服", "维式重锤")
 IDS = tuple(f"chess_item_{key}_e_a" for key in ("1_04", "5_03", "4_03", "3_12", "4_03", "1_01"))
@@ -85,6 +86,89 @@ class SupplyTests(unittest.TestCase):
                            [("item", "bad", dict(tier=True))], [("chess", "bad", dict(tier=1))]):
             with patch.dict(self.reader.shop_names, {NAMES[1]: candidates}):
                 self.assertIsNone(self.read())
+
+
+def session(**kw):
+    mode, band = view.STANDARD, "band_bonus"
+    return NS(a=NS(multi=True), guard=NS(check=lambda: None, pc=False), log=lambda row: None,
+              req=dict(device="adb", mode="joint", token="127.0.0.1:16384", modeId=mode,
+                       session="offline", commander=band, start="jointBriefing"),
+              state=NS(game=0, round=2, stage_id="act3autochess_m01", mode_id=mode, band_id=band,
+                       pending_action=None, reconnecting=False),
+              facts=dict(multi=True, screen="equipmentSelection"),
+              report=NS(standard_wait=True, doc=dict(waitingBriefing=False, modeId=mode,
+                       commander=band, start="jointBriefing", session="offline")), **kw)
+
+
+def stop(live):
+    try:
+        view.handoff(live)
+    except RuntimeError as exc:
+        return dict(screen="equipmentSelection", decision="stop", error=str(exc))
+    raise AssertionError("The diagnostic handoff did not stop the engine")
+
+
+class HandoffEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self.state = dict(config=dict(modeId=view.STANDARD), match=dict(round=None), equipmentOffers=[])
+
+    def test_covered_hud_or_partial_ocr_allows_one_observation_without_turn_claim(self):
+        for items in ([], [dict(idx=0, id="fixture")]):
+            live = session()
+            with patch.object(fast, "_supply_frame", return_value=dict(
+                    state=dict(self.state, equipmentOffers=items), peerSupply=None)):
+                row = stop(live)
+            self.assertEqual(row["error"], view.HANDOFF)
+            self.assertTrue(view.take_observation(live, row).fresh())
+            self.assertIsNone(view.take_observation(live, row))
+
+    def test_wrong_screen_mode_map_or_round_never_issues_proof(self):
+        for data in (None, {}, dict(self.state, config=None), dict(self.state, config=dict(modeId="other")),
+                     dict(self.state, match=dict(stageId="other")), dict(self.state, match=dict(round=3)),
+                     dict(self.state, match=dict(round=2.0)), dict(self.state, match=None),
+                     dict(self.state, equipmentOffers=None), dict(self.state, equipmentOffers=False),
+                     dict(config=dict(modeId=view.STANDARD), match={})):
+            with self.subTest(data=data), patch.object(fast, "_supply_frame", return_value=dict(state=data)):
+                live = session()
+                self.assertIsNone(view.take_observation(live, stop(live)))
+
+    def test_identity_conflicts_during_read_and_before_stop(self):
+        for when in ("read", "stop"):
+            for attr, value in (("game",1), ("round",3), ("band_id","different"), ("reconnecting",True),
+                                ("stage_id","other"), ("mode_id","other"), ("pending_action",{})):
+                live = session()
+                def read(_):
+                    if when == "read":
+                        setattr(live.state, attr, value)
+                    return dict(state=self.state)
+                with self.subTest(when=when, attr=attr), patch.object(fast, "_supply_frame", side_effect=read):
+                    row = stop(live)
+                    if when == "stop":
+                        setattr(live.state, attr, value)
+                    self.assertIsNone(view.take_observation(live, row))
+
+    def test_no_evidence_on_conflict_slow_ocr_or_failed_second_attempt(self):
+        live = session()
+        live.state.reconnecting = True
+        with patch.object(fast, "_supply_frame") as read:
+            self.assertIsNone(view.take_observation(live, stop(live)))
+            read.assert_not_called()
+        live.state.reconnecting = False
+        with patch.object(fast, "_supply_frame", return_value=dict(state=self.state)), \
+                patch.object(view, "perf_counter", side_effect=[0,2]):
+            self.assertIsNone(view.take_observation(live, stop(live)))
+        with patch.object(fast, "_supply_frame", side_effect=[dict(state=self.state), ValueError("OCR")]):
+            stop(live)
+            self.assertIsNone(view.take_observation(live, stop(live)))
+
+    def test_session_or_device_changed_after_scan(self):
+        for key, value in (("session","other"), ("token","127.0.0.1:16416"), ("start","attach"),
+                           ("commander","other"), ("modeId",None)):
+            with self.subTest(key=key), patch.object(fast, "_supply_frame", return_value=dict(state=self.state)):
+                live = session()
+                row = stop(live)
+                live.req[key] = value
+                self.assertIsNone(view.take_observation(live, row))
 
 
 def frames():
@@ -166,7 +250,7 @@ def frames():
         assert callback.calls == 1
         return callback
 
-    observations, times = [], []
+    observations, times, confirmed, partial = [], [], 0, 0
     for file, timer, sold in zip(sources, (20, 15), (set(), {0, 3})):
         image = decode_frame(file)
         callback = scan(image)
@@ -175,6 +259,10 @@ def frames():
         retry = _supply_frame(NS(tasker=tasker,reader=reader,guard=NS(pc=False)))
         assert retry["state"]["equipmentOffers"] == [] and not retry["grid"]
         assert retry["peerSupply"] == callback.result
+        live = session(tasker=tasker, reader=reader)
+        row = stop(live)
+        assert row["error"].startswith("道具补给由队友决策中") and view.take_observation(live, row).fresh()
+        confirmed += 1
         observations.append(callback.result)
         times.append(callback.elapsed)
         for y, x, h, w in ((20, 166, 65, 183), (42, 975, 31, 107), (20, 1130, 60, 75),
@@ -182,11 +270,16 @@ def frames():
             hidden = image.copy()
             hidden[y:y+h, x:x+w] = 0
             assert scan(hidden).result is None, (file.name, y, x)
+            if (y, x) == (424, 961):  # One unreadable name on the original six-card page.
+                row = stop(live)
+                assert row["error"] == view.HANDOFF and view.take_observation(live, row).fresh()
+                partial += 1
     for file in negatives:
         assert scan(decode_frame(file, pc=file == negatives[-1])).result is None, file.name
     assert controller.inputs == 0
     report = dict(offline=True, verifiedLive=False, deviceInputs=controller.inputs, canClick=False,
                   observations=observations, observedMs=times, rejectedFrames=len(negatives),
+                  confirmedHandoffs=confirmed, partialOcrHandoffs=partial,
                   rejectedOcclusions=12, rejectedPolarityConflicts=4,
                   sourceHashes={f.name: sha256(f.read_bytes()).hexdigest() for f in sources+negatives})
     out.mkdir(parents=True, exist_ok=True)

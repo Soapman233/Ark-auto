@@ -21,22 +21,26 @@ class _NoPurchaseInput(RuntimeError):
 class _SelectedOnly(RuntimeError):
     """A unique, successful card tap; no purchase confirmation was sent."""
 
-    def __init__(self, purchase, reward):
+    def __init__(self, purchase, reward, *, blocked=False):
         super().__init__(f"Purchase confirmation did not open for engine slot {purchase['slot']}; "
                          "no confirmation sent")
         self.purchase, self.reward = purchase, reward
+        self.blocked = blocked
 
 
 def _selected(job, order, completed_data, *, pc=False):
     if job.succeeded is not True or len(job.nodes) not in (4, 5):
         return None
     nodes = list(job.nodes)
+    blocked = nodes[-1].name == "Desktop.ShopBlocked"
+    if blocked and (len(nodes) != 4 or getattr(order, "_shop_blocked", None) is not True):
+        return None
     if len(nodes) == 5:
         empty = nodes.pop(3)
         if empty.name or empty.completed or empty.action is not None or empty.recognition is not None:
             return None
     expected = (*_SHOP_PREFLIGHT[:2], ("Shop.BuySlot", "LongPress" if pc else "Click"),
-                ("Shop.ConfirmationUnavailable", "StopTask"))
+                ("Desktop.ShopBlocked" if blocked else "Shop.ConfirmationUnavailable", "StopTask"))
     for node, (name, action) in zip(nodes, expected):
         if (node.name != name or node.completed is not True or node.recognition is None
                 or getattr(node.action, "success", None) is not True
@@ -160,7 +164,8 @@ def _install(bridge, shop, guard, *, pc=False):
         if order is not None:
             purchase = _selected(job, order, shop.completed_data, pc=pc)
             if purchase:
-                raise _SelectedOnly(purchase, order.reward_kind is not None)
+                raise _SelectedOnly(purchase, order.reward_kind is not None,
+                                    blocked=job.nodes[-1].name == "Desktop.ShopBlocked")
         # A text-only "purchase did not complete" can also follow a confirmed
         # click. Only this exact, input-free trace permits a fresh shop query.
         if name == "Shop.Buy" and _unsent(job):

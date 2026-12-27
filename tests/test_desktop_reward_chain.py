@@ -157,6 +157,26 @@ class Chain(unittest.TestCase):
                     self.assertIsNone(app._desktop_reward)
         self.assertEqual(self.send.call_count,8)
 
+    def test_mixed_transition_does_not_clear_previous_free_offer(self):
+        a = self.cases[0]
+        for device in ("pc","adb"):
+            for lingering in (False, True):
+                app=Session(a,device)
+                app.submit(a,self.send)
+                mixed=paid(a[1])
+                mixed["self"]["shop"]["slots"].extend(deepcopy(a[1]["self"]["shop"]["slots"]))
+                clean=paid(a[1])
+                if lingering:
+                    with self.assertRaisesRegex(RuntimeError,"换页"):
+                        app.read_next((mixed,29),(mixed,28))
+                    self.assertTrue(app._joint_reward_chain["verified"])
+                else:
+                    self.assertIs(app.read_next((mixed,29),(clean,28)),clean)
+                    self.assertIsNone(app._joint_reward_chain)
+                self.assertEqual(app.reads,2)
+                self.assertEqual(app.record_gain.call_count,1)
+        self.assertEqual(self.send.call_count,4)
+
     def test_persistent_stale_and_partial_page_hold(self):
         a,b = self.cases[:2]
         partial = deepcopy(a[1])

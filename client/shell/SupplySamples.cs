@@ -67,6 +67,7 @@ internal sealed partial class Controller
                        accepted["sample"]?.ToString()!=id||accepted.Count!=3)
                         throw new IOException("无法核实本局采样许可，未开始采样。");
                     ticket.Verify(root);
+                    handshake.Token.ThrowIfCancellationRequested();
                 }
                 // The pipe remains open until stop, exit or parent shutdown.
                 cancel.Token.ThrowIfCancellationRequested();

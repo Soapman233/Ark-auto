@@ -1950,7 +1950,7 @@ def _prep_intervals(rows, ready_start):
 
 def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures=(), require_candidates=False,
            require_identity=False, style_id=None, native_ready=None, strict_ready=False, strict_shop=False,
-           strict_timeline=False, check_click_window=False, check_origin=False):
+           strict_timeline=False, check_click_window=False, check_origin=False, require_verified_at=False):
     errors = set()
     rows = [r for r in records if r.get("round") == rnd]
     if not _facing_evidence(rows):
@@ -2062,8 +2062,14 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
         errors.add("readyCommand")
     timing = obj(start.get("readyTiming"))
     before, elapsed = timing.get("beforeSec"), timing.get("elapsedMs")
-    at, reported = start.get("t"), row.get("t")
+    logged, reported = start.get("t"), row.get("t")
+    # elapsedMs ends at receipt verification. Logging latency must not
+    # increase the reserve at the native click or confirmation.
+    at = timing.get("verifiedAt") if require_verified_at else logged
     valid = epoch(at) and epoch(reported) and number(before) and positive(elapsed)
+    if require_verified_at and starts and not (valid and epoch(logged) and at <= logged <= reported):
+        valid = success = False
+        errors.add("readySequence")
     if strict_ready and valid and (limit is None or before > limit):
         errors.add("clockMismatch")
     if "initialBeforeSec" in timing:
@@ -2096,11 +2102,11 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
             errors.add("lateReady")
         if before > 600 or (number(row.get("timeLeftSec")) and before > row["timeLeftSec"] + .1):
             errors.add("clockMismatch")
-        if at > reported or rows.index(start) >= rows.index(row):
+        if logged > reported or rows.index(start) >= rows.index(row):
             errors.add("receiptOrder")
         # Maa stores local wall time with millisecond precision. Keep the
         # tolerance small enough that a different tap cannot fill a gap.
-        matched = [x for x in clicks if at-elapsed/1000-.05 <= x <= at+.05]
+        matched = [x for x in clicks if ready_start-.05 <= x <= at+.05]
         # The second HUD check can only shorten the original clock. Its
         # recorded budget starts before the physical click. Even granting
         # that entire interval after the click must cover the boundary.
@@ -2129,7 +2135,7 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
     layout = None
     if early:
         if len(early) == 1 and early[0] is row and success and valid:
-            layout = _early_layout(row, records, gestures, at-elapsed/1000, before)
+            layout = _early_layout(row, records, gestures, ready_start, before)
         if not layout:
             errors.add("earlyLayout")
     return dict(round=rnd, actions=len(prep), deployed=deployed, lastObservedDeployment=last_deployed,
@@ -2457,7 +2463,7 @@ def audit_session(directory, *, seen_commands=None):
                      require_identity=release >= (0, 4, 8), style_id=style_id, native_ready=native_ready,
                      strict_ready=release >= (0, 6, 1), strict_shop=release >= (0, 6, 2),
                      strict_timeline=strict_timeline, check_click_window=release >= (0, 6, 3),
-                     check_origin=strict_origin)
+                     check_origin=strict_origin, require_verified_at=release >= (0, 7, 1))
               for n in sorted(set(ordered))]
     if timeline is not None:
         if check_sales:

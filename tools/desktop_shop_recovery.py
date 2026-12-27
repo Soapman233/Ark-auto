@@ -112,6 +112,8 @@ def recover_selected(live, error, guard):
     window = full_window(live)
     result = dict(reason=key[-1], command=live.command, selected=purchase, slotMap=mapping,
                   inputReplayed=False, confirmationSent=False, verifiedBoard=verified, fullWindow=window)
+    if getattr(error, "blocked", False) is True:
+        result["shopBlocked"] = True
     if not reward and live._shop_copies:
         result["copyOffers"] = [_offers(v) for v in (live.observed, live.model_state, first)]
     left = _remaining(live, guard)
@@ -308,7 +310,7 @@ def _rescan_conflicts(live, before, view, result):
                 live._reserve_origins = origins
 
 
-def _reserve_pair(live, view):
+def _reserve_pair(live, view, read_plan=None):
     """Snapshot only an existing disputed normal pair, never a prior turn's plan."""
     origins=getattr(live,"_reserve_origins",None)
     conflicts=getattr(live,"core_conflicts",None)
@@ -337,12 +339,19 @@ def _reserve_pair(live, view):
             or any(p.get("kind")!="chess" or p.get("items")!=[] or conflicts[p["uid"]]!=name
                    or origins.get(p["uid"])!=origin for p in pair)):
         return None
-    return origin,state.round,state.stage_id,state.actions,live.style["id"],before,pair
+    grant=None
+    if (state.mode_id=="mode_multi_funny" and state.band_id=="band_jesica"
+            and state.holdings_round==state.round-1
+            and (read_plan is None or read_plan[0]==state.holdings_round)):
+        # The rightmost free slot must be determined before reconciliation.
+        from harness.runtime.prep_holdings import scheduled_rack_slot
+        grant=scheduled_rack_slot(live.track,state.band_id,state.round)
+    return origin,state.round,state.stage_id,state.actions,live.style["id"],before,pair,grant
 
 
 def _carry_pair(live,view,baseline,result):
     """Retain ambiguity across one atomic hand + field read, not a transaction."""
-    origin,rnd,stage,actions,style,before,pair=baseline
+    origin,rnd,stage,actions,style,before,pair,grant=baseline
     tracker,game,mode,band,name=origin
     state=live.state
     if (tracker is not live.track or (game,mode,band,rnd,stage,actions,style)!=(
@@ -353,7 +362,7 @@ def _carry_pair(live,view,baseline,result):
             or view["match"].get("round")!=rnd or view["match"].get("stageId")!=stage):
         return
     after=tracker.to_screen(include_overflow=True)["self"]
-    if (len(after["hand"])!=10 or before["board"]!=after["board"] or before["temp"]!=after["temp"]
+    if (len(after["hand"])!=10 or before["board"]!=after["board"]
             or any(old and new and old!=new for old,new in zip(before["hand"],after["hand"]))):
         return
     def held(roster):
@@ -367,6 +376,22 @@ def _carry_pair(live,view,baseline,result):
     current={p["uid"]:p for p in new}
     lost=previous.keys()-current.keys()
     added=current.keys()-previous.keys()
+    if before["temp"]!=after["temp"]:
+        if (not grant or live.gd.mode_id!=mode or view["self"].get("bandId") not in (None,band)
+                or view.get("config",{}).get("modeId") not in (None,mode)
+                or result["reads"].get("temp")!="scheduled fixed equipment"
+                or len(before["temp"])!=5 or len(after["temp"])!=5):
+            return
+        slot,item_id=grant
+        reward=after["temp"][slot]
+        if (result.get("rackSlots")!=[slot] or before["temp"][slot] is not None
+                or not reward or reward.get("kind")!="item" or reward.get("id")!=item_id
+                or reward.get("items")!=[] or reward.get("boughtRound")
+                or reward["uid"]<=max(previous) or reward["uid"] in live.core_conflicts
+                or any(a!=b for i,(a,b) in enumerate(zip(before["temp"],after["temp"])) if i!=slot)):
+            return
+        # Ignore only this verified addition. Keep the item in the actual ledger.
+        added.remove(reward["uid"])
     if (lost!={p["uid"] for p in pair} or len(added)!=2 or min(added)<=max(previous)
             or any(previous[u]!=current[u] for u in previous.keys() & current.keys())
             or any(live.core_conflicts.get(u)!=name or live._reserve_origins.get(u)!=origin for u in lost)
@@ -432,7 +457,7 @@ class ShopRecovery:
     def refresh_holdings(self, s, board, **kwargs):
         desktop_shop_field.invalidate(self)
         if self._shop_rescan is None:
-            pair=_reserve_pair(self,s)
+            pair=_reserve_pair(self,s,kwargs.get("read_plan"))
             result=super().refresh_holdings(s,board,**kwargs)
             if pair:
                 _carry_pair(self,s,pair,result)

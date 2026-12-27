@@ -34,6 +34,21 @@ internal sealed class SupplyHandoff
         return new(session,client,build,pid,marker);
     }
 
+    // An approved marker is parked during the run and restored before the exit
+    // snapshot. A stop seen even once invalidates this run's permission.
+    internal void ObserveStops(JsonObject locks,bool active,string run)
+    {
+        if(consumed)return;
+        var expected=active?null:markerVersion;
+        if(!Is(locks,"adb",expected!=null)||!locks.ContainsKey("adbVersion")||
+           (expected==null?locks["adbVersion"]!=null:!Is(locks,"adbVersion",expected))){
+            consumed=true;
+            return;
+        }
+        try { consumed=StopIdentity.Read(Path.Combine(run,"STOP"))!=null; }
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException){consumed=true;}
+    }
+
     // The observed time is the original equipment stop, not the last status poll.
     bool Fresh(long now)=>observed>0&&now>=observed&&now-observed<=8000;
 
