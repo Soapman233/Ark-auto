@@ -114,7 +114,8 @@ class JointReview(unittest.TestCase):
             changes = [dict(style=s) for s in ("unknown", "meter", "limit", "court", "assist", "victoria", "", [])]
             changes += [{key: True} for key in ("squad10", "alliance13", "reverse", "allowPivot", "preferReward")]
             changes += [{key: ""} for key in ("round", "commander", "modeId", "stageId")]
-            changes += [dict(reverse=0), dict(squad10="false"), dict(token="127.0.0.1:16416"), dict(start="attach")]
+            changes += [dict(reverse=0), dict(squad10="false"), dict(boardEvidence="true"),
+                        dict(token="127.0.0.1:16416"), dict(start="attach")]
             for change in changes:
                 with self.subTest(change=change):
                     middle.write_text(json.dumps(dict(original, **change)), encoding="utf8")

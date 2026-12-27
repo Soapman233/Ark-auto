@@ -16,7 +16,8 @@ from desktop_briefing import STANDARD
 
 
 def sample():
-    return NS(req=dict(start="jointBriefing", device="adb", mode="joint", token="127.0.0.1:16384"),
+    return NS(req=dict(start="jointBriefing", device="adb", mode="joint", token="127.0.0.1:16384",
+                       style="leithanien", allowPivot=False, preferReward=False, boardEvidence=False),
               state=NS(pending_opening={"modeId": STANDARD}, mode_id=STANDARD, band_id=None, round=None),
               facts=dict(start="current", multi=True, noMode=False, noBand=True,
                          jointOpening=True, phaseNode="Multi.StrategyTurn"),
@@ -24,6 +25,13 @@ def sample():
 
 
 class JointDraftTests(unittest.TestCase):
+    def test_legacy_court_cannot_arm_standard_opening(self):
+        live = sample()
+        live.req["style"] = "court"
+        with self.assertRaisesRegex(ValueError, "灵巧"):
+            opening.joint_commander(live)
+        self.assertFalse(getattr(live, "_joint_commander_attempted", False))
+
     def test_only_confirmed_joint_opening(self):
         opening._check(sample())
         for field, changes in (
@@ -127,6 +135,8 @@ class JointDraftTests(unittest.TestCase):
 
 
 def replay():
+    if not __debug__:
+        raise RuntimeError("Run with assertions enabled")
     kit = APP / ".runtime/ark-full/ArkHarness"
     sys.path.insert(0, str(kit))
     os.environ["PATH"] = str(kit / "runtime") + os.pathsep + os.environ["PATH"]
@@ -193,7 +203,6 @@ def replay():
             self.events, self.primary_poll = Mock(), None
             self.log, self.save = Mock(), Mock()
             self.controller, self.report = ctrl, Mock()
-            self.req["style"] = "court"
             self.catalog = json.loads(STYLES.read_text(encoding="utf-8-sig"))
             self.style = select_style(self.req, self.catalog)
             self.a, self.log_dir = a, Path(tmp)
@@ -209,7 +218,7 @@ def replay():
             return super().io_phase_entry(entry, bounded)
 
     ctrl = Static(frame("select"))
-    ctrl.set_screenshot_use_raw_size(True)
+    assert ctrl.set_screenshot_use_raw_size(True)
     assert ctrl.post_connection().wait().succeeded
     install_checks(sample().guard)
     with (tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp,
@@ -236,13 +245,16 @@ def replay():
         desktop_briefing.wait_for_briefing(live, timeout=3)
         assert live_bridge.dispatch(live, "Live.Step", live.facts) == "Live.Yield"
         assert live.facts["phaseNode"] == "Scene.Preparation"
+        assert ctrl.kind == "r1" and live.observe() == "preparation"
+        hud = live._observation
+        assert hud["round"] == 1 and hud["canReady"] is True and hud["prepSeconds"] == 58
         assert live.state.band_id == live.command_band() == "band_amiya"
         assert live.state.pending_opening is None
-        assert live.req["style"] == "court" and "skillfulShip" in live.gd.mode_inactive_bonds
+        assert live.req["style"] == "leithanien" and "skillfulShip" in live.gd.mode_inactive_bonds
         assert live.style["id"] == "leithanien" and live.style["main"] == "lethaniaShip"
         note, choice = (call.kwargs for call in live.report.write.call_args_list[-2:])
-        assert note["requestedStyle"] == "court" and note["style"] == "leithanien"
-        assert "灵巧" in note["styleFallbackReason"]
+        assert note["requestedStyle"] == note["style"] == "leithanien"
+        assert note["styleFallbackReason"] is None
         assert choice["preferredCommander"] == "band_jesica" and choice["commander"] == "band_amiya"
         assert "杰西卡" in choice["commanderFallbackReason"]
         assert [tap[0] for tap in ctrl.taps] == ["rq", "select", "commander"] + ["squad2"] * 3
@@ -250,7 +262,12 @@ def replay():
         assert 780 < ctrl.taps[3][1] < 925 and 1030 < ctrl.taps[4][1] < 1180
         assert ctrl.taps[5][2] > 600
         print("Live.Step -> Live.Yield", live.state.band_id, live.state.incomplete_bonds, ctrl.taps,
-              note["styleFallbackReason"], "->", live.style["id"])
+              note["requestedStyle"], "->", live.style["id"])
+        summary = dict(offline=True, verifiedLive=False, deviceInputs=0, source="MuMu",
+                       phase=live.facts["phaseNode"], round=hud["round"], prepSeconds=hud["prepSeconds"],
+                       style=live.style["id"], modeId=live.state.mode_id,
+                       preferredCommander=choice["preferredCommander"], commander=live.state.band_id,
+                       virtualInputs=[k for k, _, _ in ctrl.taps])
         ctrl.taps = []
         ctrl.goto("sready")
         assert not run(session.tasker, "Entry.LiveSquad", {"Entry.LiveSquad": dict(timeout=50)}).succeeded
@@ -292,6 +309,11 @@ def replay():
             opening.joint_commander(live)
         assert len(ctrl.taps) == 1 and live.state.band_id is None
         print("Stopped before submit", ctrl.taps)
+        if output := os.environ.get("ARK_EVIDENCE_OUTPUT"):
+            folder = Path(output) / "opening"
+            folder.mkdir(parents=True, exist_ok=True)
+            name = "source.json" if APP == ROOT else "bundle.json"
+            (folder / name).write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

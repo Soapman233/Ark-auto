@@ -1240,6 +1240,11 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
     before, elapsed = timing.get("beforeSec"), timing.get("elapsedMs")
     at, reported = start.get("t"), row.get("t")
     valid = epoch(at) and epoch(reported) and number(before) and positive(elapsed)
+    if "initialBeforeSec" in timing:
+        initial = timing["initialBeforeSec"]
+        if (not number(initial) or not number(before) or not before <= initial <= 600
+                or (number(row.get("timeLeftSec")) and initial > row["timeLeftSec"] + .1)):
+            errors.add("clockMismatch")
     ready_start = at-elapsed/1000 if valid else None
     _clock_evidence(rows, ready_start, before, errors, require_proof, prep_limit(mode, rnd))
     # A re-scan/re-decision is an input to Ready, never an event after it.

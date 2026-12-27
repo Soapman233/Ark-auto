@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace as NS
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLE = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", ROOT)).resolve()
@@ -47,6 +47,12 @@ class _NativeStub:
 
 
 class Session(Replay, _NativeStub):
+    def flow(self, *args, **kwargs):
+        # Replay.select uses a synthetic clock starting at zero. Keep its
+        # relative deadline in the same time domain through native dispatch.
+        with patch("desktop_worker.time.perf_counter", return_value=.5):
+            return super().flow(*args, **kwargs)
+
     def dispatch(self):
         result = self.flow("ready-battle", expected_round=self.state.round)
         self.log(dict(self.row, result=result))

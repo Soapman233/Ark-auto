@@ -148,6 +148,7 @@ def assess(folder, version, build=None, *, check_entry=False):
                 # These switches are either omitted or JSON false in a real request.
                 supported = (report["modeId"] == STANDARD and requested(request)
                              and request.get("style") in playable
+                             and type(request.get("boardEvidence", False)) is bool
                              and all(request.get(k) is None for k in ("round","commander","modeId","stageId"))
                              and all(request.get(k, False) is False for k in
                                      ("squad10","alliance13","reverse","allowPivot","preferReward")))

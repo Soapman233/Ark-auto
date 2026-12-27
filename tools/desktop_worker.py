@@ -446,6 +446,7 @@ class DesktopLive(PrepLink):
     clock = None
     _uncertain_attach_round = None
     _ready_started = None
+    _ready_timing = None
     _defer_core_guard = False
     _briefing_armed = False
 
@@ -608,7 +609,8 @@ class DesktopLive(PrepLink):
             desktop_final_guard.observe(self, row)
         if row.get("decision") == "starting battle" and self._ready_started:
             start, left = self._ready_started
-            row["readyTiming"] = dict(beforeSec=left, elapsedMs=round((time.perf_counter()-start)*1000))
+            row["readyTiming"] = self._ready_timing or dict(
+                beforeSec=left, elapsedMs=round((time.perf_counter()-start)*1000))
         if row.get("decision") == "prep" and row.get("state") and "result" in row:
             check = diagnostics.purchase_summary(self.style, row, self.gd.raw["chess"])
             disabled = row["state"].get("match", {}).get("disabledBonds")
@@ -650,6 +652,23 @@ class DesktopLive(PrepLink):
                     or type(result.get("startedRound")) is not int or result["startedRound"] != expected
                     or not proof or proof["round"] != expected or (self.state.game, self.state.round) != key):
                 raise RuntimeError("本轮多人就绪回执无效")
+            # Use the same timestamp for accepting a receipt and logging it.
+            # A shorter HUD budget must also reach the report and offline audit.
+            deadline = session.desktop_ready_deadline
+            now = time.perf_counter()
+            if deadline is not None and not now + .001 <= deadline:
+                raise RuntimeError("多人就绪回执超时，未能核实本轮就绪，不重复提交")
+            if self._ready_started:
+                start, initial = self._ready_started
+                elapsed = round((now-start)*1000)
+                budget = initial
+                if initial is not None and deadline is not None:
+                    budget = min(initial, round(deadline-start, 3))
+                if budget is not None and round(budget*1000) <= elapsed:
+                    raise RuntimeError("多人就绪回执超时，未能核实本轮就绪，不重复提交")
+                self._ready_timing = dict(beforeSec=budget, elapsedMs=elapsed)
+                if initial != budget:
+                    self._ready_timing["initialBeforeSec"] = initial
             if self.squad10 is not None:
                 self.squad10.ready(self,expected)
             self._desktop_verified_ready = (self.state.game, self.state.mode_id, expected)
@@ -690,6 +709,7 @@ class DesktopLive(PrepLink):
             return super().ready_battle(replay_state, screen_tasks=screen_tasks)
         finally:
             self._ready_started = None
+            self._ready_timing = None
 
     def io_decide(self):
         self._desktop_decide()

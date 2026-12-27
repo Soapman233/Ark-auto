@@ -294,6 +294,11 @@ class AuditTests(unittest.TestCase):
 
     def test_ready_hud_budget_can_shorten_but_cannot_extend_the_deadline(self):
         s = self.with_ready_identity(self.example("click-window",scan=False), "v0.5.4")
+        timing = s.rows[3]["readyTiming"]
+        for initial in (None, True, 37, 601, "38"):
+            timing["initialBeforeSec"] = initial
+            self.assertIn("clockMismatch", s.run()["rounds"][0]["flags"])
+        del timing["initialBeforeSec"]
         proof = s.rows[4]["result"]["ready"]["readyProof"]
         proof.update(hudSeconds=[39,39],clickBudgetMs=38900)
         self.assertIn("clockMismatch",s.run()["rounds"][0]["flags"])

@@ -650,6 +650,9 @@ def _install_ready(flow, guard):
         closed_at = None
         hud_seconds = []
         click_budget = prep_started = next_prep = None
+        # Consuming a prompt with no readable round clears verified. Keep
+        # the original click identity and deadline independent of that flag.
+        click_task = terminal_deadline = None
         mode = (getattr(owner.state, "mode_id", None) if waiting
                 else getattr(session, "desktop_ready_mode", None))
         deadline = getattr(session, "desktop_ready_deadline", None) if joint else None
@@ -665,14 +668,22 @@ def _install_ready(flow, guard):
                     from secrets import token_hex
                     nested_marker = token_hex(16)
 
+        def check_terminal():
+            if (deadline is None or terminal_deadline is None
+                    or not perf_counter() + .001 <= min(deadline, terminal_deadline)):
+                raise RuntimeError("多人就绪回执超时，未能核实本轮就绪，不重复提交")
+
         def check(context, argv):
             nonlocal rejected, verified, proof, closed_at, deadline, click_budget, prep_started, next_prep
+            nonlocal click_task, terminal_deadline
             kind = json.loads(argv.custom_recognition_param)
             if (joint or waiting) and kind == _READY_ABORT:
                 if rejected is None:
                     try:
                         guard()
-                        if not verified:
+                        if joint and click_task is not None:
+                            check_terminal()
+                        elif not verified:
                             _ready_window(deadline, 3)
                             if closed_at is not None and perf_counter()-closed_at > 1.25:
                                 if not waiting or any(flow.Frame(context, argv.image).hit(_WAIT_PANELS[n]) for n in closed):
@@ -725,6 +736,9 @@ def _install_ready(flow, guard):
             if joint and kind == desktop_ready.PROOF:
                 try:
                     guard()
+                    if click_task is None or argv.task_detail.task_id != click_task:
+                        raise RuntimeError("多人就绪回执任务已变化，不重复提交")
+                    check_terminal()
                     elapsed = (perf_counter()-verified[1] if verified and verified[0] == argv.task_detail.task_id
                                else None)
                     proof = desktop_ready.observe_boundary(flow, context, argv, expected,
@@ -734,6 +748,7 @@ def _install_ready(flow, guard):
                     _joint_mode(flow.Frame(context, argv.image), mode)
                     if len(hud_seconds) != 2 or click_budget is None:
                         raise RuntimeError("多人就绪缺少两次倒计时核对")
+                    check_terminal()
                     proof.update(modeId=mode, hudSeconds=list(hud_seconds), clickBudgetMs=click_budget)
                 except Exception as exc:
                     # This terminal has no action. Exit the poll immediately,
@@ -751,6 +766,7 @@ def _install_ready(flow, guard):
                 guard()
                 _ready_window(deadline, 3)
                 if joint:
+                    confirming = len(hud_seconds) == 2
                     # Nested Maa tasks expose the *outer* task detail, often
                     # without nodes. Track the two Rest.Active checks here;
                     # receipt() still requires actual, ordered native nodes.
@@ -801,6 +817,8 @@ def _install_ready(flow, guard):
                                                         nested_marker=nested_marker):
                     guard()
                     _ready_window(deadline, 3)
+                    if joint:
+                        terminal_deadline = perf_counter() + desktop_ready.TERMINAL_TIMEOUT_MS / 1000
                     verified = None
                     # Keep the actual readyRound from ClickReady in the native
                     # receipt. This callback attests only to prompt continuity.
@@ -808,6 +826,10 @@ def _install_ready(flow, guard):
                 if not result or result.detail.get("readyRound") != expected:
                     raise RuntimeError("Ready round changed or unreadable")
                 verified = argv.task_detail.task_id, perf_counter()
+                if joint and len(hud_seconds) == 2:
+                    if not confirming:
+                        click_task = verified[0]
+                    terminal_deadline = verified[1] + desktop_ready.TERMINAL_TIMEOUT_MS / 1000
                 return result
             except Exception as exc:
                 # Maa callbacks cannot reliably propagate Python exceptions.
@@ -842,7 +864,10 @@ def _install_ready(flow, guard):
                     owner._desktop_after_battle = next_prep
             if joint:
                 guard()
-                session.desktop_ready_proof = desktop_ready.receipt(flow, result, proof, expected)
+                receipt = desktop_ready.receipt(flow, result, proof, expected)
+                check_terminal()
+                session.desktop_ready_deadline = deadline
+                session.desktop_ready_proof = receipt
             return result
         finally:
             nav.analyze = analyze

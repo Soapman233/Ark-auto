@@ -1,9 +1,9 @@
 # Validate the exact single-file release using an isolated offline extraction.
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$name='ArkAuto-Joint059-Alliance13-win-x64'
+$name='ArkAuto-Joint060-Alliance13-win-x64'
 $exe="$root/dist/$name.exe"
-$replaysDir="$root/runs/desktop/assessment059"
+$replaysDir="$root/runs/desktop/assessment060"
 $output="$replaysDir/bundle"
 $null=New-Item -ItemType Directory -Path $output -Force
 $check=New-Item -ItemType Directory -Path "$root/.runtime/verify-alliance-$([guid]::NewGuid().ToString('N'))"
@@ -40,7 +40,7 @@ try {
         $modules.Name -notcontains 'desktop_final_guard.py' -or
         $modules.Name -notcontains 'desktop_reverse.py' -or
         $modules.Name -notcontains 'desktop_tactic_clock.py' -or
-        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.5.9') {throw 'Wrong build or missing recovery module'}
+        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.6.0') {throw 'Wrong build or missing recovery module'}
     foreach ($module in 'supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
                         'mumu_supply_view','mumu_supply_policy','phase_watch') {
         if ($modules.Name -notcontains "desktop_$module.py") {throw "Missing desktop_$module.py"}
@@ -58,6 +58,7 @@ try {
     }
     $startedAt=[DateTime]::UtcNow
     $tests=@(
+        'ready_deadline','opening','opening --frames',
         'phase_watch','phase_watch --frames','mumu_supply_view','mumu_supply_view --frames',
         'mumu_supply_policy','mumu_supply_policy --policy',
         'supply_view','supply_view --frames','supply_confirm','supply_confirm --frames',
@@ -93,8 +94,17 @@ try {
     $peerFile="$replaysDir/mumu-supply/bundle.json"
     $maskFile="$replaysDir/mumu-supply/policy-bundle.json"
     $phaseFile="$replaysDir/mumu-phase/bundle.json"
-    foreach ($file in $peerFile,$maskFile,$phaseFile) {
+    $openingFile="$replaysDir/opening/bundle.json"
+    foreach ($file in $peerFile,$maskFile,$phaseFile,$openingFile) {
         if ((Get-Item -LiteralPath $file).LastWriteTimeUtc -lt $startedAt) {throw "Stale MuMu evidence $file"}
+    }
+    $opening=Get-Content -Encoding utf8 -Raw -LiteralPath $openingFile|ConvertFrom-Json
+    if ($opening.offline -ne $true -or $opening.verifiedLive -ne $false -or $opening.deviceInputs -ne 0 -or
+        $opening.source -ne 'MuMu' -or $opening.modeId -ne 'mode_multi_funny' -or
+        $opening.style -ne 'leithanien' -or $opening.commander -ne 'band_amiya' -or
+        $opening.phase -ne 'Scene.Preparation' -or $opening.round -ne 1 -or $opening.prepSeconds -ne 58 -or
+        ($opening.virtualInputs -join ',') -ne 'rq,select,commander,squad2,squad2,squad2') {
+        throw 'MuMu offline briefing replay incomplete'
     }
     $peers=Get-Content -Encoding utf8 -Raw -LiteralPath $peerFile|ConvertFrom-Json
     $masks=Get-Content -Encoding utf8 -Raw -LiteralPath $maskFile|ConvertFrom-Json
@@ -225,6 +235,7 @@ try {
         budgetIntervals=($budget.pc.intervals+$budget.mumu.intervals);budgetUnderpriced=($budget.pc.underpriced+$budget.mumu.underpriced)
         sequenceCases=$sequence.synthetic.Count;sequenceFalseAccepts=$sequence.falseAccepted;historicalNativeOnly=$sequence.nativeOnly.Count
         probeMatched=$probe.matched;probeCpuMs=$probe.cpuTotalMs;probeMedianMs=$probe.medianMs.elapsedMs
+        checks=$tests.Count;mumuOpeningSeconds=$opening.prepSeconds;mumuOpeningVirtualInputs=$opening.virtualInputs.Count
         mumuPhaseCases=@($phase.cases.psobject.Properties).Count
         mumuPeerFrames=$peers.observations.Count;mumuOfflineMasks=$masks.cases.Count;mumuOwnChoiceVerified=$false
         supplyActualFrames=$flow.actualFrames;supplyReadings=$view.reads.Count;supplyRejections=$view.negatives.Count

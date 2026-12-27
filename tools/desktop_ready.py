@@ -2,6 +2,7 @@
 
 PROOF = "desktopJointReady"
 TERMINAL = "Battle.ReadySubmitted"
+TERMINAL_TIMEOUT_MS = 5500
 SIGNALS = ("Battle.MultiReadyWaiting", "Battle.InProgress", "Battle.LeaderActive", "Battle.JointDefense")
 
 
@@ -15,7 +16,7 @@ def require_proof(options):
     # An existing prompt is not ours. Finish without confirming it.
     options["Battle.ResumeReady"] = dict(action="DoNothing", next=[], post_delay=0)
     for key in ("Battle.ClickReady", "Battle.ConfirmReady"):
-        options[key] = {**options.get(key, {}), "timeout": 5500}
+        options[key] = {**options.get(key, {}), "timeout": TERMINAL_TIMEOUT_MS}
 
 
 def observe_boundary(flow, context, argv, expected, *, leader=None, elapsed=None):

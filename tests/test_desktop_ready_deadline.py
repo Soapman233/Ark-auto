@@ -1,0 +1,232 @@
+"""Synthetic MuMu Ready task through the real worker, native adapter and phase gate.
+
+No controller is created. The task runner, clocks and image labels are in memory.
+"""
+from contextlib import contextmanager, ExitStack
+import json
+import os
+from pathlib import Path
+import sys
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", ROOT)).resolve()
+KIT = APP/".runtime/ark-full/ArkHarness"
+sys.path[:0] = [str(APP/"tools"), str(KIT), str(ROOT/"tests")]
+import test_desktop_phase_watch as phases
+import desktop_clock
+import desktop_draft
+import desktop_phase_watch as watch
+import desktop_ready as ready
+import desktop_recovery as recovery
+import desktop_supply
+import desktop_worker as worker
+from harness import live
+from harness.core import checkpoint
+from harness.runtime import end_turn
+from harness.screen import flow, session
+
+
+class Clock:
+    ms = 0
+
+    def perf_counter(self):
+        return 1000.0 + self.ms/1000
+
+    def time(self):
+        return 1_797_863_000 + self.ms/1000
+
+
+class Frame:
+    shape = (720, 1280, 3)
+
+    def __init__(self, rnd, seconds=None):
+        self.rnd, self.seconds = rnd, seconds
+
+    def scene(self):
+        return "battle" if self.seconds is None else "preparation"
+
+    def hit(self, name):
+        if self.seconds is None:
+            return name == "Battle.InProgress"
+        return name in ("Rest.Text", "Prep.ReadyText")
+
+    def text(self, name, **_):
+        return {"Round.Number": f"回合{self.rnd}", "Screen.PrepSeconds": str(self.seconds)}[name]
+
+    def rows(self, name, **_):
+        assert name == "Screen.Mode"
+        return [NS(text="标准模拟", score=.999)]
+
+
+class Bridge(live.Live):
+    """Inject the job at the Maa boundary. Keep run_navigation and receipt intact."""
+    def __init__(self, clock, hud, terminal, rnd, task, completed):
+        src = phases.owner()
+        self.guard, self.req, self.facts, self.gd = src.guard, src.req, src.facts, src.gd
+        self.gd.mode["rounds"]["3"] = dict(prepTime=65)
+        self.a = NS(multi=True, save_battle_layout=False, field_check=False)
+        self.state = checkpoint.GameState(game=7, round=3, mode_id=watch.MODE, stage_id=watch.STAGE)
+        self.save, self.publish, self.boss_clock = Mock(), Mock(), Mock(return_value=None)
+        self.report = worker.Report(None, dict(self.req, session="SYNTHETIC"))
+        self.report.write = Mock()
+        self.clock, self.track = Mock(), NS(deployed_chess_count=lambda: 1)
+        self.calls, self.clicks, self.events = 0, 0, []
+        self.now, self.hud, self.terminal = clock, hud, terminal
+        self.end_round, self.end_task, self.completed = rnd, task, completed
+        self.slots, self.catalog_dir = {"buttons": {}}, None
+        self.nav = NS(active=None)
+        self.tasker = NS(screen_recognizers=NS(_recognizers={"ArkNavigation": self.nav},
+                         bind=self.bind, resource=NS(get_node_data=lambda key: {"next": []})))
+
+    @contextmanager
+    def bind(self, key, recognition):
+        assert key == "ArkNavigation" and self.nav.active is None
+        self.nav.active = recognition
+        try:
+            yield
+        finally:
+            self.nav.active = None
+
+    def log(self, row):
+        self.events.append(row)
+
+    def flow(self, action, *, screen_tasks=None, **kwargs):
+        assert action == "ready-battle" and screen_tasks is None and kwargs["expected_round"] == 3
+        with patch.object(flow, "run_task", self.job), patch.object(flow, "Frame", lambda _, image: image), \
+                patch.object(flow, "recognition_data", lambda data: data):
+            recovery._install_ready(flow, self.guard.check)
+            return super().flow(action, screen_tasks=screen_tasks, **kwargs)
+
+    def job(self, tasker, entry, options):
+        assert entry == "Battle.ReadyBattle" and tasker is self.tasker
+        self.calls += 1
+
+        def invoke(kind, frame, ms, task=77):
+            self.now.ms = ms
+            argv = NS(custom_recognition_param=json.dumps(kind), image=frame, task_detail=NS(task_id=task))
+            return self.nav.active.analyze(None, argv)
+
+        nodes = []
+        for i, name in enumerate(("Battle.ReadyOnce", "Battle.ClickReady")):
+            frame = Frame(3, self.hud[i])
+            invoke("preparation", frame, i*250)
+            observed = invoke("rememberRound", frame, 125 if not i else 500)
+            if not observed:
+                return None
+            nodes.append(NS(name=name, completed=True, recognition=[observed.detail],
+                            action=NS(action="Click" if i else "DoNothing", success=True)))
+        self.clicks += 1
+        assert options["Battle.ClickReady"]["timeout"] == 5500
+        # Explicitly permit a delayed callback in the fake port. The worker must
+        # enforce its own time bound even if Maa reports the terminal as complete.
+        after = Frame(self.end_round)
+        if invoke(recovery._READY_ABORT, after, self.terminal-10, self.end_task):
+            return None
+        if invoke(ready.PROOF, after, self.terminal, self.end_task):
+            nodes.append(NS(name=ready.TERMINAL, completed=True, recognition=[],
+                            action=NS(action="DoNothing", success=True)))
+        if self.completed is not None:
+            self.now.ms = self.completed
+        return session.RunResult(True, tuple(nodes))
+
+
+class Worker(worker.DesktopLive, desktop_draft.JointDraftMixin, desktop_supply.JointSupply, Bridge):
+    multi_modes = live.MULTI_MODES
+
+
+class ReadyDeadline(unittest.TestCase):
+    def run_case(self, *, before=4, hud=(4, 4), terminal=1250, rnd=3, task=77, completed=None,
+                 accepted=False, clicks=1):
+        clock = Clock()
+        with ExitStack() as stack:
+            for mod in (worker, live, checkpoint, end_turn, desktop_clock):
+                stack.enter_context(patch.object(mod, "time", clock))
+            for mod in (watch, recovery):
+                stack.enter_context(patch.object(mod, "perf_counter", clock.perf_counter))
+            w = Worker(clock, hud, terminal, rnd, task, completed)
+            w.start_prep_timer(3, clock.perf_counter(), before)
+            view = dict(config=dict(modeId=watch.MODE), match=dict(stageId=watch.STAGE, round=3),
+                        self=dict(deployCount=1, deployCap=8, board=[dict(kind="chess", uid=2)], canReady=True))
+            report = w.report.doc
+            if accepted:
+                result = w.ready_battle(view)
+                budget_ms = min(round(before*1000), hud[0]*1000, 250+hud[1]*1000)
+                self.assertEqual(result["readyProof"]["clickBudgetMs"], budget_ms-500)
+                self.assertEqual(w._desktop_verified_ready, (7, watch.MODE, 3))
+                self.assertEqual(report["readyRounds"], [3])
+                self.assertEqual(report["timedReady"], 1)
+                self.assertEqual(report.get("unverifiedReady", 0), 0)
+                self.assertEqual([r["decision"] for r in w.events], ["starting battle"])
+            else:
+                with self.assertRaises(RuntimeError):
+                    w.ready_battle(view)
+                self.assertIsNone(getattr(w, "_desktop_verified_ready", None))
+                self.assertEqual(report.get("readyRounds", []), [])
+                self.assertEqual(report.get("timedReady", 0), 0)
+                self.assertNotIn("minReadyMarginSec", report)
+                self.assertEqual(report["unverifiedReady"], 1)
+                self.assertEqual([r["decision"] for r in w.events], ["ready unverified"])
+            self.assertEqual(w._ready_attempt, (7, 3))
+            self.assertIsNone(w.tasker.screen_recognizers.desktop_ready_proof)
+            with self.assertRaisesRegex(RuntimeError, "不重复"):
+                w.flow("ready-battle", expected_round=3)
+            self.assertEqual((w.calls, w.clicks), (1, clicks))
+
+            # Independently present a blank R4 waiting HUD. A failed attempt
+            # cannot bootstrap the real next-preparation handoff.
+            clock.ms += 60000
+            w.state.disarm_prep_clock()
+            w.facts["screen"] = "readyWaiting"
+            w._snapshot_at, w._observation = clock.perf_counter(), phases.waiting(4)
+            with patch.object(watch, "_fresh", side_effect=[phases.prep(), phases.prep(72)]) as fresh:
+                if accepted:
+                    watch.verify_waiting(w)
+                    self.assertEqual(w._desktop_first_prep, (7, watch.MODE, 4, 72))
+                    self.assertEqual(fresh.call_count, 2)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        watch.verify_waiting(w)
+                    fresh.assert_not_called()
+                    self.assertIsNone(w._desktop_first_prep)
+            self.assertEqual(w.state.round, 3)
+            return w
+
+    def test_positive_receipt_uses_earliest_hud_bound(self):
+        for before in (4, 18):
+            with self.subTest(before=before):
+                w = self.run_case(before=before, accepted=True)
+                self.assertEqual(w.report.doc["minReadyMarginSec"], 2.75)
+                timing = w.events[0]["readyTiming"]
+                self.assertEqual((timing["beforeSec"], timing["elapsedMs"]), (4, 1250))
+                if before == 18:
+                    self.assertEqual(timing["initialBeforeSec"], 18)
+
+    def test_original_and_both_hud_deadlines(self):
+        for before, hud, limit in ((4, (21, 21), 4000), (4, (4, 4), 4000),
+                                   (18, (4, 4), 4000), (18, (8, 4), 4250)):
+            for offset in (-1, -.25, 0, 250, 500):
+                with self.subTest(before=before, hud=hud, offset=offset):
+                    w = self.run_case(before=before, hud=hud, terminal=limit+offset, accepted=offset == -1)
+                    if offset == -1:
+                        self.assertEqual(w.report.doc["minReadyMarginSec"], .001)
+
+    def test_click_cutoff_cross_round_and_cross_task(self):
+        for fault in (dict(before=3.5, clicks=0), dict(rnd=4), dict(task=78)):
+            with self.subTest(fault=fault):
+                self.run_case(**fault)
+
+    def test_overlong_task_and_late_completion_do_not_count(self):
+        # ClickReady starts 500 ms after the first HUD, leaving a separate
+        # 5500 ms native timeout even when the HUD gives us 21 seconds.
+        for end in (5999, 5999.75, 6000, 16865):
+            with self.subTest(terminal=end):
+                self.run_case(before=21, hud=(21, 21), terminal=end, accepted=end == 5999)
+        with self.subTest(completed=4500):
+            self.run_case(before=18, terminal=1250, completed=4500)
+
+
+if __name__ == "__main__":
+    unittest.main()
