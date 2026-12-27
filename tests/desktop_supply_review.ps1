@@ -216,6 +216,52 @@ public static class ReviewTests
             return SupplyReviewData.Parse(data,session with{Reads=reads,Saved=input.Length,ElapsedMs=5000});
         }
         bool None(params JsonObject[] entries)=>Review(entries).NextFocus(-1)==-1;
+        JsonObject FullScan(int count) {
+            var result=report.DeepClone().AsObject();
+            var rows=new JsonArray();
+            for(int i=0;i<count;i++){
+                var row=Shot(i+1,500*i,i==0?"conflict":"unknown");
+                row["file"]=$"frame-{i:000}.png";
+                row["promptHint"]=i==0;
+                rows.Add(row);
+            }
+            result["scanMode"]="all";
+            result["saved"]=count;result["reads"]=count;result["reviewed"]=count;
+            result["elapsedMs"]=45000;
+            result["frames"]=rows;
+            return result;
+        }
+        foreach(int count in new[]{1,14,15,90}){
+            var selectedScan=session with{Saved=count,Reads=count,ElapsedMs=45000};
+            var input=FullScan(count);
+            var scan=SupplyReviewData.Parse(input,selectedScan,true);
+            Check(scan.Frames.Length==count&&scan.Summary.Contains("逐帧")&&scan.NextFocus(-1)==0&&
+                  scan.Frames[0].Focus.Contains("确认提示")&&scan.Frames[0].Slots.Contains("无法确认"),
+                  "full scan with manual prompt "+count);
+            Reject("all as quick",()=>SupplyReviewData.Parse(input,selectedScan));
+            void BadScan(string name,Action<JsonObject> change){
+                var copy=input.DeepClone().AsObject();
+                change(copy);
+                Reject(name,()=>SupplyReviewData.Parse(copy,selectedScan,true));
+            }
+            BadScan("missing mode",p=>p.Remove("scanMode"));
+            BadScan("bad mode",p=>p["scanMode"]="All");
+            BadScan("wrong manifest",p=>p["manifestSha"]=other);
+            BadScan("short scan",p=>p["reviewed"]=count-1);
+            BadScan("no prompt flag",p=>p["frames"]![0]!.AsObject().Remove("promptHint"));
+            BadScan("non boolean prompt",p=>p["frames"]![0]!["promptHint"]=1);
+            BadScan("foreign frame",p=>p["frames"]![0]!["session"]=other[..32]);
+            BadScan("unscanned frame",p=>{
+                var row=p["frames"]![0]!;
+                row["phase"]="unscanned";row["label"]="可查看原图";row["promptHint"]=false;
+            });
+            if(count>1)BadScan("prompt outside conflict",p=>p["frames"]![1]!["promptHint"]=true);
+        }
+        Reject("quick as all",()=>SupplyReviewData.Parse(report,session,true));
+        var mixedMode=report.DeepClone().AsObject();
+        mixedMode["scanMode"]=null;
+        Reject("null scanMode on quick",()=>SupplyReviewData.Parse(mixedMode,session));
+        BadFrame("prompt flag on quick",x=>x["promptHint"]=false);
         var a=Shot(1,0,"peer",20,1);
         var b=Shot(2,500,"peer",20,1,4);
         var c=Shot(3,1000,"preparation");

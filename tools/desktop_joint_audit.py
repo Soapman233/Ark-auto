@@ -192,7 +192,7 @@ def _native_ready(actions, done, starts, device, first, last, click, proof, *, d
     for when, node in steps:
         index, name = node["action_id"], node["name"]
         if (index <= prior_id or when < prior_end or node.get("success") is not True
-                or name in ("Battle.ReadyOnce", "Battle.ReadySubmitted") and node["action"] != "DoNothing"
+                or name in ("Battle.ReadyOnce", "Battle.ReadySubmitted") and node.get("action") != "DoNothing"
                 or name in ("Battle.ClickReady","Battle.ConfirmReady") and not _valid_ready_input(name, node, device)
                 or len(done.get(index, ())) != 1 or len(starts.get(index, ())) != 1):
             return None
@@ -251,7 +251,8 @@ def _native_ready(actions, done, starts, device, first, last, click, proof, *, d
 
 
 def native_events(folder, pid, zone, device, errors, window=None, tactics=None, ready=None, supply=None,
-                  *, reject_mumu_supply=False, timeline=None, check_shop_inputs=False, check_sales=False):
+                  *, reject_mumu_supply=False, timeline=None, check_shop_inputs=False, check_sales=False,
+                  check_ready_origin=False):
     """Count actual run_action records. Join lifecycle events only as supporting evidence."""
     clicks, other = [], []
     files = [*folder.glob("maafw*.log"), *folder.glob("maafw*.log.gz")]
@@ -335,6 +336,17 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
                             continue
                         details = json.loads(line.split(b"[result=", 1)[1].rstrip()[:-1])
                         name = details["name"]
+                        if check_ready_origin and window and name in (
+                                "Battle.ClickReady", "Battle.ConfirmReady", "Battle.ResumeReady",
+                                "Multi.LaunchPrivate", "Multi.ReadyGuest"):
+                            when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone).timestamp()
+                            if window[0] <= when <= window[1]:
+                                if name in ("Battle.ClickReady", "Battle.ConfirmReady"):
+                                    repeats = re.findall(rb"\[data\.repeat=([^\]]*)\]", line.partition(b"[result=")[0])
+                                    if repeats and repeats != [b"1"]:
+                                        errors.add("readySequence")
+                                elif details.get("success") is True and details.get("action") == "Click":
+                                    errors.add("readySequence")
                         if in_window and isinstance(name, str) and type(details.get("success")) is bool:
                             observed_action = True
                         if check_input and GESTURES.get(name) in ("sell", "buy", "refresh", "level", "freeze"):
@@ -1938,7 +1950,7 @@ def _prep_intervals(rows, ready_start):
 
 def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures=(), require_candidates=False,
            require_identity=False, style_id=None, native_ready=None, strict_ready=False, strict_shop=False,
-           strict_timeline=False, check_click_window=False):
+           strict_timeline=False, check_click_window=False, check_origin=False):
     errors = set()
     rows = [r for r in records if r.get("round") == rnd]
     if not _facing_evidence(rows):
@@ -1967,6 +1979,12 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
                     and proof["signal"] == "Battle.LeaderActive" and positive(proof.get("leaderSeconds"))
                     and proof["leaderSeconds"] <= 180 and positive(proof.get("transitionMs"))
                     and proof["transitionMs"] <= 2500)
+    if check_origin and ("leaderSeconds" in proof or "transitionMs" in proof):
+        elapsed = obj(start.get("readyTiming")).get("elapsedMs")
+        if (proof.get("roundSource") != "leaderTransition" or not positive(elapsed)
+                or not positive(proof.get("transitionMs")) or proof["transitionMs"] > elapsed):
+            verified = False
+            errors.add("readySequence")
     limit = prep_limit(mode, rnd)
     if attempts and require_identity and (not _ready_identity(proof, mode)
             or strict_ready and (limit is None or proof["hudSeconds"][0] > limit)):
@@ -2132,7 +2150,39 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
                 flags=sorted(errors))
 
 
-def audit_session(directory):
+def _ready_origin(req, status, opening):
+    """The prewarm must have left its wait and reached a real briefing."""
+    owner = req.get("ownerPid")
+    created = req.get("ownerCreatedUtcFileTime")
+    return (status.get("start") == "jointBriefing" and status.get("waitingBriefing") is False
+            and opening.get("screen") == "briefing"
+            and positive(owner) and owner <= 0xffffffff and owner != status.get("pid")
+            and positive(status.get("pid")) and status["pid"] <= 0xffffffff
+            and positive(created) and created <= 0x7fffffffffffffff
+            and not any(key in req for key in ("confirm", "confirmed", "unlock", "stopVersion"))
+            and all(not (record.get("readOnly") is True or record.get("verifiedLive") is False
+                         or record.get("deviceInputs") == 0) for record in (req, status)))
+
+
+def _distinct_ready_nodes(native):
+    """Action, recognition and node IDs identify different records within a tasker."""
+    _, done, starts, _ = native
+    nodes, recos = set(), set()
+    for aid, entries in done.items():
+        if len(entries) != 1 or len(starts.get(aid, ())) != 1:
+            return False
+        _, node, _ = entries[0]
+        start = starts[aid][0][1]
+        nid, rid = node.get("node_id"), node.get("reco_id")
+        if (not positive(nid) or not positive(rid) or nid in nodes or rid in recos
+                or not positive(obj(start.get("parent")).get("id"))):
+            return False
+        nodes.add(nid)
+        recos.add(rid)
+    return True
+
+
+def audit_session(directory, *, seen_commands=None):
     """Measure one session. Never infer a victory or absence of input from a missing file."""
     path = Path(directory)
     raw = path.name == "decisions.jsonl" or (path / "decisions.jsonl").is_file()
@@ -2217,8 +2267,10 @@ def audit_session(directory):
         {"notLive", "notStarted", "sessionMismatch", "matchIdentity", "workerMismatch", "multipleGames"})
     window = (start_t, end_t) if epoch(start_t) and epoch(end_t) else None
     tactic_nodes, supply_nodes = [], []
-    version = str(req.get("clientVersion", "")).lstrip("v").split(".")
-    release = tuple(map(int, version[:3])) if len(version) >= 3 and all(p.isdigit() for p in version[:3]) else ()
+    version = re.fullmatch(r"v?([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})", str(req.get("clientVersion", "")))
+    release = tuple(map(int, version.groups())) if version else ()
+    if not raw and not release:
+        errors.add("buildMismatch")
     native_ready = ([], {}, {}, device) if eligible and release >= (0, 5, 7) else None
     strict_timeline = release >= (0, 6, 2)
     reject_mumu_supply = strict_timeline and device == "adb" and mode_id == "mode_multi_funny"
@@ -2232,6 +2284,9 @@ def audit_session(directory):
     check_sales = release >= (0, 6, 7)
     style_id = req.get("style")
     strict_opening = release >= (0, 6, 8)
+    strict_origin = release >= (0, 6, 9)
+    if strict_origin and joint and not _ready_origin(req, status, opening):
+        errors.add("readyOrigin")
     if (check_sales and fresh and req.get("start") == "jointBriefing"
             and (strict_opening or mode_id == "mode_multi_funny")):
         style_id = _opening_style(req, status, intro, rows, strict=strict_opening, errors=errors)
@@ -2240,7 +2295,8 @@ def audit_session(directory):
     clicks, other = native_events(root / "maa", status.get("pid"), zone, device, errors, window,
                                   tactic_nodes, native_ready, supply_nodes,
                                   reject_mumu_supply=reject_mumu_supply, timeline=timeline,
-                                  check_shop_inputs=check_claims, check_sales=check_sales) if eligible else ([], [])
+                                  check_shop_inputs=check_claims, check_sales=check_sales,
+                                  check_ready_origin=strict_origin) if eligible else ([], [])
     settlement = (_settlement(terminal, status, rows, mode_id, errors, strict_timeline=strict_timeline)
                   if "noSettlement" not in errors else "missing")
     ordered, ids, start_rounds = [], [], []
@@ -2321,6 +2377,15 @@ def audit_session(directory):
         errors.add("mixedMatch")
     if len(ids) != len(set(ids)):
         errors.add("duplicateCommand")
+    if strict_origin and eligible:
+        # Live.decide emits uuid4().hex, unlike local task IDs which can restart.
+        current = {value for value in ids if re.fullmatch("[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}", value)}
+        if len(current) != len(set(ids)):
+            errors.add("invalidCommandId")
+        if seen_commands is not None:
+            if current & seen_commands:
+                errors.add("reusedCommand")
+            seen_commands.update(current)
     first = opening.get("round") if not fresh and positive(opening.get("round")) else 1
     if not ordered or ordered != sorted(ordered) or set(ordered) != set(range(first, max(ordered, default=0)+1)):
         errors.add("roundSequence")
@@ -2354,7 +2419,8 @@ def audit_session(directory):
     rounds = [_round(n, rows, clicks, gestures, required, mode_id, other, require_candidates,
                      require_identity=release >= (0, 4, 8), style_id=style_id, native_ready=native_ready,
                      strict_ready=release >= (0, 6, 1), strict_shop=release >= (0, 6, 2),
-                     strict_timeline=strict_timeline, check_click_window=release >= (0, 6, 3))
+                     strict_timeline=strict_timeline, check_click_window=release >= (0, 6, 3),
+                     check_origin=strict_origin)
               for n in sorted(set(ordered))]
     if timeline is not None:
         if check_sales:
@@ -2369,6 +2435,8 @@ def audit_session(directory):
             settlement = "interrupted"
     if native_ready is not None:
         total = 3*len(rounds) + sum(r["confirmedPrompt"] is True for r in rounds)
+        if strict_origin and not _distinct_ready_nodes(native_ready):
+            errors.add("readySequence")
         if (len(native_ready[0]) != total or len(native_ready[1]) != total or len(native_ready[2]) != total
                 or len({r["readyTask"] for r in rounds if r["readyTask"]}) != len(rounds)):
             errors.add("readySequence")
@@ -2379,6 +2447,8 @@ def audit_session(directory):
         errors.add("roundChecks")
     for r in rounds:
         errors.update({"recoveryOrder", "receiptOrder", "recoveryBoard"}.intersection(r["flags"]))
+        if strict_origin and "readySequence" in r["flags"]:
+            errors.add("readySequence")
         if strict_timeline and {"readyCount", "battleStartCount"}.intersection(r["flags"]):
             errors.add("readySequence")
     counts = Counter(r.get("decision") for r in rows)
@@ -2457,7 +2527,7 @@ def audit_session(directory):
         errors.add("noDeviceEvidence")
     if not any(r["deviceActions"] for r in rounds):
         errors.add("noGameplayEvidence")
-    structural = {"openingStyle", "entryCount", "partialAttach", "multipleGames", "mixedMatch", "interruption", "noSettlement", "operatorAssisted",
+    structural = {"readyOrigin", "reusedCommand", "invalidCommandId", "buildMismatch", "openingStyle", "entryCount", "partialAttach", "multipleGames", "mixedMatch", "interruption", "noSettlement", "operatorAssisted",
                   "outsideMatch", "eventTime", "duration", "roundSequence", "invalidRound", "incompleteRounds",
                   "recoveryOrder", "receiptOrder", "deploymentRecovery", "recoveryBoard", "tacticChain","tacticCounts",
                   "readySequence","supplyChain", "inputAfterReady", "inputAfterStop",
@@ -2497,8 +2567,9 @@ def audit_session(directory):
 
 def audit_sessions(directories):
     reports, names, starts = [], set(), set()
+    seen_commands = set()
     for directory in directories:
-        report = audit_session(directory)
+        report = audit_session(directory, seen_commands=seen_commands)
         session, at = report["session"], report["startedAt"]
         duplicate = bool((session and session in names) or (at and at in starts))
         report["duplicate"] = duplicate

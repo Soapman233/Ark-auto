@@ -23,6 +23,8 @@ DIGEST = re.compile(r"[a-f0-9]{64}")
 MAX_FILE = 12 * 1024 * 1024
 MAX_TOTAL = 128 * 1024 * 1024
 LIMIT = 14
+# A full review can take over twenty minutes on a restricted CPU.
+ALL_SECONDS = 30 * 60
 
 
 class Invalid(ValueError):
@@ -76,17 +78,16 @@ def parse(blob):
     return v
 
 
-def manifest(sid, *, folder=None, importing=False):
+def manifest(sid, *, folder=None):
     require(bool(SESSION.fullmatch(sid)))
     if folder is None:
         folder = samples() / sid
     regular(folder,directory=True)
     summary_blob = read(folder / "sample.json", 8192)
     summary = parse(summary_blob)
-    if importing:
-        require(summary.keys() <= {"saved","reads","recorded","elapsedMs","bytes","readOnly",
-                                   "deviceInputs","verifiedLive","finished","message"})
-        require(isinstance(summary.get("message",""),str))
+    require(summary.keys() <= {"saved","reads","recorded","elapsedMs","bytes","readOnly",
+                               "deviceInputs","verifiedLive","finished","message"})
+    require(isinstance(summary.get("message",""),str))
     saved, reads, elapsed = summary["saved"], summary["reads"], summary["elapsedMs"]
     require(summary["finished"] is True and summary["readOnly"] is True and summary["verifiedLive"] is False
             and integer(summary["deviceInputs"],0,0) and integer(saved,1,90)
@@ -103,8 +104,8 @@ def manifest(sid, *, folder=None, importing=False):
     total = 0
     for i,line in enumerate(lines,1):
         r = parse(line)
-        if importing:
-            require(r.keys()=={"index","file","startMs","readMs","size","sha256"})
+        # Reject foreign context even on a repeat read, before collapsing identical PNGs.
+        require(r.keys()=={"index","file","startMs","readMs","size","sha256"})
         require(integer(r["index"],i,i) and integer(r["startMs"],0,44999)
                 and integer(r["readMs"],r["startMs"],min(elapsed,44999))
                 and isinstance(r["size"],list) and len(r["size"])==2
@@ -233,7 +234,7 @@ def import_session(raw):
         src=source_folder(raw,stack)
         for name in ("sample.json","frames.jsonl"):
             pin(stack,src/name,False)
-        _,info,rows=manifest(src.name,folder=src,importing=True)
+        _,info,rows=manifest(src.name,folder=src)
         for row in rows:
             pin(stack,src/row["file"],False)
         parent=samples(create=True)
@@ -322,7 +323,7 @@ def copy_session(src,parent,info,rows):
     dst=parent/sid
 
     def unchanged():
-        require(manifest(sid,folder=src,importing=True)[1]==info)
+        require(manifest(sid,folder=src)[1]==info)
         require(os.path.samestat(parent_stat,regular(samples(),directory=True)))
 
     parent_stat=regular(parent,directory=True)
@@ -387,7 +388,7 @@ def copy_session(src,parent,info,rows):
     # A successful rename is not a receipt for a different or changed record.
     # Once published, never delete anything, even if final verification fails.
     require(os.path.samestat(identity,regular(dst,directory=True)))
-    require(manifest(sid,importing=True)[1]==info)
+    require(manifest(sid)[1]==info)
     for path,(original,_) in owned.items():
         require(os.path.samestat(original,regular(dst/path.name)))
     for row in rows:
@@ -423,28 +424,57 @@ def keyframes(signatures):
     return sorted(keep)
 
 
-def analyze(sid):
+def analyze(sid, *, manifest_sha=None):
+    """An exhaustive review must match the selected list entry and finish every saved image."""
+    full = manifest_sha is not None
+    deadline = time.monotonic()+ALL_SECONDS if full else None
+
+    def check_time():
+        if deadline is not None and time.monotonic() >= deadline:
+            raise Invalid("逐帧分析超时，未能核对全部图片。可使用快速分析或稍后再试。")
+
     folder,info,rows=manifest(sid)
+    if full:
+        require(type(manifest_sha) is str and DIGEST.fullmatch(manifest_sha) and manifest_sha==info["manifestSha"])
     signatures=[]
     for row in rows:
+        check_time()
         signatures.append(checked_pixels(image_bytes(folder,row)))
         row.update(phase="unscanned",label="可查看原图",seconds=None,taken=[])
-    targets=keyframes(signatures)
+    targets=range(len(rows)) if full else keyframes(signatures)
     started=time.monotonic()
     reviewed=0
     if targets:
         scan=offline_reader()
+        # Cache by full PNG digest only within this one manifest. The classifier
+        # consumes a single image, never previous turn or inventory state.
+        cache={}
         for i in targets:
-            if time.monotonic()-started>45:
+            check_time()
+            if not full and time.monotonic()-started>45:
                 break
             row=rows[i]
-            info_row=scan(image_bytes(folder,row))
+            data=image_bytes(folder,row)
+            digest=row["sha256"]
+            if digest not in cache:
+                cache[digest]=scan(data)
+            info_row=dict(cache[digest])
+            indication=info_row.pop("promptHint")
+            require(type(indication) is bool and (not indication or info_row["phase"]=="conflict"))
+            if full:
+                require(info_row["phase"]!="unscanned")
+                row["promptHint"]=indication
             row.update(info_row)
             reviewed+=1
     require(manifest(sid)[1]==info)
     for row in rows:
         require(sha256(read(folder/row["file"],MAX_FILE)).hexdigest()==row["sha256"])
+    check_time()
     hint="末次读取未保存。" if info["partial"] else ""
+    if full:
+        require(reviewed==len(rows)==info["saved"])
+        message=f"{hint}已分析全部 {reviewed} 张保存的图片。确认文字仅供定位，需核对本人选择与到账。"
+        return dict(**info,scanMode="all",reviewed=reviewed,frames=rows,message=message)
     message=f"{hint}已识别 {reviewed}/{len(rows)} 张。请对照原图核实本人选择与装备到账。"
     return dict(**info,reviewed=reviewed,frames=rows,message=message)
 
@@ -514,7 +544,8 @@ def offline_reader():
         taken=[]
         if phase=="peer":
             taken=[c["idx"]+1 for c in inspect.row["cards"] if c["soldOut"]]
-        return dict(phase=phase,label=labels[phase],seconds=info["seconds"] or info["prepSeconds"],taken=taken)
+        return dict(phase=phase,label=labels[phase],seconds=info["seconds"] or info["prepSeconds"],taken=taken,
+                    promptHint=phase=="conflict" and inspect.row.get("confirmationPrompt") is True)
     return scan
 
 
@@ -526,7 +557,13 @@ def main():
     group.add_argument("--import-session")
     parser.add_argument("--image")
     parser.add_argument("--sha")
+    parser.add_argument("--all-frames",action="store_true")
+    parser.add_argument("--manifest-sha")
     args=parser.parse_args()
+    if args.all_frames or args.manifest_sha is not None:
+        require(args.all_frames and args.manifest_sha and args.session
+                and args.image is None and args.sha is None and DIGEST.fullmatch(args.manifest_sha))
+        return analyze(args.session,manifest_sha=args.manifest_sha)
     if args.image is not None or args.sha is not None:
         require(bool(args.image and args.sha and args.session))
         return preview(args.session,args.image,args.sha)

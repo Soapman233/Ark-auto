@@ -60,6 +60,9 @@ SUITES = {
     ],
     "briefing": ["BriefingTests"],
     "joint_audit.AuditTests": [
+        "test_069_briefing_wait_and_sampling_are_not_gameplay",
+        "test_unrecognized_desktop_version_cannot_bypass_audit",
+        "test_069_ready_requires_one_native_submission",
         "test_068_rechecks_unchanged_briefing_style",
         "test_068_style_evidence_is_bound_to_each_preparation",
         "test_068_briefing_rejects_wrong_context_and_missing_pool",
@@ -124,7 +127,7 @@ def main():
               "test_ark_standard_fit.StandardFit"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 312)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 321)
 
 
 if __name__ == "__main__":

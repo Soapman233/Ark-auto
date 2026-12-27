@@ -1,9 +1,9 @@
 # Validate the exact single-file release using an isolated offline extraction.
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$name='ArkAuto-Joint068-Alliance13-win-x64'
+$name='ArkAuto-Joint069-Alliance13-win-x64'
 $exe="$root/dist/$name.exe"
-$replaysDir="$root/runs/desktop/assessment068"
+$replaysDir="$root/runs/desktop/assessment069"
 $output="$replaysDir/bundle"
 $null=New-Item -ItemType Directory -Path $output -Force
 $check=New-Item -ItemType Directory -Path "$root/.runtime/verify-alliance-$([guid]::NewGuid().ToString('N'))"
@@ -40,7 +40,7 @@ try {
         $modules.Name -notcontains 'desktop_final_guard.py' -or
         $modules.Name -notcontains 'desktop_reverse.py' -or
         $modules.Name -notcontains 'desktop_tactic_clock.py' -or
-        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.6.8') {throw 'Wrong build or missing recovery module'}
+        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.6.9') {throw 'Wrong build or missing recovery module'}
     foreach ($module in 'control','supply_capture','supply_review','supply_scene','shop_gate','shop_window','shop_field','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
                         'mumu_supply_view','mumu_supply_policy','phase_watch') {
         if ($modules.Name -notcontains "desktop_$module.py") {throw "Missing desktop_$module.py"}
@@ -62,7 +62,7 @@ try {
     $startedAt=[DateTime]::UtcNow
     $tests=@(
         'lifecycle','elite_guard','reverse_funds','course_worker --native-deployment',
-        'supply_capture','supply_capture --replay','supply_review','supply_review --replay','shop_gate','hand_scan','hand_scan --replay','shop_recovery','shop_guard62',
+        'supply_capture','supply_capture --replay','supply_review','supply_review --replay','supply_review --timeline','shop_gate','hand_scan','hand_scan --replay','shop_recovery','shop_guard62',
         'ready_deadline','opening','opening --frames',
         'phase_watch','phase_watch --frames','mumu_supply_view','mumu_supply_view --frames',
         'mumu_supply_policy','mumu_supply_policy --policy',
@@ -131,6 +131,15 @@ try {
         ($review.frames.phase -join ',') -ne 'peer,peer,preparation,conflict,conflict' -or
         ($review.frames[1].taken -join ',') -ne '1,4' -or $review.frames[2].seconds -ne 18) {
         throw 'Unexpected manual sample review'
+    }
+    $timelineFile="$replaysDir/supply-review/timeline-bundle.json"
+    if ((Get-Item -LiteralPath $timelineFile).LastWriteTimeUtc -lt $startedAt) {throw 'Stale timeline review'}
+    $timeline=Get-Content -LiteralPath $timelineFile -Raw -Encoding utf8|ConvertFrom-Json
+    if ($timeline.offline -ne $true -or $timeline.synthetic -ne $true -or $timeline.deviceInputs -ne 0 -or
+        $timeline.receipt -ne $false -or $timeline.images -ne 90 -or $timeline.distinct -ne 8 -or
+        $timeline.fastReviewed -ne 14 -or $timeline.fullReviewed -ne 90 -or
+        ($timeline.fastMissed -join ',') -ne '10,25,40,70' -or ($timeline.hints -join ',') -ne '10,25,40,55,70,85') {
+        throw 'Unexpected timeline coverage or unverified receipt'
     }
     $handFile="$replaysDir/hand-scan/bundle.json"
     if ((Get-Item -LiteralPath $handFile).LastWriteTimeUtc -lt $startedAt) {throw 'Stale hand scan'}
@@ -292,6 +301,7 @@ try {
     }
     $summary=[ordered]@{offline=$true;verifiedLive=$false;deviceInputs=0;version=(Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion
         exe=$name+'.exe';sha256=(Get-FileHash -LiteralPath $exe).Hash;zipSha256=(Get-FileHash -LiteralPath "$root/dist/$name.zip").Hash
+        syntheticReviewFrames=$timeline.fullReviewed;syntheticReviewHints=$timeline.hints.Count
         manualReviewFrames=$review.frames.Count;manualSampleFrames=$sample.rows.Count;guardedSupplyRoutes=$route.cases.Count;unsupportedSupplyAttempts=$route.attempts;handScanEqual=$scanCheck.equal
         soloSnapshots=$archive.decisions;reverseRequests=$info.reverseRequests;reverseReplays=$bridge.rows.Count;reverseCommands=($bridge.rows|Measure-Object actions -Sum).Sum
         modeSamples=$scan.samples.Count;rewardCases=$reward.rows.Count;rewardDuplicates=$reward.duplicates;lateTacticClicks=$tactics.delayed.taps.Count

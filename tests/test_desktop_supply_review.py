@@ -287,6 +287,19 @@ review.import_session(sys.argv[3])
             with self.assertRaises(review.Invalid):
                 review.manifest(bad)
 
+    def test_local_manifest_rejects_foreign_context_before_collapsing_repeat_reads(self):
+        digest=review.manifest(SID)[1]["manifestSha"]
+        with patch.object(review,"offline_reader",side_effect=AssertionError):
+            for row in (self.info,self.lines[0],self.lines[1]):
+                for key,value in (("session","a"*32),("game",2),("round",9)):
+                    with self.subTest(key=key,index=row.get("index")),patch.dict(row,{key:value}):
+                        self.save()
+                        self.assertFalse(review.listing()["samples"][0]["valid"])
+                        with self.assertRaises(review.Invalid):
+                            review.analyze(SID,manifest_sha=digest)
+                        with self.assertRaises(review.Invalid):
+                            review.analyze(SID)
+
     def test_bad_order_clock_and_size(self):
         for field,wrong in (("readMs",10),("index",True),("index",9),("file","../frame-001.png"),
                             ("file","frame-002.png"),("startMs",45000),("startMs",666),
@@ -329,6 +342,78 @@ review.import_session(sys.argv[3])
         self.assertTrue({0,40,41,89}.issubset(picked))
         self.assertEqual(review.keyframes([b"a",b"b"]),[0,1])
 
+    def full_request(self,*args):
+        with patch.object(sys,"argv",["review","--session",SID,"--all-frames","--manifest-sha",
+                                     review.manifest(SID)[1]["manifestSha"],*args]):
+            return review.main()
+
+    def test_full_scan_visits_every_saved_frame_even_when_signature_is_constant(self):
+        self.lines=[]
+        for i in range(90):
+            data=bytes([i])
+            name=f"frame-{i:03d}.png"
+            (self.folder/name).write_bytes(data)
+            self.lines.append(dict(index=i+1,file=name,startMs=500*i,readMs=500*i+20,
+                                   size=[1280,720],sha256=sha256(data).hexdigest()))
+        self.info.update(reads=90,recorded=90,saved=90,bytes=90,elapsedMs=45000)
+        self.save()
+        seen=[]
+        def scan(data):
+            seen.append(data[0])
+            hit=data[0]==62
+            return dict(phase="conflict" if hit else "unknown",label="待核对",taken=[],seconds=None,promptHint=hit)
+        with patch.object(capture,"validated_size",return_value=[1280,720]), \
+             patch.object(review,"checked_pixels",return_value=b"same"),patch.object(review,"offline_reader",return_value=scan):
+            quick=review.analyze(SID)
+            self.assertEqual(quick["reviewed"],14)
+            self.assertNotIn("scanMode",quick)
+            self.assertNotIn(62,seen)
+            self.assertTrue(all("promptHint" not in r for r in quick["frames"]))
+            seen.clear()
+            full=self.full_request()
+            self.assertEqual(seen,list(range(90)))
+            self.assertEqual((full["reviewed"],full["scanMode"]),(90,"all"))
+            self.assertEqual([r["index"] for r in full["frames"] if r["promptHint"]],[63])
+            self.assertTrue(all(r["phase"]!="unscanned" for r in full["frames"]))
+
+    def test_exact_png_reuse_does_not_erase_timing_or_cross_sessions(self):
+        seen=[]
+        def scan(data):
+            seen.append(data)
+            return dict(phase="unknown",label="待核对",taken=[],seconds=None,promptHint=False)
+        with patch.object(capture,"validated_size",return_value=[1280,720]), \
+             patch.object(review,"checked_pixels",return_value=b"x"),patch.object(review,"offline_reader",return_value=scan):
+            for _ in range(2):
+                report=self.full_request()
+                self.assertEqual([r["index"] for r in report["frames"]],[1,3,4])
+            self.assertEqual(seen,[b"\x00",b"\x01"]*2)
+
+    def test_exhaustive_review_never_accepts_partial_processing_or_bad_hint(self):
+        status=dict(phase="unknown",label="待查",taken=[],seconds=None,promptHint=False)
+        now=[1.]
+        def scan(data):
+            now[0]+=review.ALL_SECONDS
+            return status
+        with patch.object(capture,"validated_size",return_value=[1280,720]), \
+             patch.object(review,"checked_pixels",return_value=b"x"),patch.object(review.time,"monotonic",lambda:now[0]), \
+             patch.object(review,"offline_reader",return_value=scan) as factory:
+            with self.assertRaisesRegex(review.Invalid,"超时"):
+                self.full_request()
+            for field in (dict(promptHint=True),dict(promptHint=1,phase="conflict"),dict(phase="unscanned")):
+                factory.return_value=lambda data:dict(status,**field)
+                with self.assertRaises(review.Invalid):
+                    self.full_request()
+
+    def test_exhaustive_review_rejects_unbound_or_mixed_request(self):
+        sha=review.manifest(SID)[1]["manifestSha"]
+        for args in (["--list","--all-frames","--manifest-sha",sha],["--session",SID,"--all-frames"],
+                     ["--session",SID,"--manifest-sha",sha],
+                     ["--session",SID,"--all-frames","--manifest-sha","0"*64],
+                     ["--session",SID,"--all-frames","--manifest-sha",sha,"--image","frame-000.png","--sha",sha]):
+            with patch.object(sys,"argv",["review",*args]),patch.object(review,"offline_reader",side_effect=AssertionError), \
+                 self.assertRaises(review.Invalid):
+                review.main()
+
 
 class SceneTests(unittest.TestCase):
     def setUp(self):
@@ -353,6 +438,56 @@ class SceneTests(unittest.TestCase):
             self.assertFalse(out["peerPositive"])
             self.assertEqual(out["turn"],"unknown")
             self.assertFalse(out["canClick"] or out["canReady"] or out["confirmed"])
+
+
+def timeline():
+    """Six short artificial prompts across a 90-image sequence, never a turn or receipt."""
+    import io
+    from PIL import Image
+    sys.path.insert(0,str(ROOT/"tests"))
+    import test_desktop_supply_capture as fixture
+    import test_desktop_supply_confirm as confirmations
+    assert __debug__ and all(Path(m.__file__).resolve().parent==APP/"tools" for m in (scene,capture,review))
+    def png(frame):
+        buf=io.BytesIO()
+        Image.fromarray(frame[:,:,::-1]).save(buf,format="PNG")
+        return buf.getvalue()
+    a,b=[scene.decode_png((ROOT/".runtime/trial10"/f"joint034-{tag}.png").read_bytes())
+         for tag in ("r3","mid3")]
+    series=[png(a),png(b)]*45
+    indices=[9,24,39,54,69,84]
+    for slot,i in enumerate(indices):
+        series[i]=png(confirmations.synthetic(a,slot))
+    with TemporaryDirectory() as temp,patch.object(review,"ROOT",Path(temp)):
+        folder=Path(temp)/"runs/desktop/supply-samples"/SID
+        folder.mkdir(parents=True)
+        queue=iter(series)
+        def source(cmd):
+            if cmd==capture.FOCUS:
+                return fixture.WINDOW
+            assert cmd==capture.FRAME
+            return next(queue)
+        status=fixture.run(folder,source)
+        assert status["saved"]==status["recorded"]==90 and not status["deviceInputs"]
+        digest=review.manifest(SID)[1]["manifestSha"]
+        fast=review.analyze(SID)
+        assert fast["reviewed"]==14 and "scanMode" not in fast
+        missed=[i+1 for i in indices if fast["frames"][i]["phase"]=="unscanned"]
+        assert missed
+        with patch.object(sys,"argv",["review","--session",SID,"--all-frames","--manifest-sha",digest]):
+            full=review.main()
+        assert full["manifestSha"]==digest and full["reviewed"]==90 and full["scanMode"]=="all"
+        assert [i for i,r in enumerate(full["frames"]) if r["promptHint"]]==indices
+        for i,row in enumerate(full["frames"]):
+            expected="conflict" if i in indices else ("peer" if i%2==0 else "preparation")
+            assert row["index"]==i+1 and row["phase"]==expected and row["sha256"]==sha256(series[i]).hexdigest()
+        report=dict(offline=True,synthetic=True,receipt=False,deviceInputs=0,images=90,distinct=len(set(series)),
+                    fastReviewed=14,fastMissed=missed,fullReviewed=full["reviewed"],hints=[i+1 for i in indices])
+    out=Path(os.environ.get("ARK_EVIDENCE_OUTPUT",ROOT/"runs/desktop/assessment069"))/"supply-review"
+    out.mkdir(parents=True,exist_ok=True)
+    label="timeline-source" if APP==ROOT else "timeline-bundle"
+    (out/(label+".json")).write_text(json.dumps(report,indent=2)+"\n",encoding="utf8")
+    print(report)
 
 
 def replay():
@@ -390,6 +525,12 @@ def replay():
         assert [r["phase"] for r in rows]==["peer","peer","preparation","conflict","conflict"],rows
         assert [r["seconds"] for r in rows][:3]==[20,15,18]
         assert [r["taken"] for r in rows]==[[],[1,4],[],[],[]]
+        full=review.analyze(SID,manifest_sha=imported["manifestSha"])
+        assert full["scanMode"]=="all" and full["reviewed"]==len(rows)==5
+        for fast,checked in zip(rows,full["frames"],strict=True):
+            hint=checked["promptHint"]
+            assert type(hint) is bool and (not hint or checked["phase"]=="conflict")
+            assert dict(fast,promptHint=hint)==checked
         for row in rows:
             op=review.preview(SID,row["file"],row["sha256"])
             assert (op["id"],op["file"],op["sha256"])==(SID,row["file"],row["sha256"])
@@ -406,5 +547,7 @@ def replay():
 if __name__=="__main__":
     if sys.argv[1:]==["--replay"]:
         replay()
+    elif sys.argv[1:]==["--timeline"]:
+        timeline()
     else:
         unittest.main()

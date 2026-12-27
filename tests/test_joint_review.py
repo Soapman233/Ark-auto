@@ -94,6 +94,10 @@ class JointReview(unittest.TestCase):
         with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
             self.check_current_review("v0.6.8")
 
+    def test_069_prior_game_command_cannot_extend_a_streak(self):
+        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
+            self.check_current_review("v0.6.9")
+
     def check_current_review(self, version):
         with TemporaryDirectory() as tmp, patch.object(fixture, "MULTI", "mode_multi_funny"):
             root = Path(tmp)
@@ -109,15 +113,21 @@ class JointReview(unittest.TestCase):
                 status = json.loads((folder/"status.json").read_bytes())
                 status.update(clientVersion=version, buildId=build, modeId=fixture.MULTI, supplyPicks=0,
                               supplyHandoffs=0, minReadyMarginSec=2.5)
-                if version in ("v0.6.7", "v0.6.8"):
+                if version in ("v0.6.7", "v0.6.8", "v0.6.9"):
                     status.update(style=request["style"],requestedStyle=request["style"],styleFallbackReason=None)
                 (folder/"status.json").write_text(json.dumps(status), encoding="utf8")
                 path = folder/"live/alpha-ark/game00/decisions.jsonl"
                 rows = [json.loads(line) for line in path.read_bytes().splitlines()]
-                if version in ("v0.6.7", "v0.6.8"):
+                if version in ("v0.6.7", "v0.6.8", "v0.6.9"):
                     rows[0]["action"].update(incompleteBonds=[],styleSelection=dict(
                         requested=request["style"],chosen=request["style"],reason=None))
-                if version == "v0.6.8":
+                if version == "v0.6.9":
+                    status.update(start="jointBriefing", waitingBriefing=False)
+                    rows[0]["screen"] = "briefing"
+                    for index, row in enumerate(rows):
+                        if "commandId" in row:
+                            row["commandId"] = f"{NAMES.index(name):012x}40008000{index:012x}"
+                if version in ("v0.6.8", "v0.6.9"):
                     status.update(styleStats=fixture.synthetic_style_rows(rows))
                     (folder/"status.json").write_text(json.dumps(status), encoding="utf8")
                 # ClickReady is 1 second into R1's 2-second Ready, with 3500 ms
@@ -133,6 +143,22 @@ class JointReview(unittest.TestCase):
             clean = progress.assess(root, version, build, check_entry=True)
             self.assertTrue(clean["reviewCandidate"], clean)
             self.assertEqual(clean["readySummary"]["leastMargin"]["marginSec"], 2.5)
+            if version == "v0.6.9":
+                path = root/NAMES[1]/"live/alpha-ark/game00/decisions.jsonl"
+                rows = list(map(json.loads, path.read_bytes().splitlines()))
+                for bad_id in ("refresh1", "0"*32, "a"*32):
+                    rows[2]["commandId"] = bad_id
+                    path.write_text("".join(json.dumps(r)+"\n" for r in rows), encoding="utf8")
+                    bad = progress.assess(root, version, build, check_entry=True)
+                    self.assertFalse(bad["reviewCandidate"])
+                    self.assertIn("invalidCommandId", bad["failures"][0]["flags"])
+                rows[2]["commandId"] = f"{0:012x}40008000{2:012x}"
+                path.write_text("".join(json.dumps(r)+"\n" for r in rows), encoding="utf8")
+                bad = progress.assess(root, version, build, check_entry=True)
+                self.assertFalse(bad["reviewCandidate"])
+                self.assertEqual(bad["lastSessions"], NAMES[2:])
+                self.assertIn("reusedCommand", bad["failures"][0]["flags"])
+                return
             if version == "v0.6.8":
                 path = root/NAMES[1]/"live/alpha-ark/game00/decisions.jsonl"
                 rows = list(map(json.loads, path.read_bytes().splitlines()))

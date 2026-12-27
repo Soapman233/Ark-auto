@@ -401,6 +401,45 @@ class AuditTests(unittest.TestCase):
             self.assertIsNone(_opening_style(*args, strict=True, errors=errors))
             self.assertIn("openingPoolUnavailable", errors)
 
+    def test_069_briefing_wait_and_sampling_are_not_gameplay(self):
+        from desktop_joint_audit import _ready_origin
+        request = dict(ownerPid=12, ownerCreatedUtcFileTime=1234)
+        status = dict(start="jointBriefing", waitingBriefing=False, pid=42)
+        opening = dict(screen="briefing")
+        self.assertTrue(_ready_origin(request, status, opening))
+        for bad in (dict(confirm=True), dict(unlock=True), dict(readOnly=True), dict(ownerPid=42)):
+            self.assertFalse(_ready_origin(dict(request, **bad), status, opening))
+        for bad in (dict(waitingBriefing=True), dict(waitingBriefing=0), dict(start="attach"),
+                    dict(deviceInputs=0), dict(verifiedLive=False), dict(pid=2**32)):
+            self.assertFalse(_ready_origin(request, dict(status, **bad), opening))
+        self.assertFalse(_ready_origin(request, status, dict(screen="privateRoom")))
+        self.assertFalse(_ready_origin(request, status, {}))
+
+    def test_unrecognized_desktop_version_cannot_bypass_audit(self):
+        session = self.example("version")
+        for version in ("v0.6.9-rc.1", "v0.6.²", "vv0.6.9", "0.6.9.1", "0.6.1000000"):
+            with self.subTest(version=version):
+                session.req["clientVersion"] = session.status["clientVersion"] = version
+                self.assertIn("buildMismatch", session.run()["flags"])
+
+    def test_069_ready_requires_one_native_submission(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            stamp = datetime.fromtimestamp(START+3, ZONE).isoformat(" ", timespec="milliseconds")
+            def flags(repeat, name="Battle.ClickReady", strict=True):
+                node = dict(action="Click", name=name, success=True, action_id=5)
+                line = f"[{stamp}][INF][Px42][TaskBase::run_action] [data.repeat={repeat}] [result="
+                (folder/"maafw.log").write_text(line+json.dumps(node)+"]\n", encoding="utf8")
+                errors = set()
+                native_events(folder, 42, ZONE, "adb", errors, (START, START+5), check_ready_origin=strict)
+                return errors
+            self.assertFalse(flags(1))
+            self.assertFalse(flags(2, strict=False))
+            for repeat in (0, 2):
+                self.assertIn("readySequence", flags(repeat))
+                self.assertIn("readySequence", flags(repeat, "Battle.ConfirmReady"))
+            self.assertIn("readySequence", flags(1, "Battle.ResumeReady"))
+
     def test_clock_and_recovery_counts_must_agree_with_worker(self):
         for key in ("earlyReady", "recoveries"):
             s = self.delayed(key)

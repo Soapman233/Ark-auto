@@ -98,8 +98,11 @@ internal sealed partial class Controller
     }
 
     internal static ProcessStartInfo SupplyReviewStart(string root,string python,string? id,string? file,string? sha,
-                                                       string? importPath=null)
+                                                       string? importPath=null,string? allFramesManifest=null)
     {
+        if(allFramesManifest!=null&&(id==null||file!=null||sha!=null||importPath!=null||
+            !Regex.IsMatch(allFramesManifest,@"\A[0-9a-f]{64}\z")))
+            throw new ArgumentException("逐帧分析需要选定会话及有效的采样清单校验值。");
         if(id!=null&&!Regex.IsMatch(id,@"\A[0-9a-f]{32}\z")||
            (file==null)!=(sha==null)||
            file!=null&&(id==null||!Regex.IsMatch(file,@"\Aframe-0[0-8][0-9]\.png\z")||
@@ -119,7 +122,9 @@ internal sealed partial class Controller
         }else if(id==null)info.ArgumentList.Add("--list");
         else {
             info.ArgumentList.Add("--session");info.ArgumentList.Add(id);
-            if(file!=null)
+            if(allFramesManifest!=null)
+                foreach(var a in new[]{"--all-frames","--manifest-sha",allFramesManifest})info.ArgumentList.Add(a);
+            else if(file!=null)
                 foreach(var a in new[]{"--image",file,"--sha",sha!})info.ArgumentList.Add(a);
         }
         return info;
@@ -201,21 +206,21 @@ internal sealed partial class Controller
     }
 
     internal async Task<JsonObject> ReviewSupply(string? id=null,string? file=null,string? sha=null,
-                                                 string? importPath=null)
+                                                 string? importPath=null,string? allFramesManifest=null)
     {
         using var cancel=new CancellationTokenSource();
         using var limit=CancellationTokenSource.CreateLinkedTokenSource(cancel.Token);
         BeginSupply(cancel,false);
         try {
-            limit.CancelAfter(TimeSpan.FromSeconds(75));
+            limit.CancelAfter(TimeSpan.FromSeconds(allFramesManifest==null?75:1830));
             var response=await Task.Run(()=>{
-                var info=SupplyReviewStart(root,python,id,file,sha,importPath);
+                var info=SupplyReviewStart(root,python,id,file,sha,importPath,allFramesManifest);
                 return RunSupplyReview(info,file!=null,limit.Token);
             },limit.Token).ConfigureAwait(false);
             limit.Token.ThrowIfCancellationRequested();
             return response;
         }catch(OperationCanceledException) when(!cancel.IsCancellationRequested){
-            throw new IOException("采样复核超时，请稍后重试。");
+            throw new IOException(allFramesManifest==null?"采样复核超时，请稍后重试。":"逐帧分析超时，请重试或使用「分析」抽检。");
         }catch(System.ComponentModel.Win32Exception ex){
             throw new IOException("无法启动或停止本地复核，请检查引擎。",ex);
         }finally{
@@ -462,15 +467,16 @@ internal static class SupplyReviewData
         return listed;
     }
 
-    internal static Result Parse(JsonObject data,Session session)
+    internal static Result Parse(JsonObject data,Session session,bool allFrames=false)
     {
         RequireSession(data,session);
+        if(allFrames?Text(data,"scanMode")!="all":data.ContainsKey("scanMode"))throw Invalid();
         if(Text(data,"id")!=session.Id||data["frames"] is not JsonArray {Count: <=90} rows)throw Invalid();
         var reads=Count(data,"reads");
         var saved=Count(data,"saved",reads);
         var elapsed=Count(data,"elapsedMs",60000);
-        var reviewed=Count(data,"reviewed",Math.Min(saved,14));
-        if(saved==0||rows.Count!=saved||reads!=session.Reads||saved!=session.Saved||
+        var reviewed=Count(data,"reviewed",allFrames?saved:Math.Min(saved,14));
+        if(saved==0||allFrames&&reviewed!=saved||rows.Count!=saved||reads!=session.Reads||saved!=session.Saved||
            elapsed!=session.ElapsedMs||!Flag(data,"partial",session.Partial))throw Invalid();
         var frames=new List<Frame>();
         var signals=new List<Signal>();
@@ -482,6 +488,11 @@ internal static class SupplyReviewData
             var sha=Text(row,"sha256");
             if(index<=previous||previous==0&&index!=1||ms<time||!Hex(sha,64)||file!=$"frame-{frames.Count:000}.png")throw Invalid();
             var phase=Text(row,"phase");
+            bool prompt=false;
+            if(allFrames){
+                if(phase=="unscanned"||row["promptHint"] is not JsonValue valueHint||
+                   !valueHint.TryGetValue<bool>(out prompt)||prompt&&phase!="conflict")throw Invalid();
+            }else if(row.ContainsKey("promptHint"))throw Invalid();
             var label=phase switch {
                 "peer"=>"队友决策中","supply_unknown"=>"补给轮次待核对","unknown"=>"画面待核对",
                 "return_to_decision"=>"回到决策提示","conflict"=>"其他页面或提示冲突",
@@ -504,16 +515,18 @@ internal static class SupplyReviewData
             if(phase=="unscanned")label="未抽检，可查看原图";
             bool bound=!row.ContainsKey("session")||row["session"] is JsonValue sid&&
                        sid.TryGetValue<string>(out var source)&&source==session.Id;
-            var detail=!bound?"会话编号不符":phase=="unscanned"?"未抽检，需核对原图":
+            if(allFrames&&!bound)throw Invalid();
+            var detail=prompt?"仅识别到文字，无法确认道具到账":!bound?"会话编号不符":phase=="unscanned"?"未抽检，需核对原图":
                        slots.Count==0?"暂无已核实占位":"已核实占用第 "+string.Join("、",slots)+" 格";
             var line=bound?$"第 {index} 帧　+{ms/1000.0:0.000} 秒{seconds}\n{label}":$"第 {index} 帧　已隔离";
-            frames.Add(new(file,sha,line,detail,ms,bound));
+            frames.Add(new(file,sha,line,detail,ms,bound,prompt?"确认提示文字":""));
             signals.Add(new(index,ms,phase,slots.Sum(n=>1<<n),expires,Context(row,session.Id)));
             previous=index;time=ms;
         }
         if(scanned!=reviewed)throw Invalid();
         var partial=session.Partial?"　末次读取未保存。":"";
-        return new(session,$"已抽检 {reviewed} 张　可查 {frames.Count(f=>f.Bound)} 张　采样 {elapsed/1000.0:0.0} 秒"+partial,
+        var mode=allFrames?"已逐帧分析":"已抽检";
+        return new(session,$"{mode} {reviewed} 张　可查 {frames.Count(f=>f.Bound)} 张　采样 {elapsed/1000.0:0.0} 秒"+partial,
                    MarkFocus(frames,signals));
     }
 
@@ -675,9 +688,13 @@ public partial class Shell
         chooser.Items.Add(new ComboBoxItem{Content="请选择采样会话",IsEnabled=false});
         foreach(var item in sessions)chooser.Items.Add(new ComboBoxItem{Content=item.Title,Tag=item,ToolTip=item.Id});
         System.Windows.Automation.AutomationProperties.SetName(chooser,"补给采样会话");
-        var analyze=new Button{Content="分析",MinWidth=88,Margin=new Thickness(10,0,0,0)};
+        var analyze=new Button{Content="分析",MinWidth=64,Margin=new Thickness(8,0,0,0),
+            ToolTip="快速抽检，最多识别 14 张保存的截图。"};
+        var scanAll=new Button{Content="逐帧分析",MinWidth=88,Margin=new Thickness(6,0,0,0),
+            ToolTip="离线识别该会话的全部已保存截图，最多 90 张，慢速设备最长等待 30 分钟，可随时停止。"};
         var show=new Button{Content="查看截图",Margin=new Thickness(10,0,0,0),IsEnabled=false};
         DockPanel.SetDock(show,Dock.Right);actions.Children.Add(show);
+        DockPanel.SetDock(scanAll,Dock.Right);actions.Children.Add(scanAll);
         DockPanel.SetDock(analyze,Dock.Right);actions.Children.Add(analyze);
         actions.Children.Add(chooser);
         header.Children.Add(actions);
@@ -721,6 +738,7 @@ public partial class Shell
         stage.Children.Add(viewer);stage.Children.Add(hint);
         area.Children.Add(stage);
         bool cancelled=false;
+        Button? stopButton=null;
         long revision=0;
         var summary="";
         SupplyReviewData.Result? review=null;
@@ -760,13 +778,16 @@ public partial class Shell
         }
         void SelectSession(){
             review=null;timeline.Items.Clear();ResetPhoto();
-            analyze.IsEnabled=Selected()?.Valid==true;
-            status.Text=Selected()?.Valid==false?"这份记录不完整，请选择其他会话。":"请选择会话并点击「分析」。仅处理所选记录。";
+            analyze.IsEnabled=scanAll.IsEnabled=!busy&&Selected()?.Valid==true;
+            status.Text=Selected()?.Valid==false?"这份记录不完整，请选择其他会话。":"「分析」抽检最多 14 张，「逐帧分析」检查所选会话的全部已保存截图。";
         }
-        async Task Run(bool picture){
+        async Task Run(bool picture,bool allFrames=false){
             if(closing||running||Selected() is not {Valid:true} session)return;
+            var action=allFrames?scanAll:analyze;
             if(busy){
-                if(!picture){cancelled=true;analyze.IsEnabled=false;analyze.Content="正在停止";control.StopReview();}
+                if(!picture&&!cancelled&&ReferenceEquals(action,stopButton)){
+                    cancelled=true;action.IsEnabled=false;action.Content="正在停止";control.StopReview();
+                }
                 return;
             }
             var frame=Current();
@@ -778,8 +799,11 @@ public partial class Shell
             busy=true;cancelled=false;Buttons();
             back.IsEnabled=chooser.IsEnabled=timeline.IsEnabled=false;
             UpdateActions();
-            analyze.Content="停止";
-            status.Text=picture?"正在核验选中的截图…":"正在离线分析，通常需要 10 至 30 秒…";
+            stopButton=action;
+            analyze.IsEnabled=!allFrames;scanAll.IsEnabled=allFrames;
+            action.Content="停止";
+            status.Text=picture?"正在核验选中的截图…":allFrames?
+                $"正在逐帧分析 {session.Saved} 张已保存截图，限时 30 分钟，可随时停止。":"正在离线分析，通常需要 10 至 30 秒…";
             try{
                 if(picture){
                     hint.Text="正在核验原图…";
@@ -790,9 +814,9 @@ public partial class Shell
                     photo.Source=decoded;hint.Visibility=Visibility.Collapsed;zoom.IsEnabled=true;
                     status.Text=summary;
                 }else{
-                    var data=await control.ReviewSupply(session.Id);
+                    var data=await control.ReviewSupply(session.Id,allFramesManifest:allFrames?session.Manifest:null);
                     if(Stale())return;
-                    var result=SupplyReviewData.Parse(data,session);
+                    var result=SupplyReviewData.Parse(data,session,allFrames);
                     foreach(var item in result.Frames){
                         var mark=item.Focus.Length==0?"":"\n待查 · "+item.Focus;
                         timeline.Items.Add(new ListBoxItem{Tag=item,Content=item.Line+"\n"+item.Slots+mark,Padding=new Thickness(7,5,5,5)});
@@ -808,16 +832,18 @@ public partial class Shell
                 status.Text=error is IOException or InvalidDataException?error.Message:picture?"截图无法核验，请重新分析。":"无法核对这份记录，请换一份重试。";
                 if(picture)ResetPhoto();
             }finally{
+                stopButton=null;
                 busy=false;
                 if(!closing){
                     Buttons();
                     if(cancelled&&request==revision&&body.IsLoaded){
-                        status.Text=picture?"已停止读取截图。":"已停止分析。";
+                        status.Text=picture?"已停止读取截图。":allFrames?"已停止逐帧分析。":"已停止分析。";
                         if(picture)ResetPhoto();
                     }
                     analyze.Content="分析";
+                    scanAll.Content="逐帧分析";
                     chooser.IsEnabled=back.IsEnabled=timeline.IsEnabled=true;
-                    analyze.IsEnabled=Selected()?.Valid==true;
+                    analyze.IsEnabled=scanAll.IsEnabled=Selected()?.Valid==true;
                     UpdateActions();
                 }
             }
@@ -844,6 +870,7 @@ public partial class Shell
         };
         zoom.Click+=(_,_)=>Zoom(photo.Stretch!=System.Windows.Media.Stretch.None);
         analyze.Click+=async (_,_)=>await Run(false);
+        scanAll.Click+=async (_,_)=>await Run(false,true);
         show.Click+=async (_,_)=>await Run(true);
         chooser.SelectedIndex=0;
         Other.Children.Clear();
