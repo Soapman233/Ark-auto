@@ -1,12 +1,15 @@
 """Explicit standard joint opening and capture handoff contracts."""
 from pathlib import Path
 import json
+import os
 import sys
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+ROOT=Path(__file__).resolve().parents[1]
+APP=Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT",ROOT)).resolve()
+sys.path.insert(0, str(APP / "tools"))
 import desktop_briefing as entry
 import desktop_capture
 from desktop_worker import DesktopLive
@@ -137,6 +140,41 @@ class BriefingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "未找到本局可用的流派"):
             entry._joint_style(self.live)
 
+    def test_bridge_requires_carriers_even_when_main_is_available(self):
+        self.live.state.incomplete_bonds=["kjeragShip"]
+        self.live.gd.raw["bonds"]["kjeragShip"]=dict(isCore=True,name="谢拉格")
+        self.live.style.update(id="ursus",main="lethaniaShip",name="谢乌双核",core=["one","two"])
+        chosen, reason=entry._joint_style(self.live)
+        self.assertEqual(chosen["id"],"other")
+        self.assertIn("谢拉格",reason)
+        self.live.state.incomplete_bonds=[]
+        self.live.rules.plan.playable.side_effect=lambda k,off:k!="kjeragShip"
+        self.assertEqual(entry._joint_style(self.live)[0]["id"],"other")
+        self.live.rules.plan.playable.side_effect=None
+        self.assertEqual(entry._joint_style(self.live),(self.live.style,None))
+
+    def test_required_member_and_optional_support_are_distinct(self):
+        self.live.style.update(id="precision",main="preciShip",name="精准叙拉古",core=["伺夜","one"])
+        self.assertEqual(entry._joint_style(self.live)[0]["id"],"other")
+        self.live.rules.pool_initial.return_value=["伺夜","one"]
+        self.assertEqual(entry._joint_style(self.live),(self.live.style,None))
+        self.live.style.update(id="siracusa",main="other",core=["伺夜","one","two"])
+        self.assertEqual(entry._joint_style(self.live)[0]["id"],"other")
+        self.live.rules.pool_initial.return_value=["one","two"]
+        self.assertEqual(entry._joint_style(self.live),(self.live.style,None))
+
+    def test_mismatched_opening_evidence_refused(self):
+        from desktop_joint_audit import _opening_style
+        req=dict(style="leithanien")
+        status=dict(requestedStyle="leithanien",style="leithanien",styleFallbackReason=None)
+        intro=dict(incompleteBonds=[],styleSelection=dict(requested="leithanien",chosen="leithanien",reason=None))
+        self.assertEqual(_opening_style(req,status,intro,[]),"leithanien")
+        for bad in ({},dict(intro,incompleteBonds=None),dict(intro,incompleteBonds=["a","a"]),
+                    dict(intro,styleSelection=dict(intro["styleSelection"],reason="x"))):
+            self.assertIsNone(_opening_style(req,status,bad,[]))
+        self.assertIsNone(_opening_style(req,dict(status,style="yan"),intro,[]))
+        self.assertIsNone(_opening_style(req,status,intro,[dict(decision="prep",styleCheck=dict(style="yan"))]))
+
     def test_failed_read_does_not_retry(self):
         entry.wait_for_briefing(self.live, candidate=lambda _: True)
         with self.assertRaises(RuntimeError):
@@ -180,5 +218,59 @@ class BriefingTests(unittest.TestCase):
         self.assertEqual(s.report.write.call_args.kwargs["capture"],"adb")
 
 
+def pool_check():
+    """Rebuild the opening from real catalog rules, without submitting any input."""
+    import desktop_joint_audit as audit
+    from copy import deepcopy
+    if not __debug__ or any(Path(m.__file__).resolve().parent!=APP/"tools" for m in (entry,audit)):
+        raise RuntimeError("Incorrect briefing runtime")
+    sys.path.insert(0,str(APP/".runtime/ark-full/ArkHarness"))
+    from harness.catalog import NEWSIM_CATALOG,load
+    from harness.planning.rules import Rules
+    gd=load(NEWSIM_CATALOG).for_mode(entry.STANDARD)
+    catalog=json.loads((APP/"client/data/styles.json").read_bytes())
+    styles={s["id"]:s for s in catalog if s["status"]=="rules"}
+    cases=[]
+    for sid,bond,switch in (("xiexu","kjeragShip",True),("precision","siracusaShip",True),
+                            ("ursus","kjeragShip",True),("sargon","swiftShip",False),
+                            ("iberia","arcaneShip",False),("leithanien","preciShip",False)):
+        req=dict(style=sid)
+        live=NS(style=styles[sid],catalog=catalog,gd=gd,rules=Rules(gd),req=req,
+                guard=Mock(),report=Mock(),_briefing_armed=True,
+                facts=dict(screen="briefing",noMode=True,multi=True),
+                state=NS(mode_id=entry.STANDARD,incomplete_bonds=[bond]))
+        nav=NS(MODE_BY_LABEL={"标准模拟":entry.STANDARD})
+        entry.confirm_standard(live,lambda:None,nav)
+        chosen=live.style["id"]
+        assert chosen==("leithanien" if switch else sid)
+        report=live.report.write.call_args.kwargs
+        intro=dict(incompleteBonds=[bond],styleSelection=live._briefing_choice)
+        rows=[dict(decision="prep",styleCheck=dict(style=chosen),
+                   state=dict(match=dict(disabledBonds=sorted(gd.mode_inactive_bonds|{bond}))))]
+        assert audit._opening_style(req,report,intro,rows)==chosen
+        assert audit._opening_style(req,dict(report,style="yan"),intro,rows) is None
+        if switch:
+            assert audit._opening_style(req,report,intro,[]) is None
+            bad=deepcopy(rows)
+            bad[0]["styleCheck"]["style"]=sid
+            assert audit._opening_style(req,report,intro,bad) is None
+            changed=deepcopy(rows)
+            changed[0]["state"]["match"]["disabledBonds"].remove(bond)
+            assert audit._opening_style(req,report,intro,changed) is None
+            bad=deepcopy(intro)
+            bad["styleSelection"]["reason"]="different"
+            assert audit._opening_style(req,dict(report,styleFallbackReason="different"),bad,rows) is None
+        cases.append(dict(style=sid,drawn=bond,chosen=chosen,reason=report["styleFallbackReason"]))
+    out=Path(os.environ.get("ARK_EVIDENCE_OUTPUT",ROOT/"runs/desktop/assessment067"))/"briefing-pool"
+    out.mkdir(parents=True,exist_ok=True)
+    label="source" if APP==ROOT else "bundle"
+    (out/f"{label}.json").write_text(json.dumps(dict(offline=True,deviceInputs=0,verifiedLive=False,
+        catalog=gd.mode_id,cases=cases),ensure_ascii=False,indent=2)+"\n",encoding="utf8")
+    print("PASS",label,"six opening pool cases")
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:]==["--pool"]:
+        pool_check()
+    else:
+        unittest.main()

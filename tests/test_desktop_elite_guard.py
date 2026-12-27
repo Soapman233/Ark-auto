@@ -136,7 +136,8 @@ class JointRecoveryTests(unittest.TestCase):
         hand = [dict(screenSlot=i, status="empty") for i in range(10)]
         for i, piece in enumerate(observed["hand"]):
             if piece:
-                hand[i].update(status="occupied", id=piece["id"], candidateIds=[piece["id"]])
+                hand[i].update(status="occupied", kind=piece.get("kind", "chess"), id=piece["id"],
+                               candidateIds=[piece["id"]])
         board = [dict(row=p["row"], col=p["col"], facing=p["dir"], id=p["id"], candidateIds=[p["id"]])
                  for p in observed["board"]]
         scan = dict(round=live.state.round, hand=hand, board=board, unreadTiles=[],
@@ -150,6 +151,122 @@ class JointRecoveryTests(unittest.TestCase):
         live.facts["holdingsApplied"] = True
         (_rescan_conflicts if shop else _record_conflicts)(live, old, live.observed, result)
         return result
+
+    def summon_scan(self, style, change, outcome):
+        live = roster(MODES[1], style, False, [outcome != "upgrade"], fixture=JointSelection)
+        prepare_joint(live)
+        own = live.model_state["self"]
+        core = live.style["core"][0]
+        base = card(core, 0)["id"]
+        # Same position-compatible non-cores as the original summon reproducer.
+        support, replacement = ("折桠", "野鬃") if CHESS[base]["position"] == "MELEE" else ("深靛", "陨星")
+        own["board"] = own["board"][:2]
+        own["deployCount"] = 2
+        for p, name in zip(own["board"], ("渡桥", support)):
+            p["id"] = card(name, 0)["id"]
+            own["deployTiles"][f'9,{p["col"]}'] = CHESS[p["id"]]["position"].lower()
+        if change == "duplicate":
+            own["hand"][1] = card("渡桥", 0, True)
+        live.track = Track(live.gd)
+        live.track.calibrate(live.model_state)
+        track = live.track
+        equip_hammer(live, track.hand[0])
+        if change != "gain":
+            track.replenish_summons()
+            token = track.hand[9]
+            self.assertEqual((token.kind, token.owner, token.count), ("token", track.board["9,2"].uid, 1))
+            if change == "unknown":
+                token.owner = None  # missing metadata from a synthetic prior ledger
+        old = _before_scan(live)
+        truth = deepcopy(track, {id(live.gd): live.gd})
+        if change == "gain":
+            truth.replenish_summons()
+        elif change == "loss":
+            truth.hand[9] = None
+        elif change == "swap":
+            truth.hand[0], truth.hand[9] = truth.hand[9], truth.hand[0]
+        elif change != "stable":
+            truth.hand[4], truth.hand[9] = truth.hand[9], None
+        observed = truth.to_screen()["self"]
+        if change == "rebind":
+            observed["board"][0]["id"] = card("渡桥", 0, True)["id"]
+        if outcome == "rename":
+            observed["hand"][0]["id"] = card(replacement, 0)["id"]
+        elif outcome == "upgrade":
+            observed["hand"][0]["id"] = live.gd.golden_id_of(base)
+        elif outcome == "twins":
+            observed["hand"][0] = None
+            observed["hand"][2] = observed["hand"][3] = dict(id=base)
+        result = self.scan(live, old, observed)
+        if change == "loss":
+            self.assertFalse(any(p and p.kind == "token" for p in track.hand))
+        else:
+            slot = {"stable": 9, "gain": 9, "swap": 0}.get(change, 4)
+            token = track.hand[slot]
+            self.assertEqual((token.kind, token.owner), ("token", track.board["9,2"].uid))
+            if change != "gain":
+                self.assertEqual(token.uid, old["track"]["hand"][9]["uid"])
+            if change == "rebind":
+                self.assertNotEqual(token.owner, old["track"]["hand"][9]["ownerUid"])
+        return live, old, result
+
+    def test_verified_summon_changes_preserve_equipped_core_protection(self):
+        for style in RULES:
+            for change in ("stable", "move", "gain", "loss"):
+                for outcome in ("rename", "same", "upgrade"):
+                    with self.subTest(style=style, change=change, outcome=outcome):
+                        live, old, result = self.summon_scan(style, change, outcome)
+                        uid = live.track.hand[0].uid
+                        if outcome == "rename":
+                            self.assertNotEqual(uid, old["track"]["hand"][0]["uid"])
+                            self.assertFalse(live.track.hand[0].items)
+                            with self.assertRaisesRegex(ValueError, "身份冲突"):
+                                live.choose("sell", uid)
+                            self.assertEqual(result["coreConflicts"], {uid: live.style["core"][0]})
+                        else:
+                            self.assertNotIn("coreConflicts", result)
+                            self.assertEqual(live.choose("sell", uid), dict(name="sell", uid=uid))
+
+    def test_unverified_summon_owner_cannot_prove_unrelated_move(self):
+        for change in ("unknown", "duplicate", "rebind"):
+            with self.subTest(change=change):
+                live, _, result = self.summon_scan("leithanien", change, "rename")
+                self.assertNotIn("coreConflicts", result)
+                uid = live.track.hand[0].uid
+                self.assertEqual(live.choose("sell", uid), dict(name="sell", uid=uid))
+
+    def test_new_summon_without_exactly_one_owner_cannot_commit(self):
+        owner = card("渡桥", 0)["id"]
+        for count in (0, 2):
+            with self.subTest(owners=count):
+                live = roster(MODES[1], "leithanien", False, [True], fixture=JointSelection)
+                before = live.track.to_screen()
+                source = Track(live.gd)
+                source.board["9,2"] = source._new("chess", owner)
+                source.replenish_summons()
+                tid = source.hand[9].id
+                hand = [dict(screenSlot=i, status="empty") for i in range(10)]
+                for i in range(count):
+                    hand[i].update(status="occupied", kind="chess", id=owner, candidateIds=[owner])
+                hand[9].update(status="occupied", kind="token", id=tid, candidateIds=[tid])
+                scan = dict(round=live.state.round, hand=hand, board=None, temp=None, unreadTiles=[])
+                result = reconcile_holdings(live.track, scan, deploy_cap=live.model_state["self"]["deployCap"])
+                self.assertFalse(result["applied"])
+                self.assertIn("owner unresolved", result["issues"][0])
+                self.assertEqual(live.track.to_screen(), before)
+
+    def test_summon_operator_swap_and_two_unlocated_copies_do_not_imply_a_target(self):
+        for change, outcome, slot in (("swap", "same", 9), ("move", "twins", 2), ("move", "twins", 3)):
+            with self.subTest(change=change, slot=slot):
+                live, old, result = self.summon_scan("leithanien", change, outcome)
+                self.assertNotIn("coreConflicts", result)
+                uid = live.track.hand[slot].uid
+                if change == "swap":
+                    self.assertEqual(uid, old["track"]["hand"][0]["uid"])
+                    self.assertEqual([i.id for i in live.track.hand[slot].items], [HAMMER])
+                else:
+                    self.assertEqual(set(result["newPiecesAt"]), {"hand:2", "hand:3"})
+                self.assertEqual(live.choose("sell", uid), dict(name="sell", uid=uid))
 
     def reread(self, style, case, *, elite_spare=False, previous_round=False):
         field = case in ("single", "board", "swap")

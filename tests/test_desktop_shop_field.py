@@ -95,6 +95,7 @@ class Worker(DesktopLive,ShopRecovery,FacingGuard,MoveGuard,Scan,Live):
                 self.squad10=desktop_squad.load(self.req,self.style,self.report)
             self.backend.benched={6}
             self.row=deepcopy(withdraw)
+            self.row["state"]["self"]["bandId"]=s["bandId"]
             receipt=self.row.pop("result")
             self.command=self.row["command"]
             self.state.actions=1
@@ -103,6 +104,9 @@ class Worker(DesktopLive,ShopRecovery,FacingGuard,MoveGuard,Scan,Live):
             assert self._shop_withdraw.uid==6
             self.backend.counts["buys"]=1
         if case=="different":self._unconfirmed_card=(0,7,3,1,s["shop"]["slots"][1]["id"],2)
+        self.command=dict(name="buy",slot=self._unconfirmed_card[3])
+        self.row=dict(round=7,decision="prep",command=self.command,state=deepcopy(view),
+                      commandId=interrupted_id)
         if case!="missing_rescan":
             self.state.dirty_areas=["board","temp","hand"]
             self._shop_rescan=((0,7),ready_context(self,self.observed),3)
@@ -123,11 +127,12 @@ class Worker(DesktopLive,ShopRecovery,FacingGuard,MoveGuard,Scan,Live):
 class ShopFieldTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        global source,catalog,withdraw
+        global source,catalog,withdraw,interrupted_id
         previous=Path.cwd()
         os.chdir(KIT)
         cls.addClassCleanup(os.chdir,previous)
         row=json.loads(archive.read_text("utf8").splitlines()[56])
+        interrupted_id=row["commandId"]
         withdraw=json.loads(archive.read_text("utf8").splitlines()[55])
         source=row["state"]
         assert source["self"]["deployCount"]==7 and row["command"]==dict(name="buy",slot=0)
@@ -215,6 +220,56 @@ class ShopFieldTests(unittest.TestCase):
                 w=Worker(self.sc,case)
                 with self.assertRaises(RuntimeError):w.io_decide()
                 self.assertIsNone(getattr(w,"_shop_field_move",None))
+
+    def test_rescan_transaction_binding(self):
+        for case in ("lost_cooldown","last_paid","refresh","prior","attempts","repeated","rack","extend",
+                     "shorter","next_game","sold","withdraw_round"):
+            with self.subTest(case=case):
+                w=Worker(self.sc,"withdrawn")
+                if case=="lost_cooldown":w.backend.benched.clear()
+                if case=="last_paid":w._last_purchase=(2,(0,7,0,w._unconfirmed_card[4],6))
+                if case=="refresh":w._shop_refresh=("pending",)
+                if case=="prior":w.command={"name":"sell","uid":6}
+                if case=="attempts":w._recovery_attempts.clear()
+                if case=="rack":w.state.dirty_rack_slot=1
+                if case=="extend":w.state._deadline+=1
+                if case=="next_game":w.state.game+=1
+                if case=="sold":w.backend.counts["sells"]+=1
+                if case=="withdraw_round":w._shop_withdraw.turn=(0,6,*w._shop_withdraw.turn[2:])
+                if case=="shorter":
+                    w.state._deadline=perf_counter()+10
+                    w.io_decide()
+                    self.assertEqual(w.command,{"name":"ready"})
+                    self.assertNotIn("shopNoField",w.row)
+                    continue
+                if case=="repeated":
+                    w.io_decide()
+                    w.state.dirty_areas=["board","temp","hand"]
+                    w._shop_rescan=((0,7),ready_context(w,w.observed),3)
+                    with self.assertRaises(RuntimeError):
+                        w.refresh_holdings(w.observed,dict(stageId=w.state.stage_id,deployField="normal"))
+                    continue
+                with self.assertRaises(RuntimeError):w.io_decide()
+
+    def test_recheck_native_boundary(self):
+        for branch in ("available","withdrawn"):
+            for case in ("command_id","counts","reply","read"):
+                with self.subTest(branch=branch,case=case):
+                    w=Worker(self.sc,branch)
+                    w.io_decide()
+                    if case=="command_id":w.row["commandId"]="0"*32
+                    if case=="counts":w.backend.counts["buys"]+=1
+                    if case=="reply":w.row["alphaArk"]["probability"]=0
+                    if case=="read":
+                        before=w.state._deadline
+                        w.state.dirty_areas=["board","temp","hand"]
+                        w.refresh_holdings(w.observed,dict(stageId=w.state.stage_id,deployField="normal"),force=True)
+                        w.state._deadline=before
+                    with patch.object(MoveGuard,"io_move") as move, patch.object(Live,"io_ready") as ready:
+                        with self.assertRaises(RuntimeError):
+                            (w.io_move if branch=="available" else w.io_ready)()
+                        move.assert_not_called()
+                        ready.assert_not_called()
 
     def test_clock_and_distinct_offer(self):
         for case,expected in [("tight","ready"),("different","buy")]:

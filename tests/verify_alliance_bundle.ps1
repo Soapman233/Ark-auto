@@ -1,9 +1,9 @@
 # Validate the exact single-file release using an isolated offline extraction.
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$name='ArkAuto-Joint066-Alliance13-win-x64'
+$name='ArkAuto-Joint067-Alliance13-win-x64'
 $exe="$root/dist/$name.exe"
-$replaysDir="$root/runs/desktop/assessment066"
+$replaysDir="$root/runs/desktop/assessment067"
 $output="$replaysDir/bundle"
 $null=New-Item -ItemType Directory -Path $output -Force
 $check=New-Item -ItemType Directory -Path "$root/.runtime/verify-alliance-$([guid]::NewGuid().ToString('N'))"
@@ -40,7 +40,7 @@ try {
         $modules.Name -notcontains 'desktop_final_guard.py' -or
         $modules.Name -notcontains 'desktop_reverse.py' -or
         $modules.Name -notcontains 'desktop_tactic_clock.py' -or
-        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.6.6') {throw 'Wrong build or missing recovery module'}
+        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.6.7') {throw 'Wrong build or missing recovery module'}
     foreach ($module in 'control','supply_capture','supply_review','supply_scene','shop_gate','shop_window','shop_field','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
                         'mumu_supply_view','mumu_supply_policy','phase_watch') {
         if ($modules.Name -notcontains "desktop_$module.py") {throw "Missing desktop_$module.py"}
@@ -75,7 +75,7 @@ try {
         'deployment_recovery','deployment_recovery --frames','move_unsent','move_unsent --frames',
         'joint_audit','move_audit','shop_audit','first_field','first_field --policy',
         'ready_stall','ready_identity','empty_ready','recovery','recovery --frames','hud',
-        'alliance','alliance --policy','frostleaf','frostleaf --frames','briefing','squad','squad --policy',
+        'alliance','alliance --policy','frostleaf','frostleaf --frames','briefing','briefing --pool','squad','squad --policy',
         'core_guard','formation_guard','ready','clock','candidates','joint','reward','alliance --holdout'
     )
     foreach ($test in $tests) {
@@ -110,6 +110,14 @@ try {
         $sample.rows.Count -ne 2 -or ($sample.rows.seconds -join ',') -ne '20,15' -or
         $sample.rows[0].taken.Count -ne 0 -or ($sample.rows[1].taken -join ',') -ne '0,3' -or
         @($sample.rows|Where-Object ready -ne $false).Count -ne 0) {throw 'Incorrect read-only samples'}
+    $poolFile="$replaysDir/briefing-pool/bundle.json"
+    if((Get-Item -LiteralPath $poolFile).LastWriteTimeUtc -lt $startedAt){throw 'Stale briefing evidence'}
+    $pool=Get-Content -LiteralPath $poolFile -Raw -Encoding utf8|ConvertFrom-Json
+    if(!$pool.offline -or $pool.verifiedLive -ne $false -or $pool.deviceInputs -ne 0 -or
+       $pool.catalog -ne 'mode_multi_funny' -or
+       ($pool.cases.chosen -join ',') -ne 'leithanien,leithanien,leithanien,sargon,iberia,leithanien'){
+        throw 'Unexpected standard opening selection'
+    }
     $reviewFile="$replaysDir/supply-review/bundle.json"
     if ((Get-Item -LiteralPath $reviewFile).LastWriteTimeUtc -lt $startedAt) {throw 'Stale supply review'}
     $review=Get-Content -LiteralPath $reviewFile -Raw -Encoding utf8|ConvertFrom-Json

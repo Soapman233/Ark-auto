@@ -273,6 +273,60 @@ class AuditTests(unittest.TestCase):
             (folder/"maafw.bak.1.log.gz").write_bytes(b"damaged")
             self.assertIn("deviceLogUnreadable", flags(event(50, 8)))
 
+    def test_067_sale_uid_is_spent_once_per_match(self):
+        from desktop_joint_audit import _sale_ledger
+        receipt = dict(handSlot=0, after=dict(round=1))
+        sale = dict(decision="prep", round=1, command=dict(name="sell", uid=8), result=receipt)
+        op = dict(op="sell", uid=8, receipt=receipt)
+        echo = dict(decision="make room", round=1, result=[op])
+        end = dict(sale, command=dict(name="end"), result=dict(makeRoom=[op]))
+        later = dict(sale, round=3, result=dict(handSlot=1, after=dict(round=3)))
+        for rows, expected in (([sale], set()), ([later], set()), ([echo, end], set()),
+                               ([echo], {"saleEchoMissing"}), ([sale, later], {"duplicateSaleUid"}),
+                               ([sale, echo, end], {"duplicateSaleUid"}),
+                               ([end, later], {"duplicateSaleUid"})):
+            errors = set()
+            _sale_ledger(rows, errors)
+            self.assertEqual(errors, expected)
+
+    def test_067_new_purchase_does_not_restore_a_sold_uid(self):
+        from desktop_joint_audit import _sale_ledger
+        def sale(uid, slot_uid):
+            own = dict(hand=[dict(kind="chess", id="same", uid=slot_uid)]+[None]*9)
+            return dict(round=1, decision="prep", command=dict(name="sell", uid=uid),
+                        state=dict(self=own), result=dict(handSlot=0, after=dict(round=1)))
+        buy = dict(round=1, decision="prep", command=dict(name="buy", slot=0),
+                   result=dict(slot=0, id="same", submitted=True, round=1))
+        for uid, seen, expected in ((12, 12, set()), (3, 3, set()), (8, 8, {"duplicateSaleUid"}),
+                                    (12, 3, {"saleTargetMismatch"})):
+            errors = set()
+            _sale_ledger([sale(8, 8), buy, sale(uid, seen)], errors)
+            self.assertEqual(errors, expected)
+
+    def test_067_missing_sale_action_with_native_witness(self):
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            stamp = datetime.fromtimestamp(START+3, ZONE).isoformat(" ", timespec="milliseconds")
+            prefix = f"[{stamp}][INF][Px42]"
+            node = dict(name="HandSale.Click", action_id=7, completed=True, node_id=8, reco_id=9)
+            done = prefix+"[PipelineTask::run_next] PipelineTask node done [result="+json.dumps(node)+"] [task_id_=5]\n"
+            start = prefix+"[msg=Node.Action.Starting] [details="+json.dumps(node)+"]\n"
+            def flags(lines, strict=True):
+                (folder/"maafw.log").write_text(lines, encoding="utf8")
+                errors = set()
+                native_events(folder, 42, ZONE, "adb", errors, (START, START+5),
+                              check_shop_inputs=True, check_sales=strict)
+                return errors
+            self.assertIn("saleActionMissing", flags(done))
+            for log in (start, done.replace("Px42", "Px43"), done.replace("true", "false")):
+                self.assertNotIn("saleActionMissing", flags(log))
+            self.assertNotIn("saleActionMissing", flags(done, False))
+            action = dict(name="HandSale.Click", action="Click", action_id=7, success=True)
+            with gzip.open(folder/"maafw.bak.log.gz", "wb") as f:
+                f.write((prefix+"[TaskBase::run_action] [result="+json.dumps(action)+"]\n").encode())
+            self.assertFalse(flags(done))
+            self.assertIn("saleActionMissing", flags(done.replace("HandSale.Click", "Board.ClickSell")))
+
     def test_clock_and_recovery_counts_must_agree_with_worker(self):
         for key in ("earlyReady", "recoveries"):
             s = self.delayed(key)

@@ -6,6 +6,7 @@ bridge/alpha_ark.mjs retains it. Its Python plan_end keeps the deployed
 roster and returns no economy operations. No device calls are made here.
 """
 from collections import Counter
+from functools import lru_cache
 from math import isfinite
 from time import perf_counter
 
@@ -47,6 +48,22 @@ def _unique_uid(piece, board, hand):
             and sum(p.get("uid") == uid for p in [*board.values(), *hand] if p) == 1)
 
 
+@lru_cache(maxsize=1)
+def _rescan_catalog():
+    """Reuse the same immutable newsim data already loaded by Live."""
+    from harness.catalog import NEWSIM_CATALOG, load
+    return load(NEWSIM_CATALOG)
+
+
+@lru_cache(maxsize=128)
+def _summon_limit(cid, tid):
+    from harness.core.track import Track
+    gd = _rescan_catalog()
+    if cid not in ((gd.token(tid) or {}).get("owners") or ()):
+        return 0
+    return dict(Track(gd)._placeable_tokens(cid)).get(tid, 0)
+
+
 def _rescan_items_match(old, new):
     """A new tracker ID after a rank change does not inherit equipped items."""
     items = old.get("items")
@@ -54,9 +71,8 @@ def _rescan_items_match(old, new):
         return True
     if new.get("items") != [] or not isinstance(items, list) or not 1 <= len(items) <= 2:
         return False
-    from harness.catalog import NEWSIM_CATALOG, load
     from harness.core.execution import equipment_execution
-    gd = load(NEWSIM_CATALOG)
+    gd = _rescan_catalog()
     return all((item := gd.item(i)) and equipment_execution(item).attaches for i in items)
 
 
@@ -111,6 +127,62 @@ def _without_moves(changed, board, hand):
     return result
 
 
+def _without_summons(changed, old, board, hand, chess):
+    """Ignore only ledger-backed changes of an independently owned summon."""
+    def token(p):
+        return p and p.get("kind") == "token"
+
+    ids = {p.get("id") for pair in changed for p in pair if token(p)}
+    if not ids:
+        return changed
+    previous = [p for p in [*old["board"].values(), *old["hand"]] if p]
+    current = [p for p in [*board.values(), *hand] if p]
+    for units in (previous, current):
+        uids = [p.get("uid") for p in units]
+        if any(type(i) is not int or i <= 0 for i in uids) or len(set(uids)) != len(uids):
+            return []
+    for tid in ids:
+        if not isinstance(tid, str) or not tid:
+            return []
+        owner = stack = None
+        for units, field in ((previous, old["board"]), (current, board)):
+            # The ledger can retain an old owner even with several possible
+            # owners, or rebind to a reserve. Neither proves continuity.
+            possible = [p for p in units if p.get("kind") == "chess"
+                        and tid in ((chess.get(p.get("id")) or {}).get("tokens") or ())]
+            if len(possible) != 1 or possible[0] not in field.values():
+                return []
+            p = possible[0]
+            identity = p["uid"], p["id"], p.get("items")
+            if owner is not None and owner != identity:
+                return []
+            owner = identity
+            matches = [q for q in units if token(q) and q.get("id") == tid]
+            if not matches:
+                continue
+            q = matches[0]
+            count, ref = q.get("count"), q.get("ownerUid")
+            if (len(matches) != 1 or q.get("items") or type(ref) is not int or ref != p["uid"]
+                    or type(count) is not int or not 0 < count <= _summon_limit(p["id"], tid)
+                    or stack is not None and stack != (q["uid"], count)):
+                return []
+            stack = q["uid"], count
+    # Never discard a chess endpoint of a mixed move. Only a matching
+    # ledger identity elsewhere may account for that operator.
+    result = []
+    for a, b in changed:
+        if token(a) or token(b):
+            for p, other in ((a, current), (b, previous)):
+                if p and not token(p) and not any(
+                        q["uid"] == p["uid"] and q["kind"] == p["kind"] == "chess"
+                        and q["id"] == p["id"] and q.get("items") == p.get("items") for q in other):
+                    return []
+            a, b = None if token(a) else a, None if token(b) else b
+        if a or b:
+            result.append((a, b))
+    return result
+
+
 def _slot_conflicts(changed, old, board, hand, chess, style):
     """Local evidence from a recovery scan on the same live Track.
 
@@ -118,6 +190,7 @@ def _slot_conflicts(changed, old, board, hand, chess, style):
     transaction. Track._new allocates increasing UIDs. Only consider a
     newly allocated occupant of the same slot or a unique rank loss.
     """
+    changed = _without_summons(changed, old, board, hand, chess)
     if not changed or any(not _variant(chess, p) for pair in changed for p in pair if p):
         return {}
     previous = [p.get("uid") for p in [*old["board"].values(), *old["hand"]] if p]
@@ -173,6 +246,8 @@ def _joint_rescan_conflict(old, now, board, chess, style, mode):
         return {}
 
     def identity(p):
+        if p and p.get("kind") == "token":
+            return ("token", p.get("id"), p.get("uid"), p.get("ownerUid"), p.get("count"), p.get("items"))
         return (p.get("kind"), p.get("id"), p.get("items")) if p else None
 
     field = [(old["board"].get(k), board.get(k)) for k in old["board"].keys() | board.keys()
@@ -226,8 +301,13 @@ def reconnect_conflicts(checkpoint, view, chess, style):
     def hand(cards):
         return Counter(p["id"] for p in cards if p)
     board = {f"{p['row']},{p['col']}": p for p in now["board"] if p}
-    if not board or len(board) != len(now["board"]) or len(board) != len(old["board"]):
+    if not board or len(board) != len(now["board"]):
         return {}
+    if len(board) != len(old["board"]):
+        # The HUD count excludes summons. Never relax the operator count.
+        deployed = sum(p.get("kind") == "chess" for p in board.values())
+        if not deployed or deployed != sum(p.get("kind") == "chess" for p in old["board"].values()):
+            return {}
     if len(board) == 1 or board.keys() != old["board"].keys() or hand(old["hand"]) != hand(now["hand"]):
         return _joint_rescan_conflict(old, now, board, chess, style, state.get("mode_id"))
     changed = [(old["board"][key], p) for key, p in board.items()

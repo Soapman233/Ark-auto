@@ -87,6 +87,9 @@ class JointReview(unittest.TestCase):
     def test_066_missing_sale_input_breaks_the_streak_without_disconnect(self):
         self.check_current_review("v0.6.6")
 
+    def test_067_duplicate_sale_uid_breaks_the_streak(self):
+        self.check_current_review("v0.6.7")
+
     def check_current_review(self, version):
         with TemporaryDirectory() as tmp, patch.object(fixture, "MULTI", "mode_multi_funny"):
             root = Path(tmp)
@@ -102,9 +105,14 @@ class JointReview(unittest.TestCase):
                 status = json.loads((folder/"status.json").read_bytes())
                 status.update(clientVersion=version, buildId=build, modeId=fixture.MULTI, supplyPicks=0,
                               supplyHandoffs=0, minReadyMarginSec=2.5)
+                if version == "v0.6.7":
+                    status.update(style=request["style"],requestedStyle=request["style"],styleFallbackReason=None)
                 (folder/"status.json").write_text(json.dumps(status), encoding="utf8")
                 path = folder/"live/alpha-ark/game00/decisions.jsonl"
                 rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+                if version == "v0.6.7":
+                    rows[0]["action"].update(incompleteBonds=[],styleSelection=dict(
+                        requested=request["style"],chosen=request["style"],reason=None))
                 # ClickReady is 1 second into R1's 2-second Ready, with 3500 ms
                 # remaining. The second observation tightens the initial 38 s.
                 rows[3]["readyTiming"].update(initialBeforeSec=38, beforeSec=4.5)
@@ -118,6 +126,48 @@ class JointReview(unittest.TestCase):
             clean = progress.assess(root, version, build, check_entry=True)
             self.assertTrue(clean["reviewCandidate"], clean)
             self.assertEqual(clean["readySummary"]["leastMargin"]["marginSec"], 2.5)
+            if version == "v0.6.7":
+                folder = root/NAMES[1]
+                log = folder/"live/alpha-ark/game00/decisions.jsonl"
+                worker, status = folder/"worker.log", folder/"status.json"
+                original = {p:p.read_bytes() for p in (log, worker, status)}
+                # Even three complete matches cannot cover a mismatched style.
+                wrong = json.loads(original[status])
+                wrong["style"] = "yan"
+                status.write_text(json.dumps(wrong),encoding="utf8")
+                mismatch = progress.assess(root,version,build,check_entry=True)
+                self.assertFalse(mismatch["reviewCandidate"])
+                self.assertEqual(mismatch["lastSessions"],NAMES[2:])
+                status.write_bytes(original[status])
+                rows = list(map(json.loads, original[log].splitlines()))
+                start = rows[0]["t"]
+                extra = folder/"live/alpha-ark/maa/maafw.extra.log"
+                with extra.open("w", encoding="utf8") as stream:
+                    for i, offset in enumerate((12, 23)):
+                        stamp = fixture.datetime.fromtimestamp(start+offset, fixture.ZONE)
+                        node = dict(action="Click", name="HandSale.Click", action_id=801+i, success=True)
+                        stream.write(f"[{stamp.isoformat(' ',timespec='milliseconds')}][INF][Px42]"
+                                     "[TaskBase::run_action] [result="+json.dumps(node)+"]\n")
+                sale = dict(rows[2], t=start+13, commandId="sell3", action="sell0",
+                            command=dict(name="sell", uid=3), result=dict(handSlot=0, after=dict(round=1)))
+                rows.insert(3, sale)
+                info = json.loads(original[status])
+                info["actions"] += 1
+                status.write_text(json.dumps(info), encoding="utf8")
+                for uid in (4, 3):
+                    rows[5]["result"]["tail"] = [dict(op="sell", uid=uid,
+                                                      receipt=dict(handSlot=1, after=dict(round=1)))]
+                    log.write_text("".join(json.dumps(r)+"\n" for r in rows), encoding="utf8")
+                    worker.write_text("".join(json.dumps({k:r[k] for k in WORKER_FIELDS if k in r})+"\n"
+                                              for r in rows), encoding="utf8")
+                    report = progress.assess(root, version, build, check_entry=True)
+                    self.assertEqual(report["reviewCandidate"], uid == 4, report)
+                    if uid == 3:
+                        self.assertEqual(report["lastSessions"], NAMES[2:])
+                        self.assertIn("duplicateSaleUid", report["failures"][0]["flags"])
+                extra.unlink()
+                for p, data in original.items():
+                    p.write_bytes(data)
             if version == "v0.6.6":
                 folder = root/NAMES[1]
                 paths = (folder/"live/alpha-ark/game00/decisions.jsonl", folder/"worker.log")

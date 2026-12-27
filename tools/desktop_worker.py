@@ -715,6 +715,11 @@ class DesktopLive(PrepLink):
         if row.get("decision") == "match start" and self.req.get("start") == "jointBriefing":
             if not self.state.band_id or self.state.mode_id != desktop_briefing.STANDARD:
                 raise ValueError("未能确认标准模拟指挥官")
+            choice = getattr(self, "_briefing_choice", None)
+            if (not choice or choice["requested"] != self.req["style"] or choice["chosen"] != self.style["id"]
+                    or row["action"].get("mode") != self.state.mode_id):
+                raise ValueError("开局流派与已核实的标准简报不一致")
+            row["action"]["styleSelection"] = dict(choice)
             self.req.update(commander=self.state.band_id, modeId=self.state.mode_id)
             self.report.doc.update(commander=self.state.band_id, modeId=self.state.mode_id)
         economy.observe(self, row)

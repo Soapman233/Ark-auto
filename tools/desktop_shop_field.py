@@ -22,6 +22,10 @@ def withdrawn(live, result):
         source = [p for p in row["state"]["self"]["board"] if p["uid"] == uid]
         if (row["command"] is cmd and row["decision"] == "prep" and row["round"] == state.round
                 and row["commandId"] and not row.get("decisionSource") and state.pending_action is None
+                and row["state"]["config"]["modeId"] == state.mode_id
+                and row["state"]["match"]["round"] == state.round
+                and row["state"]["match"]["stageId"] == state.stage_id
+                and row["state"]["self"]["bandId"] == state.band_id
                 and cmd["name"] == "move" and cmd["to"]["area"] == "hand"
                 and row["alphaArk"]["action"] == dict(kind="bench", uid=uid, to=cmd["to"])
                 and type(i) is int and 0 <= i < 10 and type(uid) is int and uid > 0
@@ -31,7 +35,7 @@ def withdrawn(live, result):
                 and live.gd.chess(piece.id)["name"] == result["name"]):
             return SimpleNamespace(turn=_shop_turn(state), actions=state.actions, track=live.track,
                                    ledger=deepcopy(live.track.to_screen(include_overflow=True)["self"]),
-                                   uid=uid, index=i, command=row["commandId"], buys=live.backend.counts["buys"],
+                                   uid=uid, index=i, command=row["commandId"], counts=dict(live.backend.counts),
                                    epoch=getattr(live, "_desktop_ready_epoch", 0))
     except (KeyError, TypeError, AttributeError, IndexError):
         return
@@ -56,11 +60,32 @@ def _stamp(live):
     track = live.track.to_screen(include_overflow=True)["self"]
     return deepcopy((_shop_turn(state), state.actions, state.freezes, state.move_history,
                      live._unconfirmed_card, getattr(live, "_shop_copies", {}),
-                     getattr(live, "_desktop_ready_epoch", 0), live.observed, track, live.prep_deadline()))
+                     getattr(live, "_desktop_ready_epoch", 0), live.observed, track,
+                     getattr(live, "_shop_scan_generation", 0)))
+
+
+def invalidate(live):
+    """A second read invalidates even a byte-for-byte identical ledger."""
+    live._shop_field_scan = None
+    live._shop_scan_generation = getattr(live, "_shop_scan_generation", 0) + 1
+
+
+def _settled(live):
+    state = live.state
+    prior = getattr(live, "_unconfirmed_card", None)
+    if not prior or len(prior) != 6:
+        return False
+    game, rnd, _, slot, cid, _ = prior
+    key = (game, rnd, slot, cid, live.observed["self"]["funds"])
+    return ((game, rnd, "shop_confirmation") in getattr(live, "_recovery_attempts", ())
+            and getattr(live, "_last_purchase", None) != (state.actions, key)
+            and getattr(live, "_shop_refresh", None) is None and state.dirty_rack_slot is None
+            and getattr(live, "_ready_attempt", None) != (game, rnd))
 
 
 def arm(live, view):
     """Called only by the completed, full, same-round shop reconciliation."""
+    from desktop_shop_recovery import _quote
     state = live.state
     prior = getattr(live, "_unconfirmed_card", None)
     if (not prior or prior[:3] != (state.game, state.round, state.shop_level)
@@ -68,13 +93,62 @@ def arm(live, view):
             or view is not live.observed or view["self"].get("deployCount") != 7
             or view["self"].get("deployCap") != 8 or live.req.get("mode") != "joint"):
         return
+    turn = (state.game, state.round)
+    used = getattr(live, "_shop_field_turns", set())
+    if turn in used:
+        raise RuntimeError("同回合已核对过该商店中断，禁止重复授权")
+    live._shop_field_turns = used | {turn}
+    row = getattr(live, "row", None) or {}
+    if (not row.get("commandId") or row.get("decision") != "prep"
+            or _quote(row.get("state"), prior[3]) != ("chess", prior[4], prior[5])):
+        return
     live._shop_field_scan = SimpleNamespace(live=live, track=live.track, observed=view,
-                                            stamp=_stamp(live), started=perf_counter())
+                                            source=row, original=deepcopy(row), backend=live.backend,
+                                            withdraw=getattr(live, "_shop_withdraw", None),
+                                            deadline=live.prep_deadline(), counts=dict(live.backend.counts),
+                                            benched=set(live.backend.benched),
+                                            fielded=set(live.backend.fielded), stamp=_stamp(live), started=perf_counter())
+
+
+def _interrupted(ticket):
+    from desktop_shop_recovery import _context, _quote, _same_shop, _shop_turn
+    live, prev = ticket.live, ticket.withdraw
+    st, row, backend = live.state, live.row, live.backend
+    deadline = live.prep_deadline()
+    if (not _settled(live) or not _context(live, False) or st.dirty_areas or st.end_round is not None
+            or st.layout_step is not None or st.layout_before is not None
+            or live.stop_event is not None and live.stop_event.is_set()
+            or not all(type(v) in (int, float) and isfinite(v) for v in (deadline, ticket.deadline))
+            or not perf_counter() < deadline <= ticket.deadline):
+        return False
+    _, _, level, slot, cid, price = live._unconfirmed_card
+    if (row is not ticket.source or row != ticket.original or row.get("command") is not live.command
+            or live.command != dict(name="buy", slot=slot) or row.get("round") != st.round or "result" in row
+            or not _same_shop(st, row["state"], level) or _quote(row["state"], slot) != ("chess", cid, price)
+            or row["state"]["self"]["funds"] != live.observed["self"]["funds"]
+            or backend is not ticket.backend or backend.counts != ticket.counts
+            or backend.benched != ticket.benched or backend.fielded != ticket.fielded
+            or prev is not getattr(live, "_shop_withdraw", None)
+            or _stamp(live) != ticket.stamp):
+        return False
+    # The prior hand is the authority for benched UIDs. A forced scan can
+    # reassign one of two identical copies, so never infer a new cooldown.
+    if backend.benched and row["state"]["self"]["hand"] != live.track.to_screen()["self"]["hand"]:
+        return False
+    ticket.deadline = deadline  # A fresher HUD may shorten the clock before this one inference.
+    return (prev is None or
+            (prev.command != row["commandId"] and prev.uid in backend.benched and prev.turn == _shop_turn(st)
+             and prev.epoch == getattr(live, "_desktop_ready_epoch", 0)
+             and prev.ledger == live.track.to_screen(include_overflow=True)["self"]
+             and prev.actions == st.actions and prev.track is live.track
+             and backend.counts == dict(prev.counts, buys=prev.counts["buys"]+1)))
 
 
 @contextmanager
 def decision(live):
     ticket, live._shop_field_scan = live._shop_field_scan, None
+    if not _interrupted(ticket):
+        raise RuntimeError("商店中断记录、冷却或待核账状态变化，已停止额外整备")
     token = _window.set(ticket)
     try:
         yield
@@ -94,6 +168,8 @@ def _fresh(ticket, view):
     track = live.track.to_screen(include_overflow=True)["self"]
     return (0 <= perf_counter() - ticket.started < 5 and ticket.track is live.track
             and ticket.observed is live.observed and ticket.stamp == _stamp(live)
+            and ticket.backend is live.backend and _settled(live) and ticket.deadline == live.prep_deadline()
+            and ticket.withdraw is getattr(live, "_shop_withdraw", None)
             and live.model_state == view and live._shop_open and live._shop_rescan is None
             and (live.stop_event is None or not live.stop_event.is_set()) and _context(live, False)
             and isinstance(live.clock, JointClock) and not getattr(live, "facing_pending", False)
@@ -231,7 +307,8 @@ def _can_end(live, binding):
             or prev.track is not live.track or prev.turn != _shop_turn(live.state)
             or prev.actions != live.state.actions or prev.epoch != getattr(live, "_desktop_ready_epoch", 0)
             or prev.ledger != live.track.to_screen(include_overflow=True)["self"]
-            or prev.uid not in plan.benched or prev.uid in plan.fielded or prev.buys + 1 != plan.counts["buys"]
+            or prev.uid not in plan.benched or prev.uid in plan.fielded
+            or dict(prev.counts, buys=prev.counts["buys"]+1) != plan.counts
             or getattr(live, "_shop_copies", None) or getattr(live, "_shop_refresh", None)
             or getattr(live, "_ready_attempt", None) == (live.state.game, live.state.round)):
         return False
@@ -261,9 +338,29 @@ def no_field_ready(live):
     return True
 
 
+def bind_command(live):
+    """The native decoder creates its command ID only after sidecar selection."""
+    binding = live._shop_field_move or live._shop_field_end
+    if binding is None or not (live._shop_field_move or hasattr(binding, "row")):
+        return
+    row = live.row
+    if (row.get("alphaArk") is not binding.selection or not row.get("commandId")
+            or row["commandId"] == binding.plan.ticket.original["commandId"]):
+        raise RuntimeError("未能绑定本次商店恢复指令")
+    binding.row = row
+    binding.command_id = row["commandId"]
+    binding.reply = deepcopy(binding.selection)
+
+
+def _bound(live, binding):
+    return (getattr(binding, "row", None) is live.row
+            and getattr(binding, "command_id", None) == live.row.get("commandId")
+            and binding.reply == binding.selection and live.backend.counts == binding.plan.counts)
+
+
 def before_ready(live):
     binding, live._shop_field_end = getattr(live, "_shop_field_end", None), None
-    if (not binding or getattr(binding, "row", None) is not live.row or not _can_end(live, binding)
+    if (not binding or not _bound(live, binding) or not _can_end(live, binding)
             or live.row.get("shopNoField") != dict(binding.evidence, withdrawnUid=binding.plan.withdraw.uid,
                                                   withdrawnCommandId=binding.plan.withdraw.command)
             or live.backend.counts != binding.plan.counts or live.row["decisionSource"] != "shop-guard"
@@ -276,7 +373,7 @@ def before_move(live):
     """One use. Do not let a disappeared source fall through to an unguarded move."""
     from desktop_move_guard import _request
     binding, live._shop_field_move = getattr(live, "_shop_field_move", None), None
-    if not binding or binding.plan.ticket.live is not live:
+    if not binding or binding.plan.ticket.live is not live or not _bound(live, binding):
         raise RuntimeError("备选部署重扫凭据已失效")
     plan, move = binding.plan, binding.move
     uid = move["uid"]

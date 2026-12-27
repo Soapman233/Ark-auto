@@ -55,7 +55,11 @@ SUITES = {
         "test_receipt_scoped_and_deadline_can_only_shorten",
         "test_changed_binding_stops_before_next_page",
     ],
+    "briefing": ["BriefingTests"],
     "joint_audit.AuditTests": [
+        "test_067_sale_uid_is_spent_once_per_match",
+        "test_067_new_purchase_does_not_restore_a_sold_uid",
+        "test_067_missing_sale_action_with_native_witness",
         "test_066_sale_receipts_each_require_their_own_input",
         "test_066_noop_and_recovery_do_not_claim_shop_inputs",
         "test_066_rotated_native_input_identity_and_damage",
@@ -110,10 +114,11 @@ def main():
     names = [f"test_desktop_{module}.{case}" for module, cases in SUITES.items() for case in cases]
     names += ["test_ark_joint_progress", "test_joint_review", "test_ark_branch_rank.RecordTests",
               "test_ark_branch_audit.BranchAuditTests", "test_ark_split_rank.SplitTests",
-              "test_ark_paid_risk.PaidRiskTests", "test_ark_purchase_features.PurchaseTests"]
+              "test_ark_paid_risk.PaidRiskTests", "test_ark_purchase_features.PurchaseTests",
+              "test_ark_standard_fit.StandardFit"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 253)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 280)
 
 
 if __name__ == "__main__":

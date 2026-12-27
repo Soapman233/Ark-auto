@@ -251,7 +251,7 @@ def _native_ready(actions, done, starts, device, first, last, click, proof, *, d
 
 
 def native_events(folder, pid, zone, device, errors, window=None, tactics=None, ready=None, supply=None,
-                  *, reject_mumu_supply=False, timeline=None, check_shop_inputs=False):
+                  *, reject_mumu_supply=False, timeline=None, check_shop_inputs=False, check_sales=False):
     """Count actual run_action records. Join lifecycle events only as supporting evidence."""
     clicks, other = [], []
     files = [*folder.glob("maafw*.log"), *folder.glob("maafw*.log.gz")]
@@ -261,12 +261,30 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
     marker = f"[Px{pid}]".encode()
     observed_action = False
     shop_ids = set()
+    sale_done, sale_actions = {}, {}
     shop_names = tuple(f'"{name}"'.encode() for name, op in GESTURES.items() if op not in ("move", "equip"))
     for path in files:
         try:
             opener = gzip.open if path.suffix == ".gz" else open
             with opener(path, "rb") as stream:
                 for line in stream:
+                    if (check_sales and window and b"PipelineTask node done [result=" in line
+                            and (b"HandSale.Click" in line or b"Board.ClickSell" in line)
+                            and marker in line.partition(b"PipelineTask node done")[0]):
+                        # A completed sale node is an independent witness, never
+                        # a substitute for run_action. Starting alone proves no sale.
+                        try:
+                            raw, rest = line.split(b"[result=", 1)[1].rsplit(b"] [task_id_=", 1)
+                            node = json.loads(raw)
+                            when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone).timestamp()
+                            if (window[0] <= when <= window[1] and node["name"] in ("HandSale.Click", "Board.ClickSell")
+                                    and node.get("completed") is True and positive(node.get("action_id"))
+                                    and positive(int(rest.split(b"]", 1)[0]))):
+                                key = node["name"], node["action_id"]
+                                sale_done[key] = min(when, sale_done.get(key, when))
+                        except (KeyError, TypeError, ValueError, UnicodeError):
+                            pass  # No usable independent witness.
+                        continue
                     if (supply is not None and marker in line
                             and (b"Desktop.Supply" in line or b"Draft.Submitted" in line)):
                         from desktop_supply_native import collect_supply
@@ -330,6 +348,8 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
                                 errors.add("deviceInputDuplicate")
                             else:
                                 shop_ids.add(aid)
+                                if check_sales and GESTURES[name] == "sell" and details["success"]:
+                                    sale_actions[name, aid] = when
                         if timeline is not None:
                             _record_input(timeline, line, details, zone)
                         if ready is not None and name in _READY_STEPS:
@@ -385,6 +405,8 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
     if shop_ids and ready is not None and any(
             window[0] <= t <= window[1] and node["action_id"] in shop_ids for t, node in ready[0]):
         errors.add("deviceInputDuplicate")
+    if any(key not in sale_actions or sale_actions[key] > at for key, at in sale_done.items()):
+        errors.add("saleActionMissing")
     return sorted(clicks), sorted(other)
 
 
@@ -512,6 +534,85 @@ def _claimed_inputs(row):
     if verb in ("refresh", "freeze", "level", "levelUp") and result.get("clicked") is True:
         return ("level" if verb == "levelUp" else verb), 1
     return None, 0
+
+
+def _sale_target_conflict(row, uid, receipt):
+    """Only a direct command has a snapshot taken just before its sale."""
+    own = obj(obj(row.get("state")).get("self"))
+    slot = receipt.get("handSlot")
+    hand, board = own.get("hand"), own.get("board")
+    to_hand = type(slot) is int
+    to_board = "row" in receipt and "col" in receipt
+    if not to_hand and not to_board:
+        return False  # Compact receipts have no location.
+    if isinstance(hand, list):
+        for index, piece in enumerate(hand):
+            seen = obj(piece).get("uid")
+            if positive(seen) and (to_board and seen == uid or
+                                   to_hand and len(hand) == 10 and (index == slot) != (seen == uid)):
+                return True
+    if isinstance(board, list):
+        target = receipt.get("row"), receipt.get("col")
+        for piece in board:
+            cell = obj(piece).get("row"), obj(piece).get("col")
+            seen = obj(piece).get("uid")
+            if to_hand and positive(seen) and seen == uid:
+                return True
+            if positive(seen) and all(type(n) is int for n in cell + target):
+                if (cell == target) != (seen == uid):
+                    return True
+    return False
+
+
+def _room_sales(row):
+    rnd, result = row.get("round"), row.get("result")
+    if row.get("decision") == "make room" and positive(rnd) and isinstance(result, list):
+        for op in result:
+            if (obj(op).get("op") == "sell" and positive(op.get("uid"))
+                    and _receipt_round(obj(op.get("receipt")), rnd)):
+                yield rnd, op["uid"], json.dumps(op["receipt"], sort_keys=True)
+
+
+def _sale_ledger(rows, errors, worker=()):
+    """Track._new never recycles a sold UID, even after a buy, merge or rescan."""
+    sold, echoes, final = set(), Counter(), Counter()
+    for row in rows:
+        rnd, kind, result = row.get("round"), row.get("decision"), row.get("result")
+        if not positive(rnd):
+            continue
+        if kind == "make room" and isinstance(result, list):
+            echoes.update(_room_sales(row))
+            continue
+        if kind != "prep" or not isinstance(result, dict):
+            continue
+        cmd = obj(row.get("command"))
+        verb = cmd.get("name")
+        if verb in ("sell", "g.sell"):
+            operations = [(None, cmd.get("uid"), result)]
+        elif verb == "end":
+            operations = [(key, op.get("uid"), obj(op.get("receipt")))
+                          for key in ("makeRoom", "temp", "tail") if isinstance(result.get(key), list)
+                          for op in result[key] if obj(op).get("op") == "sell"]
+        else:
+            continue
+        for key, uid, receipt in operations:
+            if not positive(uid) or not _receipt_round(receipt, rnd):
+                continue
+            if key == "makeRoom":
+                identity = rnd, uid, json.dumps(receipt, sort_keys=True)
+                final[identity] += 1
+                if echoes[identity]:
+                    echoes[identity] -= 1
+            if key is None and _sale_target_conflict(row, uid, receipt):
+                errors.add("saleTargetMismatch")
+            if uid in sold:
+                errors.add("duplicateSaleUid")
+            sold.add(uid)
+    # stdout and decisions are projections of the same make-room event.
+    # Their multiplicities must each fit the final receipts independently.
+    reported = Counter(key for row in worker for key in _room_sales(row))
+    if any(echoes.values()) or reported - final:
+        errors.add("saleEchoMissing")
 
 
 def _receipted_inputs(rows, changes, *, check_claims=True, errors=None):
@@ -1041,8 +1142,61 @@ def _guarded(row):
     return "coreGuard" in row or row.get("decisionSource") == "core-guard"
 
 
+def _opening_style(req, status, intro, rows):
+    """Rebuild a standard briefing fallback before using a different core list.
+
+    The worker trace echoes the opening action. Check the status, later shop
+    decisions and the build's actual pool independently of the fallback ID.
+    """
+    try:
+        import desktop_briefing as briefing
+        plan = intro["styleSelection"]
+        wanted, chosen, reason = plan["requested"], plan["chosen"], plan["reason"]
+        incomplete = intro["incompleteBonds"]
+        if (not isinstance(wanted, str) or not wanted or not isinstance(chosen, str) or not chosen
+                or req["style"] != wanted or status["requestedStyle"] != wanted
+                or status["style"] != chosen or status["styleFallbackReason"] != reason
+                or not isinstance(incomplete, list) or not all(isinstance(k,str) and k for k in incomplete)
+                or len(set(incomplete)) != len(incomplete)
+                or briefing.standard_issue(wanted) or briefing.standard_issue(chosen)):
+            return None
+        for row in rows:
+            if row.get("decision") == "prep":
+                if ("styleCheck" in row and obj(row["styleCheck"]).get("style") != chosen
+                        or "style" in row and row["style"] != chosen):
+                    return None
+        if wanted == chosen:
+            return chosen if reason is None else None
+        if not isinstance(reason,str) or not reason:
+            return None
+        root = _kit_path()
+        from harness.catalog import NEWSIM_CATALOG, load as load_catalog
+        from harness.planning.rules import Rules
+        gd = load_catalog(NEWSIM_CATALOG).for_mode(briefing.STANDARD)
+        catalog = json.loads((root/"client/data/styles.json").read_text("utf-8-sig"))
+        original, = [s for s in catalog if s["id"] == wanted and s["status"] == "rules"]
+        if not set(incomplete).issubset(gd.raw["bonds"]):
+            return None
+        expected = gd.mode_inactive_bonds.union(incomplete)
+        evidence = False
+        for row in rows:
+            if row.get("decision") == "prep" and row.get("state"):
+                match = row["state"]["match"]
+                if sorted(expected) != sorted(match["disabledBonds"]) or row["styleCheck"]["style"] != chosen:
+                    return None
+                evidence = True
+        live = SimpleNamespace(gd=gd, rules=Rules(gd), style=original, catalog=catalog,
+                               state=SimpleNamespace(incomplete_bonds=incomplete))
+        actual, explanation = briefing._joint_style(live)
+        if evidence and chosen == actual["id"] and reason == explanation:
+            return chosen
+    except (KeyError, TypeError, ValueError, AttributeError, ImportError, OSError, IndexError):
+        pass
+    return None
+
+
 def _formation_evidence(row, records, style_id, mode):
-    """Rebuild a protected sale from the requested style and the catalog."""
+    """Rebuild a protected sale from the verified active style and catalog."""
     try:
         root = _kit_path()
         from desktop_core_guard import JOINT_STYLES, _joint_loss, _name
@@ -2003,10 +2157,16 @@ def audit_session(directory):
             errors.add("interruption")
     timeline = [] if eligible and release >= (0, 6, 3) else None
     check_claims = release >= (0, 6, 5)
+    check_sales = release >= (0, 6, 7)
+    style_id = req.get("style")
+    if check_sales and fresh and req.get("start") == "jointBriefing" and mode_id == "mode_multi_funny":
+        style_id = _opening_style(req, status, intro, rows)
+        if not style_id:
+            errors.add("openingStyle")
     clicks, other = native_events(root / "maa", status.get("pid"), zone, device, errors, window,
                                   tactic_nodes, native_ready, supply_nodes,
                                   reject_mumu_supply=reject_mumu_supply, timeline=timeline,
-                                  check_shop_inputs=check_claims) if eligible else ([], [])
+                                  check_shop_inputs=check_claims, check_sales=check_sales) if eligible else ([], [])
     settlement = (_settlement(terminal, status, rows, mode_id, errors, strict_timeline=strict_timeline)
                   if "noSettlement" not in errors else "missing")
     ordered, ids, start_rounds = [], [], []
@@ -2118,11 +2278,17 @@ def audit_session(directory):
     required = current or status.get("readyEvidence") == "same-round-v1" or (joint and fresh)
     require_candidates = (joint and release >= (0, 4, 2)) or "candidateChanges" in status
     rounds = [_round(n, rows, clicks, gestures, required, mode_id, other, require_candidates,
-                     require_identity=release >= (0, 4, 8), style_id=req.get("style"), native_ready=native_ready,
+                     require_identity=release >= (0, 4, 8), style_id=style_id, native_ready=native_ready,
                      strict_ready=release >= (0, 6, 1), strict_shop=release >= (0, 6, 2),
                      strict_timeline=strict_timeline, check_click_window=release >= (0, 6, 3))
               for n in sorted(set(ordered))]
     if timeline is not None:
+        if check_sales:
+            _sale_ledger(rows, errors, worker)
+            # Report.record counts a prep result once, even for a multi-sale end.
+            actions = sum(r.get("decision") == "prep" and "result" in r for r in rows)
+            if type(status.get("actions")) is not int or status["actions"] != actions:
+                errors.add("actionCountMismatch")
         _input_order(rows, timeline, start_t, end_t, updated_at, rounds, errors,
                      require_receipts=release >= (0, 6, 4), check_claims=check_claims)
         if "interruption" in errors and settlement in ("completed", "defeat"):
@@ -2217,7 +2383,7 @@ def audit_session(directory):
         errors.add("noDeviceEvidence")
     if not any(r["deviceActions"] for r in rounds):
         errors.add("noGameplayEvidence")
-    structural = {"entryCount", "partialAttach", "multipleGames", "mixedMatch", "interruption", "noSettlement", "operatorAssisted",
+    structural = {"openingStyle", "entryCount", "partialAttach", "multipleGames", "mixedMatch", "interruption", "noSettlement", "operatorAssisted",
                   "outsideMatch", "eventTime", "duration", "roundSequence", "invalidRound", "incompleteRounds",
                   "recoveryOrder", "receiptOrder", "deploymentRecovery", "recoveryBoard", "tacticChain","tacticCounts",
                   "readySequence","supplyChain", "inputAfterReady", "inputAfterStop",
@@ -2225,6 +2391,9 @@ def audit_session(directory):
                   "deviceInputMalformed", "deviceInputDuplicate"}
     if check_claims:
         structural.update(("deviceLogMissing", "deviceLogUnreadable"))
+    if check_sales:
+        structural.update(("duplicateSaleUid", "saleTargetMismatch", "saleEchoMissing",
+                           "saleActionMissing", "actionCountMismatch"))
     if strict_timeline:
         structural.add("settlementMismatch")
     continuous = bool(eligible and not errors.intersection(structural))

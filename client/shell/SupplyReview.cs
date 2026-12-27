@@ -163,9 +163,38 @@ internal static class SupplyReviewData
 {
     internal sealed record Session(string Id,string Title,bool Valid,string Manifest,
                                    int Reads,int Saved,int ElapsedMs,bool Partial);
-    internal sealed record Frame(string File,string Sha,string Line,string Slots,string Focus="");
-    internal sealed record Result(string Summary,Frame[] Frames)
+    internal sealed record Frame(string File,string Sha,string Line,string Slots,int Ms,bool Bound,
+                                 string Focus="",string BreakBefore="");
+    internal sealed record Result(Session Owner,string Summary,Frame[] Frames)
     {
+        // Each analysis owns a fresh set of frames. Value-equal frames from a
+        // previous analysis are not valid handles for this one.
+        internal bool Matches(Session? session,int index,Frame? frame)=>
+            ReferenceEquals(session,Owner)&&index>=0&&index<Frames.Length&&frame?.Bound==true&&
+            ReferenceEquals(Frames[index],frame);
+
+        internal int Adjacent(int current,int step)
+        {
+            if(current<0||current>=Frames.Length||step is not (-1 or 1)||!Frames[current].Bound)return -1;
+            int target=current+step;
+            return target>=0&&target<Frames.Length&&Frames[target].Bound?target:-1;
+        }
+
+        internal string Timing(int current)
+        {
+            if(current<0||current>=Frames.Length)return "";
+            if(!Frames[current].Bound)return "会话编号不符，已隔离。";
+            string Interval(int right){
+                var left=Frames[right-1];var frame=Frames[right];
+                if(!left.Bound||!frame.Bound)return "会话不符";
+                var note=frame.BreakBefore.Length>0?"（"+frame.BreakBefore+"）":"";
+                return $"{frame.Ms-left.Ms} ms{note}";
+            }
+            var before=current==0?"首张":"距前张 "+Interval(current);
+            var after=current+1==Frames.Length?"末张":"距后张 "+Interval(current+1);
+            return $"+{Frames[current].Ms/1000.0:0.000} 秒　{before}　{after}";
+        }
+
         // Positions refer to the original chronological list, including unscanned images.
         internal int NextFocus(int current)
         {
@@ -211,24 +240,45 @@ internal static class SupplyReviewData
         void Mark(int i,string reason){
             if(frames[i].Focus.Length==0)frames[i]=frames[i] with {Focus=reason};
         }
+        void Divide(int i,string reason,bool priority=false){
+            if(i>0&&i<frames.Count&&(priority||frames[i].BreakBefore.Length==0))
+                frames[i]=frames[i] with {BreakBefore=reason};
+        }
         void Reset(){
             prior=null;lastTaken=null;low=int.MaxValue;high=int.MinValue;
         }
         for(int i=0;i<signals.Count;i++){
             var s=signals[i];
-            if(s.Phase=="supply_unknown")Mark(i,"补给轮次待核对");
-            if(s.Phase=="return_to_decision")Mark(i,"回到决策提示");
-            if(!seen.Add(frames[i].Sha)||s.Context==null||
-               s.Phase is "unknown" or "unscanned" or "conflict"){
+            if(!frames[i].Bound){
+                Divide(i,"会话不符",true);Divide(i+1,"会话不符");
                 Reset();continue;
             }
-            if(prior!=null&&(s.Context!=prior.Context||s.Index!=prior.Index+1||
-               s.Ms<=prior.Ms||s.Ms-prior.Ms>=2000))Reset();
+            if(s.Phase=="supply_unknown")Mark(i,"补给轮次待核对");
+            if(s.Phase=="return_to_decision")Mark(i,"回到决策提示");
+            if(i>0){
+                var previous=signals[i-1];
+                if(!frames[i-1].Bound)Divide(i,"会话不符",true);
+                else if(s.Context!=previous.Context)Divide(i,"范围变化",true);
+                else if(s.Index!=previous.Index+1)Divide(i,"读取不连续",true);
+                else if(s.Ms==previous.Ms)Divide(i,"同一时刻",true);
+                else if(s.Ms-previous.Ms>=2000)Divide(i,"长间隔",true);
+                if(frames[i].BreakBefore.Length!=0)Reset();
+            }
+            string gap=!seen.Add(frames[i].Sha)?"重复画面":s.Context==null?"范围不明":s.Phase switch {
+                "unknown"=>"画面待查","unscanned"=>"未抽检","conflict"=>"页面冲突",_=>""
+            };
+            if(gap.Length>0){
+                Divide(i,gap);Divide(i+1,gap);
+                Reset();continue;
+            }
             if(s.Phase=="peer"&&s.Expires is int expiry){
                 // Every clock in a group must admit a common expiry, not just
                 // each adjacent pair. Missing readings cannot reset occupancy.
                 if(lastTaken is int before&&((before&s.Taken)!=before||
-                   Math.Max(high,expiry)-Math.Min(low,expiry)>=1000))Reset();
+                   Math.Max(high,expiry)-Math.Min(low,expiry)>=1000)){
+                    Divide(i,(before&s.Taken)!=before?"占格冲突":"读秒冲突");
+                    Reset();
+                }
                 low=Math.Min(low,expiry);high=Math.Max(high,expiry);
                 lastTaken=s.Taken;
             }
@@ -245,7 +295,9 @@ internal static class SupplyReviewData
                     Mark(i-1,"回到决策提示前");
                 }
             }
-            if(s.Phase is "preparation" or "return_to_decision")Reset();
+            if(s.Phase is "preparation" or "return_to_decision"){
+                Divide(i+1,"页面分隔");Reset();
+            }
             else prior=s;
         }
         return frames.ToArray();
@@ -382,25 +434,31 @@ internal static class SupplyReviewData
                 seconds=$"　余 {n} 秒";
             }else if(phase=="peer")throw Invalid();
             if(phase=="unscanned")label="未抽检，可查看原图";
-            var detail=slots.Count==0?"暂无已核实占位":"已核实占用第 "+string.Join("、",slots)+" 格";
-            frames.Add(new(file,sha,$"第 {index} 帧　+{ms/1000.0:0.000} 秒{seconds}\n{label}",detail));
+            bool bound=!row.ContainsKey("session")||row["session"] is JsonValue sid&&
+                       sid.TryGetValue<string>(out var source)&&source==session.Id;
+            var detail=!bound?"会话编号不符":phase=="unscanned"?"未抽检，需核对原图":
+                       slots.Count==0?"暂无已核实占位":"已核实占用第 "+string.Join("、",slots)+" 格";
+            var line=bound?$"第 {index} 帧　+{ms/1000.0:0.000} 秒{seconds}\n{label}":$"第 {index} 帧　已隔离";
+            frames.Add(new(file,sha,line,detail,ms,bound));
             signals.Add(new(index,ms,phase,slots.Sum(n=>1<<n),expires,Context(row,session.Id)));
             previous=index;time=ms;
         }
         if(scanned!=reviewed)throw Invalid();
         var partial=session.Partial?"　末次读取未保存。":"";
-        return new($"已抽检 {reviewed} 张　可查 {frames.Count} 张　采样 {elapsed/1000.0:0.0} 秒"+partial,MarkFocus(frames,signals));
+        return new(session,$"已抽检 {reviewed} 张　可查 {frames.Count(f=>f.Bound)} 张　采样 {elapsed/1000.0:0.0} 秒"+partial,
+                   MarkFocus(frames,signals));
     }
 
-    internal static byte[] VerifiedPng(JsonObject data,string expected,Session session)
+    internal static byte[] VerifiedPng(JsonObject data,Frame frame,Session session)
     {
         RequireSession(data,session);
-        if(!Hex(expected,64)||data["png"] is not JsonValue v||
+        if(!frame.Bound||Text(data,"id")!=session.Id||Text(data,"file")!=frame.File||
+           !Hex(frame.Sha,64)||Text(data,"sha256")!=frame.Sha||data["png"] is not JsonValue v||
            !v.TryGetValue<string>(out var encoded)||encoded.Length>16*1024*1024)throw Invalid();
         var bytes=Convert.FromBase64String(encoded);
         if(bytes.Length<33||!bytes.AsSpan(0,8).SequenceEqual(new byte[]{137,80,78,71,13,10,26,10})||
            !bytes.AsSpan(8,8).SequenceEqual(new byte[]{0,0,0,13,73,72,68,82})||
-           Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes))!=expected)throw Invalid();
+           Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes))!=frame.Sha)throw Invalid();
         int w=System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(16,4));
         int h=System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(20,4));
         if(w is <640 or >3840||w*9!=h*16L)throw Invalid();
@@ -485,9 +543,9 @@ public partial class Shell
         return ()=>Refresh();
     }
 
-    static System.Windows.Media.Imaging.BitmapSource DecodeSupply(JsonObject data,string sha,SupplyReviewData.Session session)
+    static System.Windows.Media.Imaging.BitmapSource DecodeSupply(JsonObject data,SupplyReviewData.Frame frame,SupplyReviewData.Session session)
     {
-        using var input=new MemoryStream(SupplyReviewData.VerifiedPng(data,sha,session),false);
+        using var input=new MemoryStream(SupplyReviewData.VerifiedPng(data,frame,session),false);
         var png=new System.Windows.Media.Imaging.PngBitmapDecoder(input,
             System.Windows.Media.Imaging.BitmapCreateOptions.IgnoreColorProfile,
             System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
@@ -522,6 +580,16 @@ public partial class Shell
         var next=new Button{Content="下一处待查",IsEnabled=false,Margin=new Thickness(0,0,0,6),
             ToolTip="按采样顺序跳转到待核对的画面。只选中记录，不读取截图。"};
         DockPanel.SetDock(next,Dock.Top);rail.Children.Add(next);
+        var pager=new DockPanel{Margin=new Thickness(0,6,0,0)};
+        var previous=new Button{Content="上一张",IsEnabled=false,ToolTip="核验并显示上一张保存的截图，包含未抽检画面。"};
+        var following=new Button{Content="下一张",IsEnabled=false,ToolTip="核验并显示下一张保存的截图，包含未抽检画面。"};
+        var position=Label("逐帧复核",12,false,"Muted");
+        position.HorizontalAlignment=HorizontalAlignment.Center;
+        position.VerticalAlignment=VerticalAlignment.Center;
+        DockPanel.SetDock(previous,Dock.Left);pager.Children.Add(previous);
+        DockPanel.SetDock(following,Dock.Right);pager.Children.Add(following);
+        pager.Children.Add(position);
+        DockPanel.SetDock(pager,Dock.Bottom);rail.Children.Add(pager);
         var timeline=new ListBox();
         System.Windows.Automation.AutomationProperties.SetName(timeline,"按采样顺序排列的画面");
         rail.Children.Add(timeline);
@@ -532,6 +600,9 @@ public partial class Shell
         var slots=Label("截图核对",13,true);
         var zoom=new Button{Content="原始大小",Style=(Style)FindResource("Link"),IsEnabled=false};
         DockPanel.SetDock(zoom,Dock.Right);caption.Children.Add(zoom);caption.Children.Add(slots);
+        var timing=Label("",12,false,"Muted",6);
+        timing.MinHeight=26;timing.VerticalAlignment=VerticalAlignment.Center;
+        DockPanel.SetDock(timing,Dock.Bottom);area.Children.Add(timing);
         var photo=new Image{Stretch=System.Windows.Media.Stretch.Uniform};
         var viewer=new ScrollViewer{Content=photo};
         var hint=Label("",13,false,"Muted");
@@ -541,14 +612,24 @@ public partial class Shell
         stage.Children.Add(viewer);stage.Children.Add(hint);
         area.Children.Add(stage);
         bool cancelled=false;
+        long revision=0;
         var summary="";
         SupplyReviewData.Result? review=null;
-        void UpdateNext(){
-            int pos=review?.NextFocus(timeline.SelectedIndex)??-1;
-            next.IsEnabled=!busy&&pos>=0&&pos!=timeline.SelectedIndex;
+        SupplyReviewData.Frame? Current()=>(timeline.SelectedItem as ListBoxItem)?.Tag as SupplyReviewData.Frame;
+        bool CanPage()=>!busy&&!closing&&!running&&photo.Source!=null&&
+            review?.Matches(Selected(),timeline.SelectedIndex,Current())==true;
+        void UpdateActions(){
+            int index=timeline.SelectedIndex;
+            int pos=review?.NextFocus(index)??-1;
+            next.IsEnabled=!busy&&pos>=0&&pos!=index;
             next.Content=pos<0?(review==null?"下一处待查":"未标出待查帧"):
-                         pos==timeline.SelectedIndex?"已选中唯一待查帧":
-                         pos<timeline.SelectedIndex?"回到首处待查":"下一处待查";
+                         pos==index?"已选中唯一待查帧":
+                         pos<index?"回到首处待查":"下一处待查";
+            show.IsEnabled=!busy&&photo.Source==null&&review?.Matches(Selected(),index,Current())==true;
+            previous.IsEnabled=CanPage()&&review!.Adjacent(index,-1)>=0;
+            following.IsEnabled=CanPage()&&review!.Adjacent(index,1)>=0;
+            position.Text=review==null||index<0?"逐帧复核":$"{index+1} / {review.Frames.Length}";
+            timing.Text=review?.Timing(index)??"";
         }
         SupplyReviewData.Session? Selected()=>(chooser.SelectedItem as ComboBoxItem)?.Tag as SupplyReviewData.Session;
         void Zoom(bool full){
@@ -559,13 +640,14 @@ public partial class Shell
             viewer.ScrollToHome();
         }
         void ResetPhoto(){
+            revision++;
             photo.Source=null;zoom.IsEnabled=false;Zoom(false);
             hint.Visibility=Visibility.Visible;
-            var selected=timeline.SelectedItem as ListBoxItem;
-            slots.Text=selected?.Tag is SupplyReviewData.Frame f?f.Slots:"截图核对";
-            hint.Text=selected==null?"分析后选择画面，再点「查看截图」。":"点「查看截图」读取选中帧。";
-            show.IsEnabled=!busy&&selected!=null;
-            UpdateNext();
+            var selected=Current();
+            slots.Text=selected?.Slots??"截图核对";
+            hint.Text=selected==null?"分析后选择画面，再点「查看截图」。":
+                      !selected.Bound?"会话编号不符，无法打开。":"点「查看截图」后可逐帧翻页。";
+            UpdateActions();
         }
         void SelectSession(){
             review=null;timeline.Items.Clear();ResetPhoto();
@@ -578,20 +660,23 @@ public partial class Shell
                 if(!picture){cancelled=true;analyze.IsEnabled=false;analyze.Content="正在停止";control.StopReview();}
                 return;
             }
-            var frame=(timeline.SelectedItem as ListBoxItem)?.Tag as SupplyReviewData.Frame;
-            bool Stale()=>cancelled||closing||Selected()!=session||
-                picture&&!ReferenceEquals((timeline.SelectedItem as ListBoxItem)?.Tag,frame);
-            if(picture&&frame==null)return;
+            var frame=Current();
+            if(picture&&review?.Matches(session,timeline.SelectedIndex,frame)!=true)return;
             if(!picture){review=null;timeline.Items.Clear();ResetPhoto();}
+            long request=revision;
+            bool Stale()=>cancelled||closing||!body.IsLoaded||request!=revision||!ReferenceEquals(Selected(),session)||
+                picture&&(review?.Matches(session,timeline.SelectedIndex,frame)!=true||!ReferenceEquals(Current(),frame));
             busy=true;cancelled=false;Buttons();
-            back.IsEnabled=chooser.IsEnabled=timeline.IsEnabled=show.IsEnabled=next.IsEnabled=false;
+            back.IsEnabled=chooser.IsEnabled=timeline.IsEnabled=false;
+            UpdateActions();
             analyze.Content="停止";
             status.Text=picture?"正在核验选中的截图…":"正在离线分析，通常需要 10 至 30 秒…";
             try{
                 if(picture){
+                    hint.Text="正在核验原图…";
                     var image=await control.ReviewSupply(session.Id,frame!.File,frame.Sha);
                     if(Stale())return;
-                    var decoded=await Task.Run(()=>DecodeSupply(image,frame.Sha,session));
+                    var decoded=await Task.Run(()=>DecodeSupply(image,frame,session));
                     if(Stale())return;
                     photo.Source=decoded;hint.Visibility=Visibility.Collapsed;zoom.IsEnabled=true;
                     status.Text=summary;
@@ -609,20 +694,35 @@ public partial class Shell
                 }
             }catch(OperationCanceledException){cancelled=true;}
             catch(Exception error){
+                if(Stale())return;
                 status.Text=error is IOException or InvalidDataException?error.Message:picture?"截图无法核验，请重新分析。":"无法核对这份记录，请换一份重试。";
                 if(picture)ResetPhoto();
             }finally{
                 busy=false;
                 if(!closing){
-                    if(cancelled)status.Text=picture?"已停止读取截图。":"已停止分析。";
-                    Buttons();analyze.Content="分析";
+                    Buttons();
+                    if(cancelled&&request==revision&&body.IsLoaded){
+                        status.Text=picture?"已停止读取截图。":"已停止分析。";
+                        if(picture)ResetPhoto();
+                    }
+                    analyze.Content="分析";
                     chooser.IsEnabled=back.IsEnabled=timeline.IsEnabled=true;
                     analyze.IsEnabled=Selected()?.Valid==true;
-                    show.IsEnabled=timeline.SelectedItem!=null&&photo.Source==null;
-                    UpdateNext();
+                    UpdateActions();
                 }
             }
         }
+        async Task PageImage(int step){
+            if(!CanPage()||review==null)return;
+            int pos=review.Adjacent(timeline.SelectedIndex,step);
+            if(pos<0||pos>=timeline.Items.Count)return;
+            timeline.SelectedIndex=pos;
+            if(timeline.SelectedIndex!=pos||!review.Matches(Selected(),pos,Current()))return;
+            timeline.ScrollIntoView(timeline.Items[pos]);
+            await Run(true);
+        }
+        previous.Click+=async (_,_)=>await PageImage(-1);
+        following.Click+=async (_,_)=>await PageImage(1);
         chooser.SelectionChanged+=(_,_)=>SelectSession();
         timeline.SelectionChanged+=(_,_)=>ResetPhoto();
         next.Click+=(_,_)=>{

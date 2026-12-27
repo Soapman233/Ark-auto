@@ -58,9 +58,18 @@ public static class ReviewTests
         var selected=SupplyReviewData.Parse(report,session).Frames.Single();
         Check(selected.Sha==sha&&selected.Slots.Contains("1、4、6"),"reviewed slots");
         var image=Packet();
+        image["id"]=id;image["file"]=selected.File;image["sha256"]=selected.Sha;
         image["manifestSha"]=manifest;
         image["png"]=png;
-        Check(SupplyReviewData.VerifiedPng(image,selected.Sha,session).SequenceEqual(bytes),"preview bytes");
+        Check(SupplyReviewData.VerifiedPng(image,selected,session).SequenceEqual(bytes),"preview bytes");
+        foreach(var key in new[]{"id","file","sha256"}){
+            var bad=image.DeepClone().AsObject();
+            bad[key]=key switch {"id"=>other[..32],"file"=>"frame-001.png",_=>other};
+            Reject("wrong preview "+key,()=>SupplyReviewData.VerifiedPng(bad,selected,session));
+            bad.Remove(key);
+            Reject("missing preview "+key,()=>SupplyReviewData.VerifiedPng(bad,selected,session));
+        }
+        Reject("isolated image",()=>SupplyReviewData.VerifiedPng(image,selected with{Bound=false},session));
 
         void TestFlags(string name,JsonObject packet,Action<JsonObject> read) {
             foreach(var key in new[]{"ok","ready","verifiedLive","deviceInputs"}) {
@@ -73,7 +82,7 @@ public static class ReviewTests
         }
         TestFlags("list",list,x=>SupplyReviewData.Sessions(x));
         TestFlags("report",report,x=>SupplyReviewData.Parse(x,session));
-        TestFlags("image",image,x=>SupplyReviewData.VerifiedPng(x,selected.Sha,session));
+        TestFlags("image",image,x=>SupplyReviewData.VerifiedPng(x,selected,session));
         var empty=Packet();
         empty["samples"]=new JsonArray();
         Check(SupplyReviewData.Sessions(empty).Length==0,"empty history before import");
@@ -129,11 +138,13 @@ public static class ReviewTests
         var invalidList=list.DeepClone().AsObject();
         invalidList["samples"]![0]!.AsObject().Remove("manifestSha");
         Check(!SupplyReviewData.Sessions(invalidList).Any(s=>s.Valid),"list missing manifest");
-        Reject("wrong digest",()=>SupplyReviewData.VerifiedPng(image,other,session));
+        var forged=image.DeepClone().AsObject();
+        forged["sha256"]=other;
+        Reject("wrong digest",()=>SupplyReviewData.VerifiedPng(forged,selected with{Sha=other},session));
         foreach(string? value in new string?[]{null,other}) {
             var changed=image.DeepClone().AsObject();
             changed["manifestSha"]=value;
-            Reject("same PNG, different manifest",()=>SupplyReviewData.VerifiedPng(changed,sha,session));
+            Reject("same PNG, different manifest",()=>SupplyReviewData.VerifiedPng(changed,selected,session));
             changed=report.DeepClone().AsObject();
             changed["manifestSha"]=value;
             Reject("same session, different manifest",()=>SupplyReviewData.Parse(changed,session));
@@ -209,6 +220,54 @@ public static class ReviewTests
         Check(focus.NextFocus(-2)==-1&&focus.NextFocus(3)==-1,"stale focus index");
         Check(focus.Frames[1].Sha==b["sha256"]!.GetValue<string>()&&
               focus.Frames[1].File=="frame-001.png","focus preserves verified lookup");
+        Check(focus.Adjacent(-1,1)==-1&&focus.Adjacent(0,-1)==-1&&focus.Adjacent(2,1)==-1&&
+              focus.Adjacent(3,-1)==-1,"no implicit first image or cycling");
+        Check(focus.Adjacent(0,0)==-1&&focus.Adjacent(0,2)==-1&&focus.Adjacent(2,-2)==-1,
+              "manual review moves one photo at a time");
+        Check(focus.Timing(-1)==""&&focus.Timing(3)==""&&focus.Timing(0).Contains("首张")&&
+              focus.Timing(2).Contains("末张"),"edge timing");
+        var one=Review(a);
+        Check(one.Adjacent(0,-1)==-1&&one.Adjacent(0,1)==-1&&one.Timing(0).Contains("首张")&&
+              one.Timing(0).Contains("末张"),"one picture");
+        var again=Review(a,b,c);
+        Check(focus.Matches(focus.Owner,1,focus.Frames[1]),"bound request");
+        Check(!focus.Matches(again.Owner,1,focus.Frames[1])&&!focus.Matches(focus.Owner,1,again.Frames[1])&&
+              !focus.Matches(focus.Owner,2,focus.Frames[1])&&!focus.Matches(null,1,focus.Frames[1])&&
+              !focus.Matches(focus.Owner,-1,null)&&!focus.Matches(focus.Owner,3,null),
+              "stale session, prior analysis, changed selection or unloaded");
+        var all=Review(Enumerable.Range(1,90).Select(n=>Shot(n,(n-1)*50,n<=14?"peer":"unscanned")).ToArray());
+        int current=0;
+        for(int i=0;i<90;i++){
+            var row=all.Frames[current];
+            Check(current==i&&all.Matches(all.Owner,i,row)&&row.File==$"frame-{i:000}.png"&&
+                  row.Sha==(i+1).ToString("x64")&&row.Ms==i*50,"full forward order "+i);
+            current=all.Adjacent(current,1);
+        }
+        Check(current==-1&&all.Timing(14).Contains("未抽检")&&all.Timing(14).Contains("50 ms")&&
+              all.Frames[14].Slots.Contains("未抽检"),"all 76 unscanned frames accessible without implying a read");
+        current=89;
+        for(int i=89;i>=0;i--){
+            Check(current==i&&all.Matches(all.Owner,i,all.Frames[current]),"full reverse order "+i);
+            current=all.Adjacent(current,-1);
+        }
+        Check(current==-1&&all.NextFocus(-1)==-1,"manual paging independent from focus");
+        Reject("reversed clock",()=>Review(Shot(1,700),Shot(2,500)));
+        Reject("reversed reading sequence",()=>Review(a,Shot(3,500),Shot(2,600),Shot(4,700)));
+        Reject("duplicate reading sequence",()=>Review(a,Shot(1,500),Shot(3,600)));
+        Check(Review(a,Shot(2,0)).Timing(0).Contains("同一时刻"),"equal timestamps separated");
+        Check(Review(a,Shot(2,2000)).Timing(1).Contains("长间隔"),"large gap shown");
+        Check(Review(a,c).Timing(1).Contains("读取不连续"),"omitted reads shown");
+        Check(Review(a,Shot(2,500,"peer",22,1,4)).Timing(1).Contains("读秒冲突"),"clock boundary");
+        Check(Review(a,Shot(2,500,"peer",20,4)).Timing(1).Contains("占格冲突"),"inconsistent occupancy");
+        var foreign=b.DeepClone().AsObject();
+        foreign["session"]=other[..32];
+        var mixed=Review(a,foreign,c);
+        Check(!mixed.Matches(mixed.Owner,1,mixed.Frames[1])&&mixed.Adjacent(0,1)==-1&&
+              mixed.Adjacent(2,-1)==-1&&mixed.Adjacent(1,1)==-1&&mixed.Timing(1).Contains("隔离")&&
+              mixed.Timing(0).Contains("会话不符"),"never page across another session");
+        var changedRound=b.DeepClone().AsObject();
+        changedRound["round"]=2;
+        Check(Review(a,changedRound,c).Timing(1).Contains("范围变化"),"round metadata boundary");
         Check(Review(Shot(1,0,"supply_unknown")).NextFocus(-1)==0,"uncertain turn alone");
         var uncertain=Review(a,Shot(2,500,"supply_unknown"),c);
         Check(uncertain.Frames.All(f=>f.Focus!=""),"context before and after uncertain turn");
@@ -229,9 +288,12 @@ public static class ReviewTests
             var hole=Review(a,Shot(2,500,gap),c);
             Check(hole.NextFocus(-1)==-1&&hole.Frames.Length==3&&hole.Frames[1].File=="frame-001.png",
                   "manual timeline through "+gap);
+            Check(hole.Adjacent(0,1)==1&&hole.Adjacent(2,-1)==1&&hole.Frames[1].BreakBefore!=""&&
+                  hole.Frames[2].BreakBefore!="","manual paging with both boundaries "+gap);
         }
         var repeated=Shot(3,1000,"peer",19,1,4);
         repeated["sha256"]=a["sha256"]!.DeepClone();
+        Check(Review(a,b,repeated,Shot(4,1500)).Timing(3).Contains("重复画面"),"repeated image discontinues timing");
         Check(None(a,Shot(2,500,"peer",20,1),repeated,Shot(4,1500,"preparation")),"repeat image cuts both sides");
         var gapTurn=Review(a,Shot(3,3000,"supply_unknown"));
         Check(gapTurn.NextFocus(-1)==1&&gapTurn.NextFocus(1)==1&&gapTurn.Frames[0].Focus=="",

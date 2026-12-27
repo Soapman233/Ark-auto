@@ -313,6 +313,7 @@ class ShopRecovery:
     _shop_refresh = None
 
     def _receipt(self, result):
+        desktop_shop_field.invalidate(self)
         self._shop_refresh = None
         proof = (_refresh_proof(self, result) if getattr(self, "_unconfirmed_card", None)
                  and isinstance(result, dict) and result.get("action") == "refresh" else None)
@@ -338,7 +339,7 @@ class ShopRecovery:
             raise RuntimeError("商店恢复期间场面变化，已停止使用旧阵容，请手动接管")
 
     def io_read(self, entry):
-        self._shop_field_scan = None
+        desktop_shop_field.invalidate(self)
         proof, self._shop_refresh = self._shop_refresh, None
         result = super().io_read(entry)
         self._check_shop_rescan(self.observed)
@@ -355,7 +356,7 @@ class ShopRecovery:
         return result
 
     def refresh_holdings(self, s, board, **kwargs):
-        self._shop_field_scan = None
+        desktop_shop_field.invalidate(self)
         if self._shop_rescan is None:
             return super().refresh_holdings(s, board, **kwargs)
         self.guard.check()
@@ -431,6 +432,7 @@ class ShopRecovery:
             self.state.check_prep_time("duplicate card")
             self.clock.clear_pending()
             self.replace_command("shop-guard", {"name":"ready"}, None, "ready")
+        desktop_shop_field.bind_command(self)
         return result
 
     def io_move(self):

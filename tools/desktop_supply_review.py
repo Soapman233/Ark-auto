@@ -291,7 +291,8 @@ def preview(sid,name,digest):
     data=image_bytes(folder,row)
     checked_pixels(data)
     require(manifest(sid)[1]==info)
-    return dict(png=base64.b64encode(data).decode("ascii"),manifestSha=info["manifestSha"])
+    return dict(id=sid,file=name,sha256=digest,png=base64.b64encode(data).decode("ascii"),
+                manifestSha=info["manifestSha"])
 
 
 def keyframes(signatures):

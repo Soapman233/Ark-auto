@@ -6,6 +6,13 @@ from desktop_policy import blocked_main
 STANDARD = "mode_multi_funny"
 # The other validated route, court, requires 灵巧 and cannot run in standard.
 PREFERRED = {"leithanien"}
+# These are formation requirements, not every tag listed under support.
+# A drawn add-on may still have carriers. Ask BondPool before rejecting it.
+BRIDGE = {"xiexu":"kjeragShip", "sargon":"swiftShip", "precision":"siracusaShip",
+          "ursus":"kjeragShip", "iberia":"arcaneShip"}
+ANCHORS = {"xiexu":("角峰",), "sargon":("鸿雪","佩佩"), "kjerag":("角峰","雪猎"),
+           "precision":("伺夜",), "iberia":("棘刺",)}
+TWO_MEMBERS = {"xiexu","sargon","leithanien","vision","siracusa","kjerag","ursus","yan"}
 
 
 def standard_issue(style_id):
@@ -91,8 +98,25 @@ def _joint_style(live):
             return f"本局核心盟约「{name}」阵容不完整"
         if not live.rules.plan.playable(main, list(incomplete)):
             return f"本局没有可携带「{name}」的干员"
-        if not stock.intersection(style.get("core") or ()):
+        key = style["id"]
+        second = BRIDGE.get(key)
+        if second and (second in inactive or blocked_main({"main":second}, bonds, incomplete)
+                       or not live.rules.plan.playable(second, list(incomplete))):
+            label = (bonds.get(second) or {}).get("name") or second
+            return f"成型所需的「{label}」本局不可用"
+        core = set(style.get("core") or ())
+        available = stock.intersection(core)
+        if not available:
             return f"{style['name']}的核心干员均不在常规商店"
+        anchors = ANCHORS.get(key)
+        if anchors and core.issuperset(anchors) and not available.intersection(anchors):
+            return "常规商店缺少成型所需的" + "或".join(anchors)
+        # Siracusa needs two of the first three named units. Vigil alone
+        # cannot serve as a substitute. Keep partial but viable choices.
+        if key == "siracusa":
+            available.discard("伺夜")
+        if key in TWO_MEMBERS and len(core)>=2 and len(available)<2:
+            return f"{style['name']}在常规商店缺少第二名成型核心"
         return None
 
     reason = issue(live.style)
@@ -126,6 +150,7 @@ def confirm_standard(live, confirm, navigation):
         raise ValueError("无法确认本局为标准模拟")
     chosen, reason = _joint_style(live)
     live.style = chosen
+    live._briefing_choice = dict(requested=live.req["style"], chosen=chosen["id"], reason=reason)
     message = (reason + "，改用" if reason else "已确认标准模拟，使用") + chosen["name"]
     live.report.write("running", message, style=chosen["id"], modeId=STANDARD,
                       requestedStyle=live.req["style"], styleFallbackReason=reason)

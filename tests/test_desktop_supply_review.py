@@ -204,6 +204,7 @@ class ReviewTests(unittest.TestCase):
                 review.preview(SID,file,sha)
         with patch.object(capture,"validated_size",return_value=[1280,720]),patch.object(review,"checked_pixels"):
             value=review.preview(SID,name,digest)
+            self.assertEqual((value["id"],value["file"],value["sha256"]),(SID,name,digest))
             self.assertEqual(base64.b64decode(value["png"]),b"\0")
 
     def test_keyframes_retain_transitions_and_endpoints(self):
@@ -277,6 +278,7 @@ def replay():
         assert [r["taken"] for r in rows]==[[],[1,4],[],[],[]]
         for row in rows:
             op=review.preview(SID,row["file"],row["sha256"])
+            assert (op["id"],op["file"],op["sha256"])==(SID,row["file"],row["sha256"])
             assert base64.b64decode(op["png"])==images[row["index"]-1]
         # Replay timing is synthetic. No same-match or action assertion.
         report=dict(offline=True,deviceInputs=0,verifiedLive=False,receipt=False,syntheticTiming=True,importResult=imported,frames=rows)
