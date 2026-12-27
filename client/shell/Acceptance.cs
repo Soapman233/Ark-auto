@@ -536,6 +536,12 @@ public partial class Shell
             ["round"]=8,["flags"]=new JsonArray("earlyLayout","reserveExhausted","coreProtection")})});
         Check(budgetReport.Contains("提前布阵未核实")&&budgetReport.Contains("就绪预留不足")&&
               budgetReport.Contains("核心保护记录不一致")&&budgetReport.Contains("待核对第 8 回合"),"回合复核原因");
+        var intervalReport=AuditSummary(new(){["rounds"]=new JsonArray(
+            new JsonObject{["round"]=1,["prepIntervals"]=null},
+            new JsonObject{["round"]=2,["prepIntervals"]=new JsonObject{["longestMs"]=5100L}},
+            new JsonObject{["round"]=3,["prepIntervals"]=new JsonObject{["longestMs"]=840L}})});
+        Check(intervalReport.Contains("第 2 回合整备记录间隔最长 5100 毫秒")&&
+              intervalReport.Contains("已测 2/3 回合"),"整备记录间隔");
         var handReport=AuditSummary(new(){["flags"]=new JsonArray("handGuardCount","statusCounts","recoveryBoard")});
         Check(handReport.Contains("满手牌保护未核实")&&handReport.Contains("恢复后棋盘未核实")&&
               handReport.Contains("就绪或重读次数不一致"),"满手牌与恢复复核原因");

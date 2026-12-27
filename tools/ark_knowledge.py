@@ -64,6 +64,21 @@ def build():
              +'、'.join(str(r['win']) for r in (baseline,model,broad,narrow))+'，隐藏战胜局为 '
              +'、'.join(str(r['hidden']) for r in (baseline,model,broad,narrow))
              +'。多个策略复用同一对模拟分支，不能相加。尚未部署，不能用小样本宣布流派通过。',fresh)
+    extended=ROOT/"runs/desktop/assessment058/training/fresh76.json"
+    if extended.is_file():
+        assert checksum(extended)=="59fb2a7dac95d8a04eb2a51937ed805233dde7f27bce02a8a50ae6ff3469e7bd"
+        study=get(extended)
+        assert study['mode']=='mode_multi_abyss' and study['band']=='band_bonus' and study['offline']
+        assert not study['deployed'] and not study['verifiedLive'] and not study['weightsChanged']
+        assert study['lockSha256']==checksum(extended.with_name("lock.json"))
+        eligible=[r['style'] for r in study['rows'] if r['eligible']]
+        assert len(set(eligible))==13 and all(eligible.count(k)==4 for k in set(eligible))
+        counts=[study['allTotals'][k] for k in ('base','model','broad','narrow')]
+        assert all(r['n']==len(study['rows'])==76 for r in counts)
+        fact('多人 四人 终极模拟 复奏 抓牌 奖励 流明 仇白 保护 13 流派',
+             f"扩至 76 个开局，包含前 36 个。{len(eligible)} 对购买或奖励分歧覆盖 13 个流派。基线、原候选、宽保护、窄保护的主线胜局为 "
+             +'、'.join(str(r['win']) for r in counts)+'，隐藏战胜局为 '
+             +'、'.join(str(r['hidden']) for r in counts)+'，成型通关均为 9 局。两种保护仍会漏掉奖励改选后的失胜。保留基线，下一批独立复核免费奖励，不直接更换权重。',extended)
     lessons=[]
     skills={s['id'] for s in ops['skills']}
     for s in ops['skills']:

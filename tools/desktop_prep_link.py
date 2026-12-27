@@ -243,6 +243,14 @@ class PrepLink:
                 raise RuntimeError("多人整备读图倒计时回退，未更新阵容")
             self.start_prep_timer(rnd, started, seconds)
         self._desktop_first_prep = None
+        supply = getattr(self, "_supply_pending", None)
+        if supply is not None:
+            supply.same_round()
+            if (supply.next != "preparation" or supply.rnd != rnd or self.facts.get("previous") != "Draft.Next"
+                    or type(seconds) is not int or not 0 < seconds <= last):
+                raise RuntimeError("机密商店后整备时间和回合不一致，未确认入库")
+            supply.hud = (last, seconds)
+            supply.next = "holdings"
         pending = getattr(self, "_tactic_pending", None)
         if pending is not None:
             self._tactic_pending = None

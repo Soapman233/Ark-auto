@@ -29,36 +29,67 @@ def _one(rows, score):
         return rows[0].text.strip()
 
 
-def read_grid(frame, reader):
-    """Return six unique catalog resolutions in row-major order, or abstain.
+def cells():
+    for i in range(6):
+        yield 220 + i % 3 * 308, 120 + i // 3 * 267
 
-    The caller must check confirmation presence/slot independently, re-read
-    the whole grid at every input and compare the complete ordered signature.
-    """
-    from harness.screen.read import clean
 
+def layout(frame):
+    """Shared prerequisites for reading either the offers or the confirmation."""
     image = frame.image
     if (not _valid_image(image) or frame.scene() != "equipmentSelection"
             or not frame.hit("Supply.Screen") or frame.hit("Recovery.Notice")
             or frame.hit("Result.EndPanel") or frame.hit("Scene.Obstruction")):
-        return None
+        return False
     if (_one(frame.rows("Bounty.MultiTurn", roi=[971, 24, 147, 32]), .95) != "当前轮到你决策"
-            or _one(frame.rows("Bounty.MultiName0", roi=[158, 23, 157, 50]), .95) != "机密商店"
-            or _one(frame.rows("Bounty.MultiName0", roi=[1156, 365, 50, 28]), .95) != "收起"):
-        return None
+            or _one(frame.rows("Bounty.MultiName0", roi=[158, 23, 157, 50]), .95) != "机密商店"):
+        return False
     # A greyed out or dimmed turn label can still produce high OCR confidence.
     b, g, r = image[24:56, 971:1118].transpose(2, 0, 1)
     if ((g > 165) & (b > 115) & (r < 70)).sum() < 550:
+        return False
+    return all(_visible(image[y:y+217, x:x+258]) for x, y in cells())
+
+
+def wait_for_teammate(frame):
+    """A missing card or an unreadable title does not identify a teammate's turn."""
+    if (not _valid_image(frame.image) or frame.scene() != "equipmentSelection"
+            or not frame.hit("Supply.Screen") or frame.hit("Recovery.Notice")
+            or frame.hit("Result.EndPanel") or frame.hit("Scene.Obstruction")):
+        raise RuntimeError("机密商店已离页或被遮挡，停止等待")
+    if _one(frame.rows("Bounty.MultiTurn", roi=[971, 24, 147, 32]), .90) == "当前轮到你决策":
+        return False
+    other = _one(frame.rows("Bounty.MultiName0", roi=[971, 42, 115, 27]), .95)
+    return (bool(other) and other.rstrip("… .。") == "正在决策"
+            and _one(frame.rows("Bounty.MultiName0", roi=[158, 23, 157, 50]), .95) == "机密商店")
+
+
+def read_grid(frame, reader, *, boxes=None, names=None, selected=None):
+    """Resolve all six offers on this frame. The caller still verifies the button."""
+    from harness.screen.read import clean
+
+    if not layout(frame) or _one(frame.rows("Bounty.MultiName0", roi=[1156, 365, 50, 28]), .95) != "收起":
         return None
-    offers = []
-    for i in range(6):
-        x, y = 220 + i % 3 * 308, 120 + i // 3 * 267
-        if not _visible(image[y:y+217, x:x+258]):
-            return None
-        rows = frame.rows(f"Bounty.MultiName{i}", roi=[x+96, y+34, 157, 37])
-        text = _one(rows, .95)
-        if not text:
-            return None
+    offers, targets, observed = [], [], []
+    for i, (x, y) in enumerate(cells()):
+        # Only unselected name strips may reuse a reading, and only from
+        # the same slot on this draft's complete first page. Always re-read
+        # the active target, ownership, remaining time and button.
+        raw = frame.image[y+34:y+71, x+96:x+253].tobytes() if names is not None else None
+        if (names and selected is not None and i != selected and names[i][0] == raw):
+            _, text, box = names[i]
+        else:
+            rows = frame.rows(f"Bounty.MultiName{i}", roi=[x+96, y+34, 157, 37])
+            text = _one(rows, .95)
+            if not text:
+                return None
+            box = tuple(rows[0].box) if boxes is not None or names is not None else None
+        observed.append((raw, text, box))
+        if boxes is not None:
+            left, top, w, h = box
+            if not (x+96 <= left < left+w <= x+253 and y+34 <= top < top+h <= y+71):
+                return None
+            targets.append((left, top, w, h))
         name = clean(text)
         items = [(key, data) for kind, key, data in reader.shop_names.get(name, ())
                  if kind == "item" and not data.get("isGolden")]
@@ -69,6 +100,10 @@ def read_grid(frame, reader):
         if not key or type(tier) is not int or not 1 <= tier <= 6:
             return None
         offers.append(dict(idx=i, id=key, name=name, kind=data.get("kind"), tier=tier))
+    if boxes is not None:
+        boxes.extend(targets)
+    if names is not None and selected is None:
+        names[:] = observed
     return offers
 
 

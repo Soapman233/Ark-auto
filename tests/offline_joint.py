@@ -13,6 +13,11 @@ SUITES = {
     "scan_window": ["PcScanTests"],
     "sequence57": ["SequenceTests"],
     "supply_model": ["SupplyTests"],
+    "supply": ["GuardTests"],
+    "supply_clock": ["SupplyClock"],
+    "supply_rack": ["Guard"],
+    "supply_native": ["NativeTests"],
+    "supply_audit": ["SupplyAudit"],
     "joint_trial.JointTrial": ["test_clock_parity", "test_protect_core"],
     "ready_target57.ReadyTarget57": ["test_pc_keys_and_mouse", "test_click_regions_and_dialog"],
     "reward_budget.RewardBudget": [
@@ -75,7 +80,7 @@ def main():
     names += ["test_ark_joint_progress", "test_joint_review"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 79)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 115)
 
 
 if __name__ == "__main__":

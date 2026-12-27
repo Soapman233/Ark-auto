@@ -19,12 +19,20 @@ public partial class Shell
         };
         if(audit["minimumMarginSec"]!=null)
             details.Add($"计时 {audit["timedRounds"]} 回合，最小估算余量 {audit["minimumMarginSec"]} 秒");
+        var measured=rounds.Where(r=>r["prepIntervals"]?["longestMs"] is JsonValue).ToArray();
+        if(measured.Length>0){
+            var slow=measured.MaxBy(r=>r["prepIntervals"]!["longestMs"]!.GetValue<long>())!;
+            details.Add($"第 {slow["round"]} 回合整备记录间隔最长 {slow["prepIntervals"]!["longestMs"]} 毫秒（已测 {measured.Length}/{rounds.Length} 回合）");
+        }
         if(Val(audit,"source")=="replay")details.Add("离线回放");
         if(Flag(audit,"midMatch")||issues.Contains("partialAttach"))details.Add("中途接管");
         if(Flag(audit,"operatorAssisted"))details.Add("有人工干预");
         if(issues.Contains("incompleteRounds")||issues.Contains("roundSequence"))details.Add("回合记录不完整");
         if(issues.Contains("noDeviceEvidence"))details.Add("缺少设备操作记录");
         if(issues.Contains("readySequence"))details.Add("就绪点击、二次确认或结束时间与原生任务记录不符");
+        if(issues.Contains("supplyChain"))details.Add("机密商店选卡、确认或装备入库记录不一致");
+        else if(audit["supplyPicks"]?.GetValue<int>()>0)
+            details.Add($"机密商店已核实入库 {audit["supplyHandoffs"]} 次");
         if(issues.Contains("prepCutoff"))details.Add("整备超时");
         if(issues.Overlaps(["coreProtection","protectionCount"]))details.Add("核心保护记录不一致");
         if(issues.Contains("reserveExhausted"))details.Add("就绪预留不足");

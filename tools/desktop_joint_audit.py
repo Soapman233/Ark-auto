@@ -189,7 +189,7 @@ def _native_ready(actions, done, starts, device, first, last, click, proof):
     return task
 
 
-def native_events(folder, pid, zone, device, errors, window=None, tactics=None, ready=None):
+def native_events(folder, pid, zone, device, errors, window=None, tactics=None, ready=None, supply=None):
     """Count actual run_action records. Join lifecycle events only as supporting evidence."""
     clicks, other = [], []
     files = [*folder.glob("maafw*.log"), *folder.glob("maafw*.log.gz")]
@@ -202,6 +202,10 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
             opener = gzip.open if path.suffix == ".gz" else open
             with opener(path, "rb") as stream:
                 for line in stream:
+                    if (supply is not None and marker in line
+                            and (b"Desktop.Supply" in line or b"Draft.Submitted" in line)):
+                        from desktop_supply_native import collect_supply
+                        collect_supply(supply,line,zone,errors)
                     if (ready is not None and b"[msg=Node.Action.Starting]" in line
                             and b'"name":"Battle.' in line and marker in line):
                         try:
@@ -995,7 +999,7 @@ def _worker_trace(rows):
     return [{k: row[k] for k in ("decision", "round", "action", "result", "screen") if k in row}
             for row in rows if row.get("decision") in ENTRY | FAILURES | {
                 MANUAL_ROSTER, "prep", "starting battle", "match end", "boss timing", "prep recovery",
-                "tactic draft", "tactic handoff"}]
+                "tactic draft", "tactic handoff", "supply draft", "supply handoff"}]
 
 
 def _interrupted(row):
@@ -1097,6 +1101,36 @@ def _ready_identity(proof, mode):
             and all(type(value) is int for value in seconds)
             and 3 < seconds[1] <= seconds[0] <= 215
             and type(budget) is int and 3000 < budget <= seconds[1]*1000)
+
+
+def _prep_intervals(rows, ready_start):
+    """Intervals between completed preparation operations, excluding Ready and combat.
+
+    The first receipt follows the initial scan. A scan-clock shortcut without
+    that receipt is unmeasured, not a zero-latency round.
+    """
+    if not epoch(ready_start):
+        return None
+    times = []
+    for row in rows:
+        kind = row.get("decision")
+        if kind == "starting battle":
+            break
+        if kind not in ("prep start", "prep", "prep recovery", "holdings refresh"):
+            continue
+        at = row.get("t")
+        if (not epoch(at) or at > ready_start or row.get("error")
+                or (not times and kind != "prep start")
+                or (times and (kind == "prep start" or at < times[-1][0]))):
+            return None
+        times.append((at, kind))
+    if not times:
+        return None
+    times.append((ready_start, "ready start"))
+    gaps = [(round((b-a)*1000), first, second)
+            for (a, first), (b, second) in zip(times, times[1:])]
+    longest, begin, end = max(gaps, key=lambda row: row[0])
+    return dict(intervals=len(gaps), longestMs=longest, startEvent=begin, endEvent=end)
 
 
 def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures=(), require_candidates=False,
@@ -1270,6 +1304,7 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
                 earlyLayout=layout if not errors else None,
                 timed=valid, beforeSec=before if number(before) else None, elapsedMs=elapsed if number(elapsed) else None,
                 marginSec=margin, deviceReady=len(matched), deviceActions=actual,
+                prepIntervals=_prep_intervals(rows, ready_start) if success and len(starts)==1 else None,
                 readyAt=stamp(at), deviceReadyAt=stamp(matched[0]) if len(matched) == 1 else None,
                 flags=sorted(errors))
 
@@ -1353,12 +1388,12 @@ def audit_session(directory):
     eligible = joint and not replay and not errors.intersection(
         {"notLive", "notStarted", "sessionMismatch", "matchIdentity", "workerMismatch", "multipleGames"})
     window = (start_t, end_t) if epoch(start_t) and epoch(end_t) else None
-    tactic_nodes = []
+    tactic_nodes, supply_nodes = [], []
     version = str(req.get("clientVersion", "")).lstrip("v").split(".")
     release = tuple(map(int, version[:3])) if len(version) >= 3 and all(p.isdigit() for p in version[:3]) else ()
     native_ready = ([], {}, {}, device) if eligible and release >= (0, 5, 7) else None
     clicks, other = native_events(root / "maa", status.get("pid"), zone, device, errors, window,
-                                  tactic_nodes, native_ready) if eligible else ([], [])
+                                  tactic_nodes, native_ready, supply_nodes) if eligible else ([], [])
     settlement = (_settlement(terminal, status, rows, mode_id, errors)
                   if "noSettlement" not in errors else "missing")
     ordered, ids, start_rounds = [], [], []
@@ -1479,6 +1514,22 @@ def audit_session(directory):
     for r in rounds:
         errors.update({"recoveryOrder", "receiptOrder", "recoveryBoard"}.intersection(r["flags"]))
     counts = Counter(r.get("decision") for r in rows)
+    supply_picks = sum(r.get("decision")=="supply draft" and "supplyTiming" in obj(r.get("result")) for r in rows)
+    if supply_nodes or counts["supply draft"] or counts["supply handoff"] or release >= (0,5,8):
+        from desktop_supply_native import valid_supply
+        # Every PC joint supply decision in this build goes through the six-slot
+        # controller. A truncated row must not fall back to an older three-slot log.
+        if release >= (0,5,8) and device == "pc" and any(
+                "supplyTiming" not in obj(r.get("result"))
+                or obj(obj(r.get("state")).get("self")).get("bandId") != band
+                for r in rows if r.get("decision") == "supply draft"):
+            errors.add("supplyChain")
+        if not valid_supply(rows,supply_nodes,device,mode_id):
+            errors.add("supplyChain")
+        if supply_picks or counts["supply handoff"] or release >= (0,5,8):
+            for key,count in (("supplyPicks",supply_picks),("supplyHandoffs",counts["supply handoff"])):
+                if type(status.get(key)) is not int or status[key]!=count:
+                    errors.add("supplyChain")
     tactic_picks = sum(r.get("decision")=="tactic draft" and "tacticTiming" in obj(r.get("result")) for r in rows)
     if release >= (0,5,6) or tactic_picks or counts["tactic handoff"]:
         if not _tactic_chain(rows,tactic_nodes,mode_id,band,stages):
@@ -1535,7 +1586,7 @@ def audit_session(directory):
     structural = {"entryCount", "partialAttach", "multipleGames", "mixedMatch", "interruption", "noSettlement", "operatorAssisted",
                   "outsideMatch", "eventTime", "duration", "roundSequence", "invalidRound", "incompleteRounds",
                   "recoveryOrder", "receiptOrder", "deploymentRecovery", "recoveryBoard", "tacticChain","tacticCounts",
-                  "readySequence"}
+                  "readySequence","supplyChain"}
     continuous = bool(eligible and not errors.intersection(structural))
     accepted = continuous and not errors
     return dict(session=session, gameLog=game, preAttachWarnings=prelude,
@@ -1550,6 +1601,7 @@ def audit_session(directory):
                 controlled=controlled, continuous=continuous, accepted=accepted, passedSamples=int(accepted),
                 actions=counts["prep"], deviceActions=sum(gestures.values()), deviceReady=len(clicks),
                 tacticPicks=tactic_picks, tacticHandoffs=counts["tactic handoff"],
+                supplyPicks=supply_picks, supplyHandoffs=counts["supply handoff"],
                 verifiedMoves=sum(verified_moves.values()) if strict_moves and eligible else None,
                 readyReceipts=sum(r["readyReceipt"] for r in rounds),
                 protected=protected, earlyLayout=early, shortLayouts=short, handGuardReady=hand_ready,

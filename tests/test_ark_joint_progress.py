@@ -20,6 +20,22 @@ def match(n, **extras):
 
 
 class JointProgress(unittest.TestCase):
+    def test_ready_details_cover_only_last_consecutive_games(self):
+        games=[match(n) for n in range(1,5)]
+        for game in games:
+            for row in game["rounds"]:
+                row["elapsedMs"]=500
+        games[0]["rounds"][1].update(marginSec=.1, elapsedMs=9999)
+        for index,elapsed in enumerate((600,700,800)):
+            games[2]["rounds"][index]["elapsedMs"]=elapsed
+        games[3]["rounds"][6]["marginSec"]=1.125
+        result=series(games)["readySummary"]
+        self.assertEqual((result["games"], result["rounds"], result["p95Ms"]), (3,42,600))
+        self.assertEqual(result["slowest"],dict(session="3", round=3, task=3, elapsedMs=800, marginSec=10))
+        self.assertEqual(result["leastMargin"],dict(session="4", round=7, task=7, elapsedMs=500, marginSec=1.125))
+        games[-1]["accepted"]=False
+        self.assertIsNone(series(games)["readySummary"])
+
     def test_smoke_and_progress_must_refer_to_the_same_bundle(self):
         with TemporaryDirectory() as d, patch("ark_joint_progress.ROOT",Path(d)), patch.dict(
                 "os.environ", {"LOCALAPPDATA":d}):

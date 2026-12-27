@@ -103,7 +103,7 @@ class Report:
         if req.get("mode") == "joint":
             self.doc["readyEvidence"] = "same-round-v1"
             self.doc["candidateChanges"] = 0
-            self.doc.update(tacticPicks=0, tacticHandoffs=0)
+            self.doc.update(tacticPicks=0, tacticHandoffs=0, supplyPicks=0, supplyHandoffs=0)
         if req.get("reverse") is True:
             self.doc.update(reverse=True, reverseSummary="等待第一轮整备", reverseTrades=0, reverseNet=0)
 
@@ -149,6 +149,10 @@ class Report:
             self.doc["tacticPicks"] = self.doc.get("tacticPicks",0)+1
         if kind == "tactic handoff":
             self.doc["tacticHandoffs"] = self.doc.get("tacticHandoffs",0)+1
+        if kind == "supply draft" and result.get("supplyTiming"):
+            self.doc["supplyPicks"] = self.doc.get("supplyPicks",0)+1
+        if kind == "supply handoff":
+            self.doc["supplyHandoffs"] = self.doc.get("supplyHandoffs",0)+1
         proof = row.get("moveProof") or {}
         if kind == "deployment unverified":
             self.doc["unverifiedDeployments"] = self.doc.get("unverifiedDeployments",0)+1
@@ -308,6 +312,15 @@ class Guard:
         if any(marker.exists() for marker in self.markers):
             self.reason = "已收到停止请求"
             self.event.set()
+        # On PC, a focus change between watchdog polls must veto this input
+        # even if focus returns before the next poll. Never block here on ADB.
+        focus = getattr(self, "foreground", None)
+        if self.pc and focus is not None and not self.event.is_set():
+            try:
+                focus()
+            except Exception as exc:
+                self.reason = self.reason or str(exc)
+                self.event.set()
         if self.event.is_set():
             raise RuntimeError(self.reason or "已停止")
 
@@ -383,10 +396,14 @@ class Guard:
                     raise RuntimeError("模拟器当前前台不是官服明日方舟，已停止")
 
         self.foreground = foreground
-        foreground()
+        if not self.pc:
+            foreground()
         self.check()
         # Device checks may wait for ADB. Always poll stop files separately.
-        for fn, interval in ((self.check, .1), (foreground, .1 if self.pc else .5)):
+        watches = [(self.check, .1)]
+        if not self.pc:
+            watches.append((foreground, .5))
+        for fn, interval in watches:
             threading.Thread(target=self.watch, args=(fn, interval), daemon=True).start()
 
 
@@ -930,6 +947,7 @@ def launch(req, report, guard):
     from desktop_shop_recovery import ShopRecovery
     from desktop_joint import JointTiming
     from desktop_draft import JointDraftMixin
+    from desktop_supply import JointSupply
     from desktop_solo_perf import SoloPerf, install as install_perf
     from ladder_performance import install_field_budget
     import ladder_vision
@@ -944,7 +962,7 @@ def launch(req, report, guard):
         desktop_rank.install()
     vision = ladder_vision.install()
 
-    class Session(DesktopLive, ShopRecovery, FacingGuard, MoveGuard, JointDraftMixin, JointTiming, SoloPerf, FastView, live.Live):
+    class Session(DesktopLive, ShopRecovery, FacingGuard, MoveGuard, JointDraftMixin, JointSupply, JointTiming, SoloPerf, FastView, live.Live):
         multi_modes = MULTI_MODES
 
     Session.guard, Session.req, Session.report, Session.style = guard, req, report, style

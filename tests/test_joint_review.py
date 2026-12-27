@@ -14,6 +14,7 @@ with patch.dict(os.environ, ARK_DESKTOP_REPLAY_ROOT=str(ROOT)):
     import ark_joint_progress as progress
     import test_desktop_joint_audit as fixture
     import test_desktop_sequence57 as sequence
+    import test_desktop_supply_native as supplies
 
 
 VERSION = "v0.5.7"  # Native task evidence format emitted by sequence.sample.
@@ -22,7 +23,7 @@ NAMES = [f"20261226-0{i}0000-00000{i}" for i in (1, 2, 3)]
 WORKER_FIELDS = ("screen", "round", "decision", "action", "result", "error", "fieldCheck", "screenshot")
 
 
-def populate(root, device, hidden=None):
+def populate(root, device, hidden=None, *, with_supply=False):
     for i, name in enumerate(NAMES):
         # Session timestamps must remain distinct and non-overlapping. Keep
         # the middle game's confirmation and split native log in every case.
@@ -35,6 +36,31 @@ def populate(root, device, hidden=None):
             session.status["passedRounds"] = session.rows[-1]["result"]["passedRounds"] = 14
         with patch.object(sequence.f, "Session", return_value=session):
             sequence.sample(root, device, "confirmed" if i == 1 else "direct")
+        if with_supply:
+            # 0.5.8 carries the same Ready records plus two separate supply tasks.
+            version="v0.5.8"
+            session.req["clientVersion"]=session.status["clientVersion"]=version
+            session.status.update(supplyPicks=1,supplyHandoffs=1)
+            for filename,obj in (("request",session.req),("status",session.status)):
+                (session.path/(filename+".json")).write_text(json.dumps(obj),encoding="utf8")
+            selected,events=supplies.fixture(slot=i+2)
+            draft,handoff=selected[1:3]
+            draft["state"]["match"]["stageId"]="map"
+            position=next(k for k,r in enumerate(session.rows) if r.get("round")==11)
+            offset=session.rows[position]["t"]-50-draft["t"]
+            for r in (draft,handoff):
+                r.update(mode="auto",t=r["t"]+offset)
+            session.rows[position:position]=[draft,handoff]
+            (session.base/"game00/decisions.jsonl").write_text(
+                "".join(json.dumps(r)+"\n" for r in session.rows),encoding="utf8")
+            # This fixture's session timestamps are UTC+8. lines() renders UTC.
+            adjusted=[]
+            for when,node in events:
+                node["action_id"]+=1000
+                if "task_id" in node:
+                    node["task_id"]+=1000
+                adjusted.append((when+offset+8*3600,node))
+            (session.base/"maa/maafw.supply.log").write_bytes(b"".join(supplies.lines(adjusted,pid=42)))
         # Match Live.log's stdout projection. Decisions retain the complete state.
         (session.path/"worker.log").write_text("".join(
             json.dumps({k: row[k] for k in WORKER_FIELDS if k in row})+"\n"
@@ -42,6 +68,97 @@ def populate(root, device, hidden=None):
 
 
 class JointReview(unittest.TestCase):
+    def test_prep_intervals_exclude_combat_and_ready_wait(self):
+        from desktop_joint_audit import _prep_intervals
+        t=1800000000
+        rows=[dict(t=t+offset,decision=kind) for offset,kind in
+              [(0,"match start"),(50,"prep start"),(51,"prep"),(54,"holdings refresh"),
+               (56,"prep"),(68,"starting battle"),(68.01,"prep"),(120,"match end")]]
+        self.assertEqual(_prep_intervals(rows,t+57),dict(intervals=4,longestMs=3000,
+                         startEvent="prep",endEvent="holdings refresh"))
+        for bad in (rows[2:], rows[:1], rows[:3]+rows[1:], rows[:4]+rows[2:]):
+            self.assertIsNone(_prep_intervals(bad,t+57))
+        self.assertIsNone(_prep_intervals(rows,t+55))
+        self.assertIsNone(_prep_intervals(rows,None))
+
+    def test_supply_trace_model_and_commander_are_required(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            populate(root, "pc", with_supply=True)
+            middle = root/NAMES[1]
+            worker = middle/"worker.log"
+            decisions = middle/"live/alpha-ark/game00/decisions.jsonl"
+            original_trace, original_rows = worker.read_bytes(), decisions.read_bytes()
+            for defect in ("supply draft", "supply handoff", "alphaArk", "config", "self",
+                           "temp", "bandId", "action", "legacy"):
+                with self.subTest(defect=defect):
+                    trace = [json.loads(line) for line in original_trace.splitlines()]
+                    rows = [json.loads(line) for line in original_rows.splitlines()]
+                    draft = next(r for r in rows if r["decision"] == "supply draft")
+                    if defect.startswith("supply "):
+                        trace = [r for r in trace if r["decision"] != defect]
+                    elif defect == "alphaArk":
+                        del draft["alphaArk"]
+                    elif defect in ("config", "self"):
+                        del draft["state"][defect]
+                    elif defect == "temp":
+                        del draft["state"]["self"]["temp"]
+                    elif defect == "bandId":
+                        draft["state"]["self"]["bandId"] = "other"
+                    elif defect == "action":
+                        draft["action"] = "card0"
+                        next(r for r in trace if r["decision"] == "supply draft")["action"] = "card0"
+                    else:
+                        # Additional three-slot submission has no timing, handoff or action task.
+                        # A valid receipt elsewhere in this session must not hide it.
+                        legacy = dict(draft, commandId="extra", result={"steps": ["Supply.Select"]},
+                                      state={"self": draft["state"]["self"],
+                                             "match": {"sp": {"cards": [None]*3}}})
+                        rows.insert(rows.index(draft), legacy)
+                        trace.insert(next(i for i,r in enumerate(trace) if r["decision"] == "supply draft"),
+                                     {k: legacy[k] for k in WORKER_FIELDS if k in legacy})
+                    for path, data in ((worker, trace), (decisions, rows)):
+                        path.write_text("".join(json.dumps(r)+"\n" for r in data), encoding="utf8")
+                    report = progress.assess(root, "v0.5.8", BUILD)
+                    self.assertFalse(report["reviewCandidate"])
+                    self.assertEqual(report["current"], 1)
+                    flag = "workerMismatch" if defect.startswith("supply ") else "supplyChain"
+                    self.assertIn(flag, report["failures"][0]["flags"])
+
+    def test_supply_requires_both_native_and_handoff_evidence(self):
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            populate(root,"pc",with_supply=True)
+            def assess():
+                return progress.assess(root,"v0.5.8",BUILD)
+            clean=assess()
+            self.assertTrue(clean["reviewCandidate"],clean)
+            self.assertEqual(clean["readySummary"]["rounds"],42)
+            self.assertEqual(clean["readySummary"]["supplyHandoffs"],3)
+            self.assertEqual(clean["readySummary"]["prepMeasuredRounds"],3)
+            self.assertEqual(clean["readySummary"]["longestPrepInterval"]["round"],1)
+            middle=root/NAMES[1]
+            native=middle/"live/alpha-ark/maa/maafw.supply.log"
+            original=native.read_bytes()
+            native.write_bytes(b"".join(line for line in original.splitlines(keepends=True)
+                                        if b"Desktop.SupplyConfirm" not in line))
+            broken=assess()
+            self.assertFalse(broken["reviewCandidate"])
+            self.assertEqual(broken["current"],1)
+            self.assertEqual(broken["readySummary"]["rounds"],14)
+            self.assertEqual(broken["readySummary"]["supplyHandoffs"],1)
+            self.assertIn("supplyChain",broken["failures"][0]["flags"])
+            native.write_bytes(original)
+            status=middle/"status.json"
+            data=json.loads(status.read_bytes())
+            status.write_text(json.dumps(dict(data,supplyHandoffs=0)),encoding="utf8")
+            self.assertEqual(assess()["current"],1)
+            status.write_text(json.dumps(data),encoding="utf8")
+            for path in [middle/"live/alpha-ark/game00/decisions.jsonl",middle/"worker.log"]:
+                path.write_bytes(b"".join(line for line in path.read_bytes().splitlines(keepends=True)
+                                          if b"supply handoff" not in line))
+            self.assertEqual(assess()["current"],1)
+
     def review(self, root):
         # Both production entry points run unchanged, reading only this test's files.
         self.assertEqual(Path(sequence.audit.__file__).resolve().parent, ROOT/"tools")
@@ -85,6 +202,7 @@ class JointReview(unittest.TestCase):
                         self.assertEqual(report["failures"], [])
                         self.assertEqual((report["longest"], report["verifiedWins"]), (1, 2))
                         self.assertEqual((report["current"], report["lastSessions"]), (0, []))
+                        self.assertIsNone(report["readySummary"])
                         self.assertFalse(report["reviewCandidate"])
 
     def test_hidden_losses_keep_main_round_wins(self):

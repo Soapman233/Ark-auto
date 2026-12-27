@@ -34,6 +34,34 @@ def _receipts(r):
     return True
 
 
+def _ready_summary(games):
+    """Only the last eligible series, never cherry-pick fast rounds from past attempts."""
+    if not games:
+        return None
+    samples = [(game["session"], index, row) for game in games
+               for index, row in enumerate(game["rounds"], start=1)]
+    def evidence(sample):
+        session, index, row = sample
+        return dict(session=session, round=index, task=row["readyTask"],
+                    elapsedMs=row["elapsedMs"], marginSec=row["marginSec"])
+    if not all(type(row.get("elapsedMs")) is int and row["elapsedMs"] > 0 for _, _, row in samples):
+        return None
+    ordered = sorted(samples, key=lambda item: item[2]["elapsedMs"])
+    lowest = min(samples, key=lambda item: item[2]["marginSec"])
+    measured = [(session, index, row["prepIntervals"]) for session, index, row in samples
+                if row.get("prepIntervals")]
+    slow_prep = None
+    if measured:
+        sid, rnd, gap = max(measured, key=lambda item: item[2]["longestMs"])
+        slow_prep = dict(session=sid, round=rnd, **gap)
+    return dict(games=len(games), rounds=len(samples),
+                prepMeasuredRounds=len(measured), longestPrepInterval=slow_prep,
+                p95Ms=ordered[(95*len(ordered)-1)//100][2]["elapsedMs"],
+                slowest=evidence(ordered[-1]), leastMargin=evidence(lowest),
+                supplyHandoffs=sum(r.get("supplyHandoffs", 0) for r in games),
+                recoveries=sum(r.get("recoveries", 0) for r in games))
+
+
 def series(reports):
     """Every consecutive attempt counts. A new build or device starts at zero."""
     current, longest, wins = [], 0, 0
@@ -63,13 +91,14 @@ def series(reports):
         if not ok:
             current.clear()
             continue
-        current.append(session)
+        current.append(r)
         longest=max(longest,len(current))
         passed=r.get("passedRounds")
         wins+=int(passed>=14 if type(passed) is int else r["settlement"]=="completed")
         hidden+=int(r["lastRound"]==15)
         hidden_wins+=int(r["lastRound"]==15 and passed==15)
-    return dict(attempts=len(reports), current=len(current), lastSessions=current[-GOAL:], longest=longest,
+    return dict(attempts=len(reports), current=len(current), lastSessions=[r["session"] for r in current[-GOAL:]],
+                readySummary=_ready_summary(current[-GOAL:]), longest=longest,
                 verifiedWins=wins, hiddenAttempts=hidden, hiddenWins=hidden_wins,
                 target=GOAL, reviewCandidate=len(current)>=GOAL)
 
@@ -99,7 +128,7 @@ def assess(folder, version, build=None):
     records = iter(data)
     status = series([next(records) if ok else {} for ok in order])
     if invalid:
-        status.update(current=0,lastSessions=[],reviewCandidate=False)
+        status.update(current=0,lastSessions=[],reviewCandidate=False,readySummary=None)
     return dict(version=version, build=build, unreadable=invalid, **status,
                 failures=[dict(session=r["session"],flags=r["flags"],
                                rounds=[t["round"] for t in r["rounds"] if t["flags"]])
@@ -160,6 +189,19 @@ if __name__=="__main__":
                   f'隐藏战胜 {r["hiddenWins"]}/{r["hiddenAttempts"]}。')
             if r["unreadable"]:
                 print("存在未核实请求，暂停累计。",*r["unreadable"])
+            if r["failures"]:
+                last = r["failures"][-1]
+                print("最近一次未通过", last["session"], "、".join(last["flags"]))
+            if r["readySummary"]:
+                timing = r["readySummary"]
+                slow, low = timing["slowest"], timing["leastMargin"]
+                print(f'  最近连续 {timing["games"]} 局共 {timing["rounds"]} 回合，就绪 P95 为 {timing["p95Ms"]} 毫秒，'
+                      f'机密商店到账 {timing["supplyHandoffs"]} 次，整备恢复 {timing["recoveries"]} 次。')
+                print(f'  就绪最慢 {slow["elapsedMs"]} 毫秒（{slow["session"]} 第 {slow["round"]} 回合），'
+                      f'最少剩余 {low["marginSec"]} 秒（{low["session"]} 第 {low["round"]} 回合）。')
+                if gap := timing["longestPrepInterval"]:
+                    print(f'  整备记录间隔最长 {gap["longestMs"]} 毫秒（{gap["session"]} 第 {gap["round"]} 回合），'
+                          f'覆盖 {timing["prepMeasuredRounds"]}/{timing["rounds"]} 回合。')
             if r["reviewCandidate"]:
                 print("等待人工复核原始记录。", *r["lastSessions"])
         print("项目内停止标记", *data["markers"])

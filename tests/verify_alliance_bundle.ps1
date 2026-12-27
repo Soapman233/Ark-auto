@@ -1,9 +1,10 @@
 # Validate the exact single-file release using an isolated offline extraction.
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$name='ArkAuto-Joint057-Alliance13-win-x64'
+$name='ArkAuto-Joint058-Alliance13-win-x64'
 $exe="$root/dist/$name.exe"
-$output="$root/runs/desktop/assessment057/bundle"
+$replaysDir="$root/runs/desktop/assessment058"
+$output="$replaysDir/bundle"
 $null=New-Item -ItemType Directory -Path $output -Force
 $check=New-Item -ItemType Directory -Path "$root/.runtime/verify-alliance-$([guid]::NewGuid().ToString('N'))"
 $prior=$env:ARK_DESKTOP_REPLAY_ROOT
@@ -18,7 +19,16 @@ try {
     Write-Output $dir
     $env:ARK_DESKTOP_REPLAY_ROOT=$dir
     $env:ARK_REPLAY_OUTPUT=$output
-    $env:ARK_EVIDENCE_OUTPUT=Split-Path -Parent $output
+    $env:ARK_EVIDENCE_OUTPUT=$replaysDir
+    # probe57 reads prior.json next to its output. Keep the archived 056
+    # comparison from 057 immutable and reject any conflicting local copy.
+    $baseline="$root/runs/desktop/assessment057/probe/prior.json"
+    $baselineHash='A654AABFD725B00B66711A684887DB28D90C91FD244D02BB770E39BE2B33D8B9'
+    if ((Get-FileHash -LiteralPath $baseline).Hash -ne $baselineHash) {throw 'Unexpected archived probe baseline'}
+    $localBaseline="$replaysDir/probe/prior.json"
+    $null=New-Item -ItemType Directory -Path "$replaysDir/probe" -Force
+    if (!(Test-Path -LiteralPath $localBaseline)) {Copy-Item -LiteralPath $baseline -Destination $localBaseline}
+    if ((Get-FileHash -LiteralPath $localBaseline).Hash -ne $baselineHash) {throw 'Conflicting probe baseline'}
     $py="$dir/.runtime/ark-full/ArkHarness/runtime/python.exe"
     $model=(Get-FileHash -LiteralPath "$dir/client/data/lab/model.json").Hash
     if ($model -ne (Get-FileHash -LiteralPath "$root/runs/desktop-lab/squad-10/model.json").Hash -or
@@ -30,7 +40,10 @@ try {
         $modules.Name -notcontains 'desktop_final_guard.py' -or
         $modules.Name -notcontains 'desktop_reverse.py' -or
         $modules.Name -notcontains 'desktop_tactic_clock.py' -or
-        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.5.7') {throw 'Wrong build or missing recovery module'}
+        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.5.8') {throw 'Wrong build or missing recovery module'}
+    foreach ($module in 'supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack') {
+        if ($modules.Name -notcontains "desktop_$module.py") {throw "Missing desktop_$module.py"}
+    }
     foreach ($file in $modules) {
         if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath "$root/tools/$($file.Name)").Hash) {throw "Wrong module $($file.Name)"}
     }
@@ -42,7 +55,11 @@ try {
     foreach ($file in 'check.json','reverse-solo.png','reverse-library.png','alliance13-sargon.png','library.png','squad10-leithanien.png','squad10-court.png') {
         Copy-Item -LiteralPath "$ui/$file" -Destination $output
     }
+    $startedAt=[DateTime]::UtcNow
     $tests=@(
+        'supply_view','supply_view --frames','supply_confirm','supply_confirm --frames',
+        'supply_model','supply_model --policy','supply_clock','supply_audit','supply_native',
+        'supply_rack','supply_rack --replay','supply','supply --replay',
         'prep_link','prep_link --shop','prep_link --frames','draft_round','draft_round --record',
         'tactic_clock','draft --timing','scan56','scan56 --frames','reward_chain','reward_chain --record','reverse',
         'reward57','reward57 --record','clock57','clock57 --record','core57','core57 --record','skillful_pair',
@@ -70,11 +87,40 @@ try {
     foreach ($file in 'STOP-PC','STOP-MUMU') {
         if (!(Test-Path -LiteralPath "$dir/.runtime/$file")) {throw "Missing $file"}
     }
+    $supply=@{}
+    foreach ($part in 'view','confirm','model','rack','flow') {
+        $path="$replaysDir/supply-$part/bundle.json"
+        if ((Get-Item -LiteralPath $path).LastWriteTimeUtc -lt $startedAt) {throw "Stale supply replay $part"}
+        $report=Get-Content -LiteralPath $path -Raw -Encoding utf8|ConvertFrom-Json
+        if ($report.offline -ne $true -or $report.deviceInputs -ne 0 -or $report.verifiedLive -or
+            ($part -in 'view','confirm' -and $report.realConfirmationObserved -ne $false) -or
+            ($part -notin 'view','confirm' -and $report.verifiedLive -ne $false)) {throw "Invalid supply replay provenance $part"}
+        $supply[$part]=$report
+    }
+    $view=$supply.view
+    $confirm=$supply.confirm
+    $policy=$supply.model
+    $rack=$supply.rack
+    $flow=$supply.flow
+    if ($view.reads.Count -ne 3 -or $view.negatives.Count -ne 30 -or $view.nativeThreeSlot.Count -ne 0 -or
+        @($view.reads|Where-Object {$_.seconds -ne 28 -or $_.cards.Count -ne 6 -or $_.cards[2].id -ne $flow.id}).Count -or
+        $confirm.originals[0].sha256 -ne $view.sha256 -or $confirm.synthetic.Count -ne 6 -or
+        $policy.sourceFrames -ne 1 -or $policy.simulatedVariants -ne 6 -or $policy.submitted -ne $false -or
+        $policy.roundDerivedFromCheckpoint -ne 11 -or $policy.rows.Count -ne 7 -or
+        $policy.rows[0].command.slot -ne 2 -or $policy.rows[0].selectedId -ne $flow.id -or
+        $rack.nativeAccepted -ne 6 -or !$rack.ambiguousRejected -or !$rack.simulatedScan -or
+        $flow.actualFrames -ne 1 -or $flow.modelSlot -ne 2 -or $flow.id -ne 'chess_item_4_01_e_a' -or
+        $flow.round -ne 11 -or $flow.virtualInputs -ne 2 -or $flow.duplicateInputs -ne 0 -or
+        !$flow.receiptVerified -or $flow.nativeNodes -lt 1 -or $flow.checkedMs.Count -ne 3 -or
+        $flow.remainingMs.Count -ne 3 -or $flow.remainingMs[0] -le 8000 -or
+        $flow.remainingMs[1] -le 5000 -or $flow.remainingMs[2] -le 2000) {
+        throw 'Incomplete six-slot supply replay'
+    }
     $lines=& $py -B -X utf8 "$root/runs/desktop/assessment056/review/draft_frames.py" 2>&1
     if($LASTEXITCODE -ne 0){$lines;throw 'Draft handoff replay failed'}
     $lines | Set-Content -LiteralPath "$output/draft-frames.log" -Encoding utf8
-    $draft=Get-Content "$root/runs/desktop/assessment057/review/bundle.json" -Raw -Encoding utf8|ConvertFrom-Json
-    $rounds=Get-Content "$root/runs/desktop/assessment057/review/draft-round-bundle.json" -Raw -Encoding utf8|ConvertFrom-Json
+    $draft=Get-Content "$replaysDir/review/bundle.json" -Raw -Encoding utf8|ConvertFrom-Json
+    $rounds=Get-Content "$replaysDir/review/draft-round-bundle.json" -Raw -Encoding utf8|ConvertFrom-Json
     $clocks=Get-Content "$output/shop-clock/bundle.json" -Raw -Encoding utf8|ConvertFrom-Json
     $final=Get-Content "$output/final-guard.json" -Raw -Encoding utf8|ConvertFrom-Json
     if ($draft.deviceInputs -ne 0 -or $rounds.deviceInputs -ne 0 -or $rounds.rows.Count -ne 30 -or
@@ -107,7 +153,6 @@ try {
     $lines=& $py -B -X utf8 "$root/tests/replay_reverse_archive.py" 2>&1
     if ($LASTEXITCODE -ne 0){$lines;throw 'Archived solo replay failed'}
     $lines | Set-Content -LiteralPath "$output/reverse-archives.log" -Encoding utf8
-    $replaysDir="$root/runs/desktop/assessment057"
     $archive=Get-Content "$replaysDir/reverse-opening/archive-bundle.json" -Raw -Encoding utf8|ConvertFrom-Json
     $bridge=Get-Content "$replaysDir/reverse-opening/bridge-bundle.json" -Raw -Encoding utf8|ConvertFrom-Json
     $scan=Get-Content "$replaysDir/scan/bundle.json" -Raw -Encoding utf8|ConvertFrom-Json
@@ -147,6 +192,10 @@ try {
         budgetIntervals=($budget.pc.intervals+$budget.mumu.intervals);budgetUnderpriced=($budget.pc.underpriced+$budget.mumu.underpriced)
         sequenceCases=$sequence.synthetic.Count;sequenceFalseAccepts=$sequence.falseAccepted;historicalNativeOnly=$sequence.nativeOnly.Count
         probeMatched=$probe.matched;probeCpuMs=$probe.cpuTotalMs;probeMedianMs=$probe.medianMs.elapsedMs
+        supplyActualFrames=$flow.actualFrames;supplyReadings=$view.reads.Count;supplyRejections=$view.negatives.Count
+        supplySyntheticConfirmations=$confirm.synthetic.Count;supplyPolicyCases=$policy.rows.Count;supplyRackCases=$rack.nativeAccepted
+        supplyModelSlot=$flow.modelSlot;supplyVirtualInputs=$flow.virtualInputs;supplyDuplicateInputs=$flow.duplicateInputs
+        supplyNativeNodes=$flow.nativeNodes;supplySimulatedReceipt=$flow.receiptVerified;supplyRemainingMs=$flow.remainingMs
         model=$model;previewModel=$weights;previewRequests=$info.allianceRequests;previewDecisions=$score.totalDecisions
         holdoutDecisions=$holdout.decisions;holdoutExact=$holdout.exact;holdoutPairs=$holdout.pairs
         recoveryRejections=$recovery.cases.Count-$continued.Count;scriptedContinuations=$continued.Count
