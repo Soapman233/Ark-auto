@@ -2164,6 +2164,35 @@ def _ready_origin(req, status, opening):
                          or record.get("deviceInputs") == 0) for record in (req, status)))
 
 
+def _command_source(rows, worker, status, errors):
+    """A failed game can prove command use without proving a settlement."""
+    if errors.intersection({
+            "notJoint", "notLive", "notStarted", "sessionMismatch", "buildMismatch", "matchIdentity",
+            "multipleGames", "entryCount", "partialAttach", "readyOrigin", "openingStyle", "mixedMatch",
+            "eventTime", "statusTime", "outsideMatch", "invalidRound", "roundSequence", "duration",
+            "decisionsMalformed", "decisionsUnreadable", "workerLogMalformed", "workerLogUnreadable",
+            "duplicateCommand", "missingCommandId", "deploymentRecovery"}):
+        return False
+    if any(r.get("replay") or r.get("offline") or r.get("dryRun")
+           or r.get("mode") in ("replay", "offline") for r in worker):
+        return False
+    if (not positive(status.get("actions")) or status["actions"] != sum(
+            r.get("decision") == "prep" and "result" in r for r in rows)):
+        return False
+    if "workerMismatch" not in errors:
+        return True
+    # Live.log omits commandId on stdout. Only trust a matching prefix when
+    # the sole lost event was a command-free settlement or manual stop.
+    tail = rows[-1]
+    return (errors <= {"workerMismatch", "operatorAssisted", "interruption", "noSettlement"}
+            and "commandId" not in tail
+            and ((tail.get("decision") == "match end" and status.get("state") == "done"
+                  and sum(r.get("decision") == "match end" for r in rows) == 1)
+                 or (tail.get("decision") == MANUAL_ROSTER and status.get("state") == "stopped"
+                     and not any(r.get("decision") == "match end" for r in rows)))
+            and _worker_trace(worker) == _worker_trace(rows[:-1]))
+
+
 def _distinct_ready_nodes(native):
     """Action, recognition and node IDs identify different records within a tasker."""
     _, done, starts, _ = native
@@ -2377,18 +2406,26 @@ def audit_session(directory, *, seen_commands=None):
         errors.add("mixedMatch")
     if len(ids) != len(set(ids)):
         errors.add("duplicateCommand")
-    if strict_origin and eligible:
-        # Live.decide emits uuid4().hex, unlike local task IDs which can restart.
-        current = {value for value in ids if re.fullmatch("[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}", value)}
-        if len(current) != len(set(ids)):
-            errors.add("invalidCommandId")
-        if seen_commands is not None:
-            if current & seen_commands:
-                errors.add("reusedCommand")
-            seen_commands.update(current)
     first = opening.get("round") if not fresh and positive(opening.get("round")) else 1
     if not ordered or ordered != sorted(ordered) or set(ordered) != set(range(first, max(ordered, default=0)+1)):
         errors.add("roundSequence")
+    if strict_origin and (eligible or "workerMismatch" in errors):
+        # Live.decide emits uuid4().hex, unlike local task IDs which can restart.
+        current = {value for value in ids if re.fullmatch("[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}", value)}
+        if eligible and len(current) != len(set(ids)):
+            errors.add("invalidCommandId")
+        if (seen_commands is not None and current and len(current) == len(ids)
+                and _command_source(rows, worker, status, errors)):
+            keys = {(req["clientVersion"], req["buildId"], device, mode_id, value) for value in current}
+            if eligible and keys & seen_commands:
+                errors.add("reusedCommand")
+            if not eligible:
+                # Diagnostics outside the stdout projection cannot bind a UUID.
+                backed = {r.get("commandId") for r in rows if r.get("decision") == "prep"
+                          and obj(r.get("result")) and obj(r.get("command")).get("name") == r.get("action")
+                          and _identity(r.get("action"))}
+                keys = {key for key in keys if key[-1] in backed}
+            seen_commands.update(keys)
     if not ordered or terminal.get("round") != ordered[-1]:
         errors.add("incompleteRounds")
     if release < (0, 5, 4) and any(obj(r.get("result")).get("reason") == "deployment_not_sent" for r in rows):

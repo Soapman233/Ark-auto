@@ -28,7 +28,7 @@ internal sealed partial class Controller
         }
     }
 
-    internal async Task<JsonObject> SampleSupply(Action<int,int> progress)
+    internal async Task<JsonObject> SampleSupply(Action<int,int> progress,SupplyHandoff? ticket=null)
     {
         var id=Guid.NewGuid().ToString("N");
         var info=new ProcessStartInfo(python){
@@ -36,7 +36,14 @@ internal sealed partial class Controller
             RedirectStandardInput=true,RedirectStandardOutput=true,StandardOutputEncoding=Encoding.UTF8
         };
         foreach(var arg in new[]{"-B","-X","utf8","tools/desktop_supply_capture.py",id})info.ArgumentList.Add(arg);
-        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(55));
+        if(ticket!=null){
+            ticket.Verify(root);
+            info.ArgumentList.Add("--handoff");
+            info.ArgumentList.Add(ticket.Session);
+        }
+        // A late user stop must not extend the original hard deadline.
+        using var total=new CancellationTokenSource(TimeSpan.FromSeconds(55));
+        using var limit=CancellationTokenSource.CreateLinkedTokenSource(total.Token);
         using var cancel=new CancellationTokenSource();
         BeginSupply(cancel,true);
         try{
@@ -44,15 +51,27 @@ internal sealed partial class Controller
             try{if(!sample.Start())throw new IOException("未能启动只读采样。");}
             catch{sample.Dispose();throw;}
             try{
-                // The pipe remains open until stop, exit or parent shutdown.
-                cancel.Token.ThrowIfCancellationRequested();
-                sample.StandardInput.BaseStream.WriteByte((byte)'1');
-                sample.StandardInput.BaseStream.Flush();
                 using var signal=cancel.Token.Register(()=>{
                     limit.CancelAfter(TimeSpan.FromSeconds(5));
                     try {sample.StandardInput.Close();}
                     catch(Exception ex) when(ex is IOException or InvalidOperationException){}
                 });
+                if(ticket!=null){
+                    // The child holds the shared lock and its marker snapshot before
+                    // the parent checks the exact identity from the launch dialog.
+                    using var handshake=CancellationTokenSource.CreateLinkedTokenSource(cancel.Token,limit.Token);
+                    handshake.CancelAfter(TimeSpan.FromSeconds(5));
+                    var line=await sample.StandardOutput.ReadLineAsync(handshake.Token);
+                    if(line==null||JsonNode.Parse(line) is not JsonObject accepted||
+                       accepted["awaitingPermit"]?.GetValue<bool>()!=true||accepted["session"]?.ToString()!=ticket.Session||
+                       accepted["sample"]?.ToString()!=id||accepted.Count!=3)
+                        throw new IOException("无法核实本局采样许可，未开始采样。");
+                    ticket.Verify(root);
+                }
+                // The pipe remains open until stop, exit or parent shutdown.
+                cancel.Token.ThrowIfCancellationRequested();
+                sample.StandardInput.BaseStream.WriteByte((byte)'1');
+                sample.StandardInput.BaseStream.Flush();
                 JsonObject? result=null;
                 while(await sample.StandardOutput.ReadLineAsync(limit.Token) is string line){
                     if(JsonNode.Parse(line) is not JsonObject data)throw new IOException("无法核对采样进度。");
@@ -78,6 +97,54 @@ internal sealed partial class Controller
 
 public partial class Shell
 {
+    bool handoffSampling,endingSample;
+
+    void StopHandoffSample()
+    {
+        if(endingSample||closing)return;
+        endingSample=true;Buttons();
+        control.StopSampling();
+    }
+
+    // Called only on the current run's verified exit, while the UI is busy.
+    // Do not open a modal or take focus away from the player's countdown.
+    async Task TryHandoffSample(JsonObject status)
+    {
+        var ticket=control.TakeCapture(status);
+        if(closing)return;
+        if(ticket==null){
+            CoreLine.Text="未核实本局补给交接回执，未启动采样。请优先完成游戏操作。";
+            Log(CoreLine.Text,"warn");
+            return;
+        }
+        handoffSampling=true;endingSample=false;
+        try {
+            Buttons();
+            CoreLine.Text="正在准备只读采样。请优先手动完成本轮操作。";
+            var elapsed=Stopwatch.StartNew();
+            var first=true;
+            var result=await control.SampleSupply((n,ms)=>{
+                if(closing||endingSample||n<1)return;
+                if(first){
+                    first=false;
+                    Log($"补给首张已保存，交接后用时 {elapsed.ElapsedMilliseconds} 毫秒。");
+                }
+                CoreLine.Text=$"只读采样 · 已保存 {n} 张 · 还剩 {Math.Max(0,45-ms/1000)} 秒。请手动选择、确认并查看装备栏。";
+            },ticket);
+            if(closing)return;
+            int saved=result["saved"]?.GetValue<int>()??0;
+            CoreLine.Text=Val(result,"message")+(saved>0?$"已保存 {saved} 张，可在「运行记录」复核。":"未保存画面。");
+            Log(CoreLine.Text+" 不会自动恢复接管。"+(saved>0?" 采样编号 "+Val(result,"folder"):""));
+        }catch(Exception ex){
+            if(closing)return;
+            CoreLine.Text="交接采样已停止，请继续手动游玩。";
+            Log(CoreLine.Text+" "+ex.Message,"warn");
+        }finally{
+            handoffSampling=endingSample=false;
+            if(!closing)Buttons();
+        }
+    }
+
     string? ChooseSupplyImport()
     {
         var dialog=new Microsoft.Win32.OpenFileDialog{
@@ -124,10 +191,12 @@ public partial class Shell
                 "补给采样",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
             if(busy||running||closing)return;
             active=busy=true;live=null;target="";Buttons();sample.Content="停止采样";
-            LampState("只读采样");
+            LampState("准备采样");
             bool savedFrames=false;
             try{
                 var result=await control.SampleSupply((n,ms)=>{
+                    if(!sample.IsEnabled||closing)return;
+                    if(n>0)LampState("只读采样");
                     sample.Content=$"停止采样 · {n} 张 · {Math.Max(0,45-ms/1000)} 秒";
                 });
                 if(closing)return;

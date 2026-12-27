@@ -229,6 +229,9 @@ public partial class Shell
         }
         pendingSupply=null;
         var wasRunning=running;
+        bool allowSample=wasRunning&&jointPlan!=null&&captureAfterSupply&&supply&&!stopping&&!stopRequested&&!preview&&runMode=="joint"&&
+            runDevice=="adb"&&Device=="adb"&&port=="16384"&&CurrentRun(status)&&notice.Label=="请接手";
+        captureAfterSupply=false;
         poll.Stop();running=stopping=awaitingJoint=false;
         var wasBusy=busy;busy=true;
         try {
@@ -246,7 +249,9 @@ public partial class Shell
                 if(!supply&&notice.Label!="待核对"&&ReportText(status,"state")=="error"&&message.Length>0)
                     Log("错误详情　"+message,"warn");
                 ShowHandoff(notice.Label,notice.Advice,supply);
+                if(allowSample)await TryHandoffSample(status);
             }
+            if(closing)return;
             if(await Call("history") is not JsonArray records)throw new InvalidDataException("记录格式异常。");
             db["records"]=records;
             if(!notice.Settle||closing||running)return;

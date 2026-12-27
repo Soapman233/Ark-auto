@@ -110,9 +110,48 @@ def build():
         assert doc["diagnosticOnly"] and doc["training"]["inspected"]==40
         assert t["n"]==t["purchaseConfirmed"]==8 and t["deployedSelections"]==0
         assert t["soldAnyRound"]==t["saleSelectionsWithoutReceipt"]==7
-        fact("多人 标准模拟 杰西卡 莱塔尼亚 抓牌 购买 部署 合成 反售",
-             "40 个训练开局有 8 次可比的强制改购。按卡牌编号复核，7 次后来选择过出售，未见部署指令。"
-             "未核实卖出到账和最终持有情况。后续对照应先检查可执行的上场或合成计划。",follow)
+        ledger=ROOT/"runs/desktop/assessment069/training/summary.json"
+        if ledger.is_file():
+            assert checksum(ledger)=="cc5bb1bf31c0386163377ceb5d39361183669d175b5a0dd9794e6d57d0ec82c5"
+            trace=get(ledger)
+            assert trace["retrospectiveOnly"] and not trace["deploy"] and not trace["modelFit"]
+            assert trace["starts"]==len(trace["rows"])==8 and trace["sold"]==7 and trace["held"]==1
+            sales=[r for r in trace["rows"] if r["sell"]]
+            assert len(sales)==7 and all(r["sell"]["action"]==dict(kind="sell",uid=r["uid"]) and
+                r["sell"]["after"]==r["sell"]["before"]+1 and r["netCardOnly"]==-2 for r in sales)
+            fact("多人 标准模拟 杰西卡 莱塔尼亚 抓牌 购买 部署 合成 反售",
+                 "40 个训练开局有 8 次可比的强制改购。重放核实 7 张从手牌卖出，单张买入 3 金、实收 1 金，"
+                 "另 1 张留手。4 局有足时且合法的直接部署机会，卖出当步仍可上场的仅 3 局。",ledger)
+            trial=ROOT/"runs/desktop/assessment070/training/summary.json"
+            if trial.is_file():
+                assert checksum(trial)=="d8d31839579c37428a1244b37a05c38d8273f37c8bba056f3be739dc1e7ac383"
+                study=get(trial)
+                assert study["retrospectiveOnly"] and not study["deploy"]
+                assert study["pairs"]==study["actualField"]==len(study["rows"])==3 and not study["retainedToPrepEnd"]
+                assert {(x["seed"],x["uid"]) for x in study["rows"]}=={(r["seed"],r["uid"]) for r in sales if r["directAtSale"]}
+                assert sorted(r["field"]["sale"]["delayChoices"] for r in study["rows"])==[1,1,10]
+                assert all(r["field"]["pivot"]["action"]==dict(kind="field",uid=r["uid"]) and
+                           r["field"]["sale"]["round"]==r["field"]["pivot"]["round"] for r in study["rows"])
+                fact("多人 四人 标准模拟 杰西卡 莱塔尼亚 折光 反售 部署 成型",
+                     "把原定反售改成同一张折光直接上场，3 局均成功部署，随后分别隔 1、1、10 次决策又卖掉。"
+                     "没有一张留到当轮整备结束。不要把部署过算作参战。继续核对就绪时的持有、资金和后续核心空位。",trial)
+                retained=trial.parent/"retention/summary.json"
+                if retained.is_file():
+                    assert checksum(retained)=="bc7cf6b47598684773290bb84ed09be34bed675ad0d28377b3c75de19d5551a7"
+                    kept=get(retained)
+                    assert kept["retrospectiveOnly"] and not kept["deploy"] and kept["newSeeds"]==0
+                    assert kept["entered"]==3 and kept["attackedFirstRound"]==1
+                    assert all(v["win"]==3 and v["formed"]==1 for v in kept["totals"].values())
+                    assert sorted(int(r["arms"]["retention"]["formed"])-int(r["arms"]["sell"]["formed"])
+                                  for r in kept["rows"])==[-1,0,1]
+                    fact("多人 四人 标准模拟 杰西卡 莱塔尼亚 折光 部署 反售 保留 就绪 成型",
+                         "同 3 局改购折光后保护至本轮就绪，3 次进入战斗记录，只有 1 次当轮实际攻击。"
+                         "原售、只部署、保留三组均主线 3 胜、末轮成型 1 局。保留后成型一增一减，"
+                         "应核对后续核心空位及被替代的干员，不能仅按核心数加分。没有新开局或实机验证。",retained)
+        else:
+            fact("多人 标准模拟 杰西卡 莱塔尼亚 抓牌 购买 部署 合成 反售",
+                 "40 个训练开局有 8 次可比的强制改购。按卡牌编号复核，7 次后来选择过出售，未见部署指令。"
+                 "未核实卖出到账和最终持有情况。后续对照应先检查可执行的上场或合成计划。",follow)
     lessons=[]
     skills={s['id'] for s in ops['skills']}
     for s in ops['skills']:

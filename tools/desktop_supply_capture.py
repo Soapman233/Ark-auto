@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 from threading import Event, Thread
@@ -54,10 +55,43 @@ class LocalReader:
 
 def stamp(marker):
     try:
-        st = marker.stat()
-        return st.st_ino, st.st_mtime_ns, st.st_size
+        st = marker.lstat()
+        return st.st_dev, st.st_ino, st.st_ctime_ns, st.st_mtime_ns, st.st_size, st.st_nlink
     except FileNotFoundError:
         return None
+
+
+def handoff_check(marker, runs, session):
+    """Bind before asking the parent to verify its original StopPermit identity."""
+    if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}", session):
+        raise ValueError("无法核实交接任务编号。")
+    directory = runs / session
+    if not directory.is_dir() or directory.resolve(strict=True) != directory.absolute():
+        raise ValueError("无法核实交接任务目录。")
+    identity = directory.stat()
+    def signature():
+        before = stamp(marker)
+        if before is None:
+            return None
+        st = marker.lstat()
+        if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > 65536
+                or getattr(st, "st_file_attributes", 0) & 0x400):
+            raise InterruptedError("无法核实交接停止标记。")
+        with marker.open("rb") as src:
+            content = src.read(65537)
+            if not os.path.samestat(st, os.fstat(src.fileno())) or len(content) != st.st_size or stamp(marker) != before:
+                raise InterruptedError("交接停止标记已变化。")
+        return before, sha256(content).digest()
+
+    original = signature()
+    blockers = [directory / name for name in ("STOP", "prior-stop", "prior-stop.superseded")]
+
+    def verify():
+        if (signature() != original or not os.path.samestat(identity, directory.lstat())
+                or any(stamp(path) is not None for path in blockers)):
+            raise InterruptedError("交接期间停止标记或任务发生变化，已停止。")
+    verify()
+    return verify
 
 
 def validated_size(data):
@@ -72,7 +106,7 @@ def validated_size(data):
     return (w,h)
 
 
-def collect(folder, marker, source, cancelled, report, *, clock=time.monotonic):
+def collect(folder, marker, source, cancelled, report, *, clock=time.monotonic, guard=None):
     """Persist only after a second foreground check. Incomplete samples never count as games."""
     original = stamp(marker)
     started = clock()
@@ -80,6 +114,8 @@ def collect(folder, marker, source, cancelled, report, *, clock=time.monotonic):
     window = size = previous = name = None
 
     def check():
+        if guard is not None:
+            guard()
         if cancelled.is_set() or stamp(marker) != original:
             raise InterruptedError("采样已停止。")
         if clock() >= started + DURATION:
@@ -112,11 +148,11 @@ def collect(folder, marker, source, cancelled, report, *, clock=time.monotonic):
                     raise RuntimeError("游戏分辨率已变化，采样已停止。")
                 size = shape
                 digest = sha256(data).hexdigest()
+                check()
                 if previous != digest:
                     if total + len(data) > MAX_BYTES:
                         message = "已达到本次采样容量上限。"
                         break
-                    check()
                     name = f"frame-{saved:03d}.png"
                     with (folder / name).open("xb") as image:
                         image.write(data)
@@ -156,27 +192,46 @@ def emit(row):
         pending = pending[count:]
 
 
-def main():
-    from desktop_control import claim
-    if len(sys.argv) != 2 or not re.fullmatch(r"[a-f0-9]{32}", sys.argv[1]):
-        raise ValueError("本次采样标识无效。")
-    # The controller owns stdin. A closed window or parent process ends the session.
-    if os.read(sys.stdin.fileno(), 1) != b"1":
-        raise ValueError("未确认手动采样。")
+def confirmation(read, timeout=5):
+    approved = Event()
     cancelled = Event()
     def listen():
         try:
-            os.read(sys.stdin.fileno(), 1)
+            if read() != b"1":
+                return
+            approved.set()
+            read()
         finally:
             cancelled.set()
+            approved.set()
     Thread(target=listen, daemon=True).start()
+    if not approved.wait(timeout) or cancelled.is_set():
+        raise ValueError("未确认采样或窗口已关闭。")
+    return cancelled
+
+
+def main():
+    from desktop_control import claim
+    auto = len(sys.argv) == 4 and sys.argv[2] == "--handoff"
+    if (not auto and len(sys.argv) != 2) or not re.fullmatch(r"[a-f0-9]{32}", sys.argv[1]):
+        raise ValueError("本次采样标识无效。")
+    def read():
+        return os.read(sys.stdin.fileno(), 1)
+    cancelled = None if auto else confirmation(read)
     runs = ROOT / "runs/desktop"
     runs.mkdir(exist_ok=True, parents=True)
+    marker = ROOT / ".runtime/STOP-MUMU"
     with ExitStack() as stack:
         claim(stack, runs, ROOT)
+        guard = None
+        if auto:
+            guard = handoff_check(marker, runs, sys.argv[3])
+            emit(dict(awaitingPermit=True, session=sys.argv[3], sample=sys.argv[1]))
+            cancelled = confirmation(read)
+            guard()
         folder = runs / "supply-samples" / sys.argv[1]
         folder.mkdir(parents=True, exist_ok=False)
-        emit(collect(folder, ROOT / ".runtime/STOP-MUMU", LocalReader(), cancelled, emit))
+        emit(collect(folder, marker, LocalReader(), cancelled, emit, guard=guard))
 
 
 if __name__ == "__main__":

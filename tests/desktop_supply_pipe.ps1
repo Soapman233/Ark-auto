@@ -1,0 +1,166 @@
+#requires -Version 7.5
+using namespace Microsoft.CodeAnalysis
+using namespace Microsoft.CodeAnalysis.CSharp
+using namespace Microsoft.CodeAnalysis.CSharp.Syntax
+using namespace System.Collections.Generic
+
+# Use the shipping pipe, process and file locks with a synthetic frame source only.
+param([string] $Python=(Get-Command python.exe -ErrorAction Stop).Source)
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+if (!$IsWindows) {throw 'Windows is required'}
+$root=Split-Path -Parent $PSScriptRoot
+function Get-SampleMembers([string]$file) {
+    $tree=[CSharpSyntaxTree]::ParseText([IO.File]::ReadAllText("$root/client/shell/$file"))
+    ($tree.GetRoot().DescendantNodes() | Where-Object {
+        $_ -is [ClassDeclarationSyntax] -and $_.Identifier.ValueText -ceq 'Controller'
+    }).Members
+}
+$sample=(Get-SampleMembers 'SupplySamples.cs') -join [Environment]::NewLine
+$locks=((Get-SampleMembers 'SupplyReview.cs') | Where-Object {
+    $_ -is [FieldDeclarationSyntax] -or
+    $_.Identifier.ValueText -cin 'SupplyExitedLocked','BeginSupply','EndSupply','FinishSupplyProcess'
+}) -join [Environment]::NewLine
+$fixture=@'
+#nullable enable
+using System;
+using System.IO;
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace ArkAuto;
+public sealed class SamplePipeFixture(string root,string python)
+{
+    bool smoke=false, Equipped=true, CatalogOnly=false, probing=false, launching=false;
+    object? worker=null;
+    object? verified {get;set;}
+    // SAMPLE
+    // LOCKS
+    public async Task<string> Run(string scenario)
+    {
+        const string session="20261227-124500-0abcde";
+        var marker=Path.Combine(root,".runtime","STOP-MUMU");
+        var run=Path.Combine(root,"runs","desktop",session);
+        Directory.CreateDirectory(run);
+        Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
+        if(scenario!="absent")File.WriteAllText(marker,"old");
+        var request=new JsonObject{["session"]=session,["mode"]="joint",["device"]="adb",
+            ["start"]="jointBriefing",["token"]="127.0.0.1:16384",["clientVersion"]="v0.7.0",["buildId"]="test"};
+        var ticket=SupplyHandoff.Arm(true,request,72,StopIdentity.Read(marker))!;
+        var status=request.DeepClone().AsObject();
+        status["active"]=false;status["pid"]=72;status["commander"]="band_bonus";
+        status["state"]="error";status["modeId"]="mode_multi_funny";status["waitingBriefing"]=false;
+        status["supplyPicks"]=0;status["supplyHandoffs"]=0;
+        status["equipmentStopMs"]=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        status["message"]="道具补给未核实本人回合，未点击，请手动接手选择并确认到账";
+        if(!ticket.Take(status,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))throw new Exception("Bad fixture");
+        var timer=Stopwatch.StartNew();
+        long first=-1;
+        bool rejected=false;
+        int saved=-1;
+        try {
+            var output=await SampleSupply((n,ms)=>{
+                if(n==1&&first<0){
+                    first=timer.ElapsedMilliseconds;
+                    StopSampling();
+                }
+            },scenario=="manual"?null:ticket);
+            saved=output["saved"]!.GetValue<int>();
+            if(output["readOnly"]!.GetValue<bool>()!=true||output["deviceInputs"]!.GetValue<int>()!=0)
+                throw new Exception("Unexpected device activity");
+        }catch(IOException){rejected=true;}
+        bool called=File.Exists(Path.Combine(root,"source-called"));
+        bool expected=scenario is "normal" or "absent" or "manual";
+        if(called!=expected||rejected==expected||probing||supplyDone!=null||unconfirmedSupply!=null||
+           expected&&(saved!=1||first<0)||!expected&&first>=0)
+            throw new Exception($"Unexpected handoff {scenario}: {called} {rejected} {saved} {first}");
+        return new JsonObject{["scenario"]=scenario,["sourceOpened"]=called,["firstMs"]=first,
+            ["elapsedMs"]=timer.ElapsedMilliseconds,["rejected"]=rejected}.ToJsonString();
+    }
+}
+'@
+$shim=@'
+from pathlib import Path
+import os, sys, types
+root=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(root/'tools'))
+os.environ['LOCALAPPDATA']=str(root/'data')
+probe=types.ModuleType("desktop_probe")
+def deny():
+    raise AssertionError("ADB calls prohibited")
+probe.ROOT,probe.existing_adb,probe.find_adb=root,deny,deny
+sys.modules["desktop_probe"]=probe
+import synthetic_capture as cap
+scenario=root.name
+class Fake:
+    def __init__(self):
+        (root/'source-called').touch()
+    def __call__(self, cmd):
+        if cmd==cap.FOCUS:
+            return b'mCurrentFocus=Window{1a u0 com.hypergryph.arknights/game}'
+        assert cmd==cap.FRAME
+        return b'synthetic'
+original=cap.emit
+def emit(row):
+    if row.get('awaitingPermit'):
+        if scenario=='changed':
+            (root/'.runtime/STOP-MUMU').write_bytes(b'new')
+        if scenario=='stopped':
+            (root/'runs/desktop'/row['session']/'STOP').touch()
+        if scenario=='foreign':
+            row['session']='other'
+        if scenario=='stale':
+            row['sample']='other'
+        if scenario=='unexpected':
+            row=dict(finished=True,saved=0)
+    original(row)
+cap.LocalReader=Fake
+cap.validated_size=lambda data:(1280,720)
+cap.emit=emit
+cap.main()
+'@
+$dir=New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('ark-pipe-'+[guid]::NewGuid().ToString('N')))
+try {
+    # Keep StopIdentity private to this assembly so independent tests in one host
+    # can compile other projections of the same production code.
+    $trees=[List[SyntaxTree]]::new()
+    foreach ($file in 'SupplyHandoff.cs','StopIdentity.cs'){
+        $trees.Add([CSharpSyntaxTree]::ParseText([IO.File]::ReadAllText("$root/client/shell/$file")))
+    }
+    $trees.Add([CSharpSyntaxTree]::ParseText($fixture.Replace('// SAMPLE',$sample).Replace('// LOCKS',$locks)))
+    $refs=[List[MetadataReference]]::new()
+    $runtime=[IO.Path]::GetDirectoryName([object].Assembly.Location)
+    foreach ($lib in 'System.Private.CoreLib','System.Runtime','System.Collections','System.Text.Json','System.Memory',
+        'System.Runtime.InteropServices','System.Security.Cryptography','System.ComponentModel','System.ComponentModel.Primitives',
+        'System.ComponentModel.TypeConverter','System.Text.RegularExpressions','System.Diagnostics.Process','System.Threading',
+        'System.Console','Microsoft.Win32.Primitives','System.IO.Pipes') {
+        $refs.Add([MetadataReference]::CreateFromFile("$runtime/$lib.dll"))
+    }
+    $opts=[CSharpCompilationOptions]::new([OutputKind]::DynamicallyLinkedLibrary).WithConcurrentBuild($false).WithNullableContextOptions([NullableContextOptions]::Enable)
+    $build=[CSharpCompilation]::Create('SamplePipe'+[guid]::NewGuid().ToString('N'),$trees,$refs,$opts)
+    $buffer=[IO.MemoryStream]::new()
+    try {
+        $compiled=$build.Emit($buffer)
+        if(!$compiled.Success){throw (($compiled.Diagnostics | Where-Object Severity -eq Error) -join [Environment]::NewLine)}
+        $fixtureType=[Reflection.Assembly]::Load($buffer.ToArray()).GetType('ArkAuto.SamplePipeFixture')
+    } finally {$buffer.Dispose()}
+    $events=foreach ($scenario in 'normal','manual','absent','changed','stopped','foreign','stale','unexpected'){
+        $case=Join-Path $dir.FullName $scenario
+        $null=New-Item -ItemType Directory -Path "$case/tools" -Force
+        Copy-Item -LiteralPath "$root/tools/desktop_supply_capture.py" -Destination "$case/tools/synthetic_capture.py"
+        Copy-Item -LiteralPath "$root/tools/desktop_control.py" -Destination "$case/tools/desktop_control.py"
+        $shim | Set-Content -LiteralPath "$case/tools/desktop_supply_capture.py" -Encoding utf8
+        $test=$fixtureType.GetConstructors()[0].Invoke([object[]]@([string]$case,[string]$Python))
+        $test.Run($scenario).GetAwaiter().GetResult() | ConvertFrom-Json
+    }
+    [ordered]@{ offline=$true; synthetic=$true; deviceInputs=0; events=$events } | ConvertTo-Json -Depth 4
+} finally {
+    $parent=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+    if ($dir.Parent.FullName.TrimEnd('\') -eq $parent -and $dir.Name -cmatch '^ark-pipe-[0-9a-f]{32}$' -and
+        (Resolve-Path -LiteralPath $dir.FullName).Path -eq $dir.FullName) {
+        Remove-Item -LiteralPath $dir.FullName -Recurse -Force
+    }
+}

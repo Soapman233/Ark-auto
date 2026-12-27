@@ -99,6 +99,9 @@ class Report:
         self.done = False
         self.error = None
         self.supply_stop = None
+        self.supply_observed_ms = None
+        self.standard_wait = (req.get("device") == "adb" and req.get("token") == "127.0.0.1:16384"
+                              and req.get("mode") == "joint" and req.get("start") == "jointBriefing")
         self.protected_ids = set()
         self.doc = dict(session=req["session"], style=req.get("style"), device=req.get("device"),
                         clientVersion=req.get("clientVersion"), buildId=req.get("buildId"),
@@ -210,9 +213,14 @@ class Report:
             self.doc["decisionLeftSec"] = row["timeLeftSec"]
         if kind == "stop":
             self.error = row.get("error")
+            self.supply_observed_ms = None
             if (row.get("screen") == "equipmentSelection" and isinstance(self.error, str)
                     and self.error.startswith("道具补给")):
                 self.supply_stop = self.error
+                if (self.standard_wait and self.doc.get("waitingBriefing") is False
+                        and self.doc.get("modeId") == "mode_multi_funny" and self.doc.get("commander")
+                        and not row.get("commandId") and not row.get("action")):
+                    self.supply_observed_ms = time.time_ns() // 1_000_000
             return
         if kind == "match end":
             result = row.get("result")
@@ -1225,6 +1233,10 @@ def _run_locked(req, directory, locks):
         else:
             report.write("stopped", guard.reason)
     else:
+        # This is a fresh stop observation, never an instruction to start sampling.
+        # Neither the user's choice nor marker identity is persisted in a request.
+        if report.supply_observed_ms is not None and report.error == report.supply_stop:
+            report.doc["equipmentStopMs"] = report.supply_observed_ms
         report.write("error", report.error or "未检测到本局结算，已停止")
         return 2
     return 0

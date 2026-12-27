@@ -1,9 +1,9 @@
 # Validate the exact single-file release using an isolated offline extraction.
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$name='ArkAuto-Joint069-Alliance13-win-x64'
+$name='ArkAuto-Joint070-Alliance13-win-x64'
 $exe="$root/dist/$name.exe"
-$replaysDir="$root/runs/desktop/assessment069"
+$replaysDir="$root/runs/desktop/assessment070"
 $output="$replaysDir/bundle"
 $null=New-Item -ItemType Directory -Path $output -Force
 $check=New-Item -ItemType Directory -Path "$root/.runtime/verify-alliance-$([guid]::NewGuid().ToString('N'))"
@@ -40,7 +40,7 @@ try {
         $modules.Name -notcontains 'desktop_final_guard.py' -or
         $modules.Name -notcontains 'desktop_reverse.py' -or
         $modules.Name -notcontains 'desktop_tactic_clock.py' -or
-        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.6.9') {throw 'Wrong build or missing recovery module'}
+        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.7.0') {throw 'Wrong build or missing recovery module'}
     foreach ($module in 'control','supply_capture','supply_review','supply_scene','shop_gate','shop_window','shop_field','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
                         'mumu_supply_view','mumu_supply_policy','phase_watch') {
         if ($modules.Name -notcontains "desktop_$module.py") {throw "Missing desktop_$module.py"}
@@ -56,7 +56,7 @@ try {
     if ($job.ExitCode -ne 0) {Get-Content "$ui/error.txt" -Encoding utf8 -Tail 12;throw "UI smoke failed"}
     $info=Get-Content "$ui/check.json" -Raw -Encoding utf8 |ConvertFrom-Json
     if ($info.reverseRequests -ne 26 -or !$info.passed -or !$info.native -or !$info.engine -or !$info.allianceReady -or $info.allianceRequests -ne 26 -or !$info.squad10Ready -or $info.squad10Requests -ne 4 -or $info.scored -ne 55) {throw 'UI or model unavailable'}
-    foreach ($file in 'check.json','reverse-solo.png','reverse-library.png','alliance13-sargon.png','library.png','squad10-leithanien.png','squad10-court.png') {
+    foreach ($file in 'check.json','reverse-solo.png','reverse-library.png','alliance13-sargon.png','library.png','squad10-leithanien.png','squad10-court.png','joint-evidence.png') {
         Copy-Item -LiteralPath "$ui/$file" -Destination $output
     }
     $startedAt=[DateTime]::UtcNow

@@ -20,7 +20,7 @@ SUITES = {
     "shop_folded": ["TestFoldedShop"],
     "shop_window": ["ShopWindowTests"],
     "shop_gate": ["ShopGateTests"],
-    "supply_capture": ["CaptureTests"],
+    "supply_capture": ["CaptureTests", "HandoffTests"],
     "supply_route": ["SupplyRouteTests"],
     "hand_scan": ["ScopedHandScanTests"],
     "shop_guard62": ["ShopGuard62"],
@@ -127,7 +127,7 @@ def main():
               "test_ark_standard_fit.StandardFit"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 321)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 337)
 
 
 if __name__ == "__main__":

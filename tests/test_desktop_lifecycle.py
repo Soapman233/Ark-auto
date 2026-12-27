@@ -19,6 +19,11 @@ import desktop_worker as worker
 
 REQUEST = dict(device="adb", token="127.0.0.1:16384", mode="solo", modeId="mode_single_17",
                session="offline", style="court", round=1, commander="band_bonus")
+EQUIPMENT_STOP = dict(screen="equipmentSelection", decision="stop", screenshot=None,
+                      error="道具补给未核实本人回合，未点击，请手动接手选择并确认到账")
+PEER_STOP = dict(EQUIPMENT_STOP, error="道具补给由队友决策中，已占 2 格，余 15 秒。尚未验证本人确认页，请接手")
+PEER_VIEW = dict(screen="equipmentSelection", decision="supply observed",
+                 result=dict(seconds=15, occupied=[1, 4], canClick=False, ids=list("abccde")))
 
 
 class LifecycleTests(unittest.TestCase):
@@ -67,6 +72,88 @@ class LifecycleTests(unittest.TestCase):
                 self.assertEqual(row["message"],reason if preserve else stop)
                 self.assertEqual(row.get("stopReason"),stop if preserve else None)
                 self.assertFalse(row.get("supplyHandoffs"))
+                self.assertNotIn("equipmentStopMs", row)
+
+    def _equipment_exit(self, *rows, request=None, status=None, reason=None, failure=None):
+        req = dict(device="adb", token="127.0.0.1:16384", mode="joint", start="jointBriefing",
+                   session="offline", style="leithanien", clientVersion="v0.7.0", buildId="A"*16,
+                   allowPivot=False, preferReward=False, boardEvidence=False)
+        req.update(request or {})
+
+        def replay(req, report, guard):
+            report.write("running", "等待简报", start=req["start"], waitingBriefing=True)
+            report.write("running", "正在复核标准模拟简报", waitingBriefing=False)
+            report.write("running", "已确认标准模拟", modeId="mode_multi_funny", requestedStyle=req["style"])
+            # DesktopLive.log updates the in-memory request only after the briefing.
+            req.update(modeId="mode_multi_funny", commander="band_bonus")
+            report.doc.update(modeId=req["modeId"], commander=req["commander"])
+            report.observe(dict(screen="briefing", decision="match start",
+                                action=dict(mode=req["modeId"], band=req["commander"])))
+            report.observe(dict(screen="battle", decision="waiting for battle result", round=2))
+            report.doc.update(status or {})
+            with patch.object(worker.time, "time_ns", return_value=1_800_000_000_123_999_999):
+                for row in rows:
+                    report.observe(row)
+            guard.reason = reason
+            raise failure or SystemExit(2)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(worker.Guard, "check"), \
+                patch.object(worker.Guard, "watch_owner"), patch.object(worker.desktop_control, "claim"), \
+                patch.object(worker.traceback, "print_exc"), patch.object(worker, "launch", side_effect=replay) as launch:
+            path = Path(tmp) / "status.json"
+            path.write_text('{"state":"error","equipmentStopMs":123}', encoding="utf8")
+            code = worker.run(req, Path(tmp))
+            launch.assert_called_once()
+            result = json.loads(path.read_bytes())
+            self.assertEqual(code, 2 if result["state"] == "error" else 0)
+            return result
+
+    def test_equipment_stop_records_observation_time_without_credit(self):
+        for rows in ((PEER_VIEW, PEER_STOP), (EQUIPMENT_STOP,)):
+            with self.subTest(stop=rows[-1]["error"]):
+                result = self._equipment_exit(*rows)
+                self.assertEqual(result["state"], "error")
+                self.assertEqual(result["message"], rows[-1]["error"])
+                self.assertIs(type(result["equipmentStopMs"]), int)
+                self.assertEqual(result["equipmentStopMs"], 1_800_000_000_123)
+                self.assertEqual(result["round"], 2)
+                self.assertEqual((result["supplyPicks"], result["supplyHandoffs"]), (0, 0))
+                self.assertNotIn("stopReason", result)
+
+    def test_equipment_stop_requires_mumu_zero_and_confirmed_standard_briefing(self):
+        for request in (dict(device="pc"), dict(token="127.0.0.1:16416"), dict(token="192.0.2.1:16384"),
+                        dict(start="attach"), dict(mode="solo")):
+            with self.subTest(request=request):
+                self.assertNotIn("equipmentStopMs", self._equipment_exit(EQUIPMENT_STOP, request=request))
+        for status in (dict(waitingBriefing=True), dict(waitingBriefing=0), dict(waitingBriefing=None),
+                       dict(modeId="mode_multi_normal"), dict(modeId=None), dict(commander="")):
+            with self.subTest(status=status):
+                self.assertNotIn("equipmentStopMs", self._equipment_exit(EQUIPMENT_STOP, status=status))
+
+    def test_equipment_stop_rejects_stale_or_unrelated_errors(self):
+        for rows in ((), (PEER_VIEW,), (dict(EQUIPMENT_STOP, screen="preparation"),),
+                     (dict(EQUIPMENT_STOP, error="识别中断"),), (dict(EQUIPMENT_STOP, commandId="old"),),
+                     (dict(EQUIPMENT_STOP, action=dict(kind="card")),),
+                     (EQUIPMENT_STOP, dict(EQUIPMENT_STOP, screen="battle"))):
+            with self.subTest(rows=rows):
+                self.assertNotIn("equipmentStopMs", self._equipment_exit(*rows))
+        for rows, error in (((), EQUIPMENT_STOP["error"]), ((PEER_VIEW, PEER_STOP), "保存失败")):
+            with self.subTest(error=error):
+                result = self._equipment_exit(*rows, failure=RuntimeError(error))
+                self.assertEqual(result["message"], error)
+                self.assertNotIn("equipmentStopMs", result)
+
+    def test_equipment_stop_never_overrides_stop_or_settlement(self):
+        for reason in ("已收到停止请求", "桌面助手已退出"):
+            with self.subTest(reason=reason):
+                result = self._equipment_exit(PEER_VIEW, PEER_STOP, reason=reason)
+                self.assertEqual((result["state"], result["stopReason"]), ("stopped", reason))
+                self.assertEqual(result["message"], PEER_STOP["error"])
+                self.assertNotIn("equipmentStopMs", result)
+        end = dict(decision="match end", result=dict(outcome="interrupted", passedRounds=2))
+        result = self._equipment_exit(EQUIPMENT_STOP, end)
+        self.assertEqual(result["state"], "done")
+        self.assertNotIn("equipmentStopMs", result)
 
     def test_portrait_gate(self):
         for band in (None, "", "band_bonus"):

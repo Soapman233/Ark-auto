@@ -6,14 +6,14 @@ namespace ArkAuto;
 public partial class Shell
 {
     string? jointPlan;
-    bool awaitingJoint;
+    bool awaitingJoint,captureAfterSupply;
     bool CanWaitJoint=>Device=="adb"&&"127.0.0.1:"+port==Controller.JointToken&&!Replay&&!Guided
         &&!Flag(live,"ready")&&info["round"]==null
         &&Val(info,"mode") is ("" or "joint")&&Val(info,"modeId") is ("" or "mode_multi_funny");
 
     string? ConfirmJoint(bool unlock)
     {
-        boardEvidence=squad10=alliance13=false;
+        boardEvidence=squad10=alliance13=captureAfterSupply=false;
         var panel=new StackPanel();
         var dialog=Dialog("等待联合开局",panel,446);
         panel.Children.Add(Label("MuMu 0 号机  ·  标准模拟  ·  实验功能",16,true));
@@ -38,10 +38,16 @@ public partial class Shell
         if(control.Squad10Ready)
             panel.Children.Add(Label("预热流程仅使用 AlphaArk 0.3.0。使用 squad-10 请手选杰西卡，进入标准模拟整备页后点「开始任务」。",12,false,"Accent",8));
         BoardEvidenceOption(panel);
+        var sample=new CheckBox{Name="CaptureAfterSupply",Content="本局遇到道具补给时，接管退出后自动只读采样",
+            Margin=new Thickness(0,12,0,0),IsChecked=false};
+        panel.Children.Add(sample);
+        panel.Children.Add(Label("仅本次，最多 45 秒、90 帧或 128 MB。完整截图可能包含昵称和弹窗，仅存本机，不上传。可点「停止采样」。请自行选道具、确认并查看装备栏，助手不会自动续局。",12,false,"Muted",5));
         panel.Children.Add(Label("第三方操作有账号风险，请随时准备手动接管。",12,false,"Warning",12));
         if(unlock)panel.Children.Add(Label("将临时解除 MuMu 的停止标记，结束后恢复。",12,false,"Warning",6));
         Actions(dialog,panel,unlock?"解除停止并预热":"开始预热",()=>choices.SelectedItem is ComboBoxItem);
-        return dialog.ShowDialog()==true?(choices.SelectedItem as ComboBoxItem)?.Tag.ToString():null;
+        if(dialog.ShowDialog()!=true)return null;
+        captureAfterSupply=sample.IsChecked==true;
+        return (choices.SelectedItem as ComboBoxItem)?.Tag.ToString();
     }
 
     async void WaitJointClick(object sender,RoutedEventArgs e)
@@ -61,7 +67,8 @@ public partial class Shell
             if(style==null||closing||!CanWaitJoint)return;
             var result=(await Call("waitJoint",new JsonObject {
                 ["device"]=Device,["token"]="127.0.0.1:"+port,["mode"]="joint",
-                ["style"]=style,["confirm"]=true,["unlock"]=unlock,["stopVersion"]=stopVersion,["boardEvidence"]=boardEvidence
+                ["style"]=style,["confirm"]=true,["unlock"]=unlock,["stopVersion"]=stopVersion,["boardEvidence"]=boardEvidence,
+                ["captureAfterSupply"]=captureAfterSupply
             }))!.AsObject();
             TrackRun(result,"joint");
             if(!running){await FinishRun(result);return;}
@@ -73,6 +80,7 @@ public partial class Shell
                 return;
             }
             Log("首选 "+Val(ReportStyle(style),"name")+"。出现「可以匹配」后再手动匹配标准模拟。");
+            if(captureAfterSupply)Log("本局已允许补给交接采样。请在游戏中手动完成补给和后续操作。");
             RenderJoint(result);
         }catch(Exception ex){ShowHandoff("启动中断",ex.Message+" 请先检查任务状态，勿重复启动。");}
         finally{busy=false;Buttons();}

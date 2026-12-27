@@ -471,12 +471,20 @@ public partial class Shell
             Check(PageText(dialog).Any(t=>t.StartsWith(Strategy.StandardHint,StringComparison.Ordinal))&&Elements<ComboBox>(dialog).Single().Items.Count==10,
                   "预热提示标准模拟限制");
             Check(opt.IsChecked==false&&!boardEvidence,"棋位图默认关闭");
+            var capture=Elements<CheckBox>(dialog).Single(c=>c.Name=="CaptureAfterSupply");
+            Check(capture.IsChecked==false&&!captureAfterSupply,"交接采样默认关闭");
             DialogShot(dialog,"joint-evidence");
-            opt.IsChecked=true;
+            opt.IsChecked=capture.IsChecked=true;
             dialog.DialogResult=false;
         }));
-        Check(ConfirmJoint(true)==null&&boardEvidence,"取消联合预热");
-        AcceptModal();Check(ConfirmJoint(false)=="xiexu"&&!boardEvidence,"棋位选择不跨局沿用");
+        Check(ConfirmJoint(true)==null&&boardEvidence&&!captureAfterSupply,"取消联合预热");
+        _=Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(()=>{
+            var dialog=OwnedWindows.OfType<Window>().Single();
+            Elements<CheckBox>(dialog).Single(c=>c.Name=="CaptureAfterSupply").IsChecked=true;
+            dialog.DialogResult=true;
+        }));
+        Check(ConfirmJoint(false)=="xiexu"&&captureAfterSupply&&!boardEvidence,"仅本次允许交接采样");
+        AcceptModal();Check(ConfirmJoint(false)=="xiexu"&&!boardEvidence&&!captureAfterSupply,"棋位和采样选择不跨局沿用");
         jointPlan="xiexu";running=true;
         Check(RenderJoint(new(){["state"]="starting"})&&Status.Text=="预热中"&&StartText.Text=="停止等待"
               &&!WaitJoint.IsEnabled&&JointHint.Text.Contains("先不要匹配"),"预热期间不可重复启动");

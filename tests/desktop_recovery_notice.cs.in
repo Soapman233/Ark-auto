@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Collections.Generic;
 using System.Linq;
@@ -72,6 +73,25 @@ public partial class Shell {
     string? jointPlan;
     bool running, stopping, awaitingJoint, busy, closing, preview, lessonActive, failHistory, failStop, failStart, failRefresh;
     bool boardEvidence, squad10, alliance13, reverse, allowPivot, preferReward;
+    bool captureAfterSupply,handoffSampling,endingSample;
+    sealed class SampleControl {
+        public bool permitted;
+        public int samples,stops;
+        public Action? onProgress;
+        public object? TakeCapture(JsonObject status){
+            if(!permitted)return null;
+            permitted=false;
+            return new object();
+        }
+        public void StopSampling()=>stops++;
+        public Task<JsonObject> SampleSupply(Action<int,int> progress,object ticket){
+            samples++;
+            progress(1,220);
+            onProgress?.Invoke();
+            return Task.FromResult(new JsonObject {["saved"]=1,["folder"]="offline",["message"]="采样结束"});
+        }
+    }
+    readonly SampleControl control=new();
     bool Replay=false, CanLesson=false, Guided=false, Equipped=true, CanWaitJoint=true;
     WindowState WindowState=WindowState.Normal;
     TaskbarItemInfo? TaskbarItemInfo;
@@ -466,6 +486,29 @@ public partial class Shell {
             cases.Add(name);
         }
         var complete=Receipt();
+        foreach(var variant in new[]{"normal","off","stopped","user","foreign","pc","preview","closing","wrong-port"}){
+            var ui=new Shell{Device="adb",captureAfterSupply=variant!="off"};
+            ui.StartFixture(true);
+            Check(variant+"/consent",ui.startPayload?["captureAfterSupply"]?.GetValue<bool>()==ui.captureAfterSupply);
+            ui.control.permitted=ui.captureAfterSupply;
+            var row=SupplyRow(variant=="stopped"?"stopped":"error");
+            if(variant=="user")ui.StartClick(ui,new RoutedEventArgs());
+            if(variant=="foreign")row["session"]="other";
+            if(variant=="pc")ui.Device="pc";
+            if(variant=="preview")ui.preview=true;
+            if(variant=="closing")ui.closing=true;
+            if(variant=="wrong-port")ui.port="16416";
+            ui.control.onProgress=()=>{
+                Check("sample/button",ui.busy&&!ui.running&&ui.Start.IsEnabled&&ui.StartText.Text=="停止采样"&&
+                    !ui.calls.Contains("history")&&ui.CoreLine.Text.Contains("已保存 1 张"));
+                ui.StartClick(ui,new RoutedEventArgs());
+                ui.StartClick(ui,new RoutedEventArgs());
+                Check("sample/cancel",!ui.Start.IsEnabled&&ui.control.stops==1&&!ui.calls.Contains("stop"));
+            };
+            ui.Tick(row);
+            ui.Tick(row);
+            Check(variant+"/once",ui.control.samples==(variant=="normal"?1:0)&&!ui.handoffSampling&&!ui.endingSample);
+        }
         foreach(string action in new[]{"start","waitJoint","lesson"}){
             foreach(bool present in new[]{false,true}){
                 var shell=new Shell();

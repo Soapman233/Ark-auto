@@ -180,6 +180,12 @@ public partial class Shell : Window
         StartText.Text=stopping?"正在停止":running?(lessonActive?"停止辅助":awaitingJoint?"停止等待":"停止接管"):busy?"正在读取":Replay?"退出回放":CanLesson?"辅助入门":Guided?"重新读取":!Equipped?"设置引擎目录":"开始任务";
         StartIcon.Text=running?"\uE71A":busy?"\uE895":Replay?"\uE72B":Guided&&!CanLesson?"\uE72C":"\uE768";
         Start.Background=BrushOf(running?"#B13C34":"#0078D4");
+        if(handoffSampling){
+            WaitJoint.Visibility=Visibility.Collapsed;
+            Start.IsEnabled=!endingSample&&!closing;
+            StartIcon.Text="\uE71A";Start.Background=BrushOf("#B13C34");
+            StartText.Text=endingSample?"正在停止":"停止采样";
+        }
         ResumeLive.Visibility=info.Count>0&&!running&&!busy?Visibility.Visible:Visibility.Collapsed;
         ResumeLive.Content=Replay?"退出回放":"重置本局";
     }
@@ -307,6 +313,7 @@ public partial class Shell : Window
         finally {busy=false;Buttons();}
     }
     async void StartClick(object sender,RoutedEventArgs e){
+        if(handoffSampling){StopHandoffSample();return;}
         if(busy||stopping||preview||closing)return;
         if(running){
             stopRequested=stopping=true;Buttons();LampState("正在停止");
@@ -364,6 +371,8 @@ public partial class Shell : Window
         var n=(s["readyRounds"] as JsonArray)?.Count??0;
         return $"{capture}　就绪 {n} 次　超时保护 {s["cutoffs"]??0} 次　重读 {s["recoveries"]??0} 次";
     }
+    // Use the existing dispatcher callback for fast handoff, keeping the timer as fallback.
+    internal void RefreshWorkerExit()=>_=UpdateStatus();
     async Task UpdateStatus(){
         if(!running||closing||updatingStatus)return;
         updatingStatus=true;

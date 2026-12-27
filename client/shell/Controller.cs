@@ -18,6 +18,7 @@ internal sealed partial class Controller
     JsonObject? verified;
     long seen;
     Process? worker;
+    SupplyHandoff? pendingCapture;
     string? session, lockFile;
     bool stopping, probing, launching, briefing;
     internal bool CatalogOnly { get; }
@@ -357,6 +358,7 @@ internal sealed partial class Controller
     }
     JsonObject StartWorker(JsonObject p,JsonObject req)
     {
+        pendingCapture=null;
         if(smoke||!Equipped)throw new InvalidOperationException("当前无法启动接管。");
         // Shared by normal, training and prewarmed starts. Do this before
         // consuming an unlock or creating a session, including on UAC paths.
@@ -393,11 +395,16 @@ internal sealed partial class Controller
             StopPermit.BeforeLaunch(marker,RunDir,approved);
             worker=Process.Start(info)??throw new Exception("控制进程未启动。");
             var started=worker;
+            pendingCapture=SupplyHandoff.Arm(briefing&&p["captureAfterSupply"]?.GetValue<bool>()==true,
+                req,started.Id,approved);
             started.Exited+=(_,_)=>{
                 if(window.Dispatcher.HasShutdownStarted)return;
                 try {window.Dispatcher.BeginInvoke(()=>{
                     if(worker!=started)return;
-                    try {Status();}
+                    try {
+                        Status();
+                        if(window is Shell shell)shell.RefreshWorkerExit();
+                    }
                     catch(Exception e) when(e is IOException or UnauthorizedAccessException) {
                         // Keep ownership until the next poll retries the recovery write.
                     }
@@ -424,6 +431,7 @@ internal sealed partial class Controller
     }
     public void Stop()
     {
+        pendingCapture=null;
         StopSampling();
         StopReview();
         if(worker==null)return;
@@ -450,6 +458,7 @@ internal sealed partial class Controller
         }
         if(session!=null)status=Recovery.CheckSession(status,session);
         if(worker!=null&&exited){
+            if(pendingCapture!=null&&(stopping||worker.ExitCode!=2))pendingCapture=null;
             Restore();
             Recovery.Interrupt(RunDir,status,stopping);
             worker.Dispose();worker=null;
@@ -460,6 +469,13 @@ internal sealed partial class Controller
         if(worker!=null && (stopping||status["message"]==null))
             status["message"]=stopping?"已请求停止，等待进程退出…":briefing?"正在预热，请先不要匹配。":"正在校验整备画面和本局信息…";
         return status;
+    }
+    internal SupplyHandoff? TakeCapture(JsonObject status)
+    {
+        var ticket=pendingCapture;
+        pendingCapture=null;
+        return ticket!=null&&ticket.Session==session&&worker==null&&!stopping&&
+            ticket.Take(status,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())?ticket:null;
     }
     JsonArray History()
     {

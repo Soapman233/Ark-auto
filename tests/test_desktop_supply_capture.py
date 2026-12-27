@@ -1,11 +1,14 @@
-"""Offline capture checks. Neither suite can contact an ADB server."""
+"""Offline capture checks. No test can contact an ADB server."""
+from contextlib import ExitStack
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
+from queue import Queue
 import subprocess
 import sys
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import patch
 
@@ -13,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 APP = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", ROOT)).resolve()
 sys.path.insert(0, str(APP / "tools"))
 import desktop_supply_capture as sample
+import desktop_control
 
 WINDOW = b"  mCurrentFocus=Window{99aa u0 com.hypergryph.arknights/com.u8.sdk.U8UnityContext}\r\n"
 
@@ -146,6 +150,232 @@ class CaptureTests(unittest.TestCase):
         result=run(self.root,self.read)
         self.assertEqual(old.read_bytes(),b"original")
         self.assertEqual(result["saved"],0)
+
+
+class HandoffTests(unittest.TestCase):
+    session = "20261220-121212-a0b1c2"
+    identifier = "ab" * 16
+
+    def setUp(self):
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory())).resolve()
+        self.runs = self.root / "runs/desktop"
+        self.task = self.runs / self.session
+        self.task.mkdir(parents=True)
+        self.marker = self.root / ".runtime/STOP-MUMU"
+        self.marker.parent.mkdir()
+        self.folder = self.runs / "supply-samples" / self.identifier
+        self.commands, self.events = [], []
+        self.clock = Clock()
+        # Never touch the installed task locks, real stdin, user profile or ADB.
+        bind = self.stack.enter_context
+        bind(patch.object(sample, "ROOT", self.root))
+        self.claim = bind(patch.object(desktop_control, "claim"))
+        self.reader = bind(patch.object(sample, "LocalReader", return_value=self.read))
+        self.size = bind(patch.object(sample, "validated_size", return_value=(1280,720)))
+        self.emit = bind(patch.object(sample, "emit", side_effect=self.events.append))
+
+    def read(self, command):
+        self.commands.append(command)
+        if command == sample.FOCUS:
+            return WINDOW
+        self.assertEqual(command, sample.FRAME)
+        return b"offline-frame"
+
+    def guard(self):
+        return sample.handoff_check(self.marker, self.runs, self.session)
+
+    def start(self, confirm, *, auto=True):
+        args = ["desktop_supply_capture.py", self.identifier]
+        if auto:
+            args.extend(["--handoff", self.session])
+        with patch.object(sample.sys, "argv", args), patch.object(sample, "confirmation", side_effect=confirm):
+            sample.main()
+
+    def test_confirmation_rejects_missing_wrong_and_late_consent(self):
+        for value in (b"", b"0", b"yes"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                sample.confirmation(lambda: value)
+        released = Event()
+        def blocked():
+            released.wait(2)
+            return b""
+        try:
+            with self.assertRaises(ValueError):
+                sample.confirmation(blocked, timeout=0)
+        finally:
+            released.set()
+
+    def test_eof_after_confirmation_drops_frame_in_flight(self):
+        pipe = Queue()
+        pipe.put(b"1")
+        self.addCleanup(pipe.put, b"")
+        cancelled = sample.confirmation(pipe.get)
+        self.assertFalse(cancelled.is_set())
+        def close_window(command):
+            if command == sample.FRAME:
+                pipe.put(b"")
+                self.assertTrue(cancelled.wait(2))
+            return self.read(command)
+        result = sample.collect(self.root, self.marker, close_window, cancelled,
+                                self.events.append, clock=self.clock, guard=self.guard())
+        self.assertEqual((result["reads"], result["saved"], result["recorded"]), (1,0,0))
+        self.assertFalse(list(self.root.glob("*.png")))
+
+    def test_permit_only_after_claim_and_before_source(self):
+        self.marker.write_bytes(b"restored")
+        def approve(_):
+            self.claim.assert_called_once()
+            self.reader.assert_not_called()
+            self.assertFalse(self.folder.exists())
+            self.assertEqual(self.events, [dict(awaitingPermit=True, session=self.session, sample=self.identifier)])
+            return self.clock
+        with patch.object(sample, "INTERVAL", 45):
+            self.start(approve)
+        self.assertEqual(self.commands, [sample.FOCUS, sample.FRAME, sample.FOCUS])
+        self.assertEqual(self.events[-1]["saved"], 1)
+        self.assertEqual(self.marker.read_bytes(), b"restored")
+
+    def test_busy_lock_never_requests_permission(self):
+        self.claim.side_effect = RuntimeError("busy")
+        with self.assertRaisesRegex(RuntimeError, "busy"):
+            self.start(lambda _: self.fail("unexpected permit"))
+        self.assertEqual(self.events, [])
+        self.reader.assert_not_called()
+        self.assertFalse(self.folder.exists())
+
+    def test_missing_permit_or_new_marker_during_handshake(self):
+        def decline(_):
+            raise ValueError("declined")
+        with self.assertRaisesRegex(ValueError, "declined"):
+            self.start(decline)
+        def changed(_):
+            self.marker.write_bytes(b"new stop")
+            return self.clock
+        with self.assertRaises(InterruptedError):
+            self.start(changed)
+        self.reader.assert_not_called()
+        self.assertFalse(self.folder.exists())
+        self.assertEqual(self.marker.read_bytes(), b"new stop")
+
+    def test_invalid_session_missing_or_replaced_directory(self):
+        for invalid in ("", "../" + self.session, self.session[:-1], "20261220-121212-aaaaaa"):
+            with self.subTest(session=invalid), self.assertRaises(ValueError):
+                sample.handoff_check(self.marker, self.runs, invalid)
+        verify = self.guard()
+        self.task.rename(self.runs / "old")
+        self.task.mkdir()
+        with self.assertRaises(InterruptedError):
+            verify()
+
+    def test_task_blockers_before_and_after_permit(self):
+        for name in ("STOP", "prior-stop", "prior-stop.superseded"):
+            with self.subTest(name=name):
+                verify = self.guard()
+                path = self.task / name
+                path.touch()
+                with self.assertRaises(InterruptedError):
+                    self.guard()
+                with self.assertRaises(InterruptedError):
+                    verify()
+                path.unlink()
+
+    def test_marker_replaced_with_same_bytes_and_time_or_removed(self):
+        self.marker.write_bytes(b"")
+        before = self.marker.stat()
+        verify = self.guard()
+        new = self.marker.with_name("replacement")
+        new.touch()
+        os.utime(new, ns=(before.st_atime_ns, before.st_mtime_ns))
+        new.replace(self.marker)
+        with self.assertRaises(InterruptedError):
+            verify()
+        verify = self.guard()
+        self.marker.unlink()
+        with self.assertRaises(InterruptedError):
+            verify()
+
+    def test_same_file_same_length_changed_bytes_with_preserved_mtime(self):
+        self.marker.write_bytes(b"old!")
+        before = self.marker.stat()
+        verify = self.guard()
+        self.marker.write_bytes(b"new!")
+        os.utime(self.marker, ns=(before.st_atime_ns, before.st_mtime_ns))
+        after = self.marker.stat()
+        self.assertTrue(os.path.samestat(before, after))
+        self.assertEqual((before.st_size, before.st_mtime_ns), (after.st_size, after.st_mtime_ns))
+        with self.assertRaises(InterruptedError):
+            verify()
+
+    def test_non_file_and_over_limit_markers_never_reach_handshake(self):
+        self.marker.mkdir()
+        with self.assertRaises(InterruptedError):
+            self.start(lambda _: self.fail("unexpected permit"))
+        self.marker.rmdir()
+        self.marker.write_bytes(b"x" * 65536)
+        self.guard()()
+        self.marker.write_bytes(b"x" * 65537)
+        with self.assertRaises(InterruptedError):
+            self.start(lambda _: self.fail("unexpected permit"))
+        self.assertEqual(self.events, [])
+        self.reader.assert_not_called()
+
+    def test_shared_marker_rejected_before_opening_source(self):
+        self.marker.write_bytes(b"old")
+        try:
+            os.link(self.marker, self.root / "alias")
+        except OSError as exc:
+            self.skipTest(f"No hardlink support in temporary directory: {exc.errno}")
+        with self.assertRaises(InterruptedError):
+            self.start(lambda _: self.fail("unexpected permit"))
+        self.assertEqual(self.events, [])
+        self.reader.assert_not_called()
+
+    def test_task_stop_at_frame_validation_prevents_save(self):
+        def stop(_):
+            (self.task / "STOP").touch()
+            return (1280,720)
+        self.size.side_effect = stop
+        self.start(lambda _: self.clock)
+        self.assertEqual(self.commands, [sample.FOCUS, sample.FRAME, sample.FOCUS])
+        self.assertEqual(self.events[-1]["saved"], 0)
+        self.assertFalse(list(self.folder.glob("*.png")))
+        self.assertEqual((self.folder / "frames.jsonl").read_bytes(), b"")
+
+    def assert_interrupted_duplicate(self, interrupt):
+        def validate(_):
+            if self.size.call_count == 2:
+                interrupt()
+            return (1280,720)
+        self.size.side_effect = validate
+        self.start(lambda _: self.clock)
+        self.assertEqual(self.commands, [sample.FOCUS, sample.FRAME, sample.FOCUS] * 2)
+        summary = json.loads((self.folder / "sample.json").read_text(encoding="utf8"))
+        self.assertEqual(summary, self.events[-1])
+        self.assertEqual((summary["reads"], summary["recorded"], summary["saved"]), (2,1,1))
+        rows = (self.folder / "frames.jsonl").read_text(encoding="utf8").splitlines()
+        self.assertEqual([json.loads(line)["index"] for line in rows], [1])
+        self.assertEqual([p.name for p in self.folder.glob("*.png")], ["frame-000.png"])
+        self.assertEqual((self.folder / "frame-000.png").read_bytes(), b"offline-frame")
+
+    def test_task_stop_during_duplicate_validation_skips_second_record(self):
+        self.assert_interrupted_duplicate((self.task / "STOP").touch)
+
+    def test_cancel_during_duplicate_validation_skips_second_record(self):
+        def cancel():
+            self.clock.stopped = True
+        self.assert_interrupted_duplicate(cancel)
+
+    def test_manual_mode_no_handoff_and_preserves_old_marker(self):
+        self.marker.write_bytes(b"manual")
+        (self.task / "STOP").touch()
+        with patch.object(sample, "INTERVAL", 45), patch.object(sample, "handoff_check") as handoff:
+            self.start(lambda _: self.clock, auto=False)
+            handoff.assert_not_called()
+        self.assertFalse(any("awaitingPermit" in row for row in self.events))
+        self.assertEqual(self.events[-1]["saved"], 1)
+        self.assertEqual(self.marker.read_bytes(), b"manual")
 
 
 def replay():

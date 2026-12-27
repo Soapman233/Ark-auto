@@ -52,8 +52,18 @@
     },
     {
       "topic": "多人 标准模拟 杰西卡 莱塔尼亚 抓牌 购买 部署 合成 反售",
-      "text": "40 个训练开局有 8 次可比的强制改购。按卡牌编号复核，7 次后来选择过出售，未见部署指令。未核实卖出到账和最终持有情况。后续对照应先检查可执行的上场或合成计划。",
-      "evidence": "runs/desktop/assessment068/root-next-model/uid_followup.json"
+      "text": "40 个训练开局有 8 次可比的强制改购。重放核实 7 张从手牌卖出，单张买入 3 金、实收 1 金，另 1 张留手。4 局有足时且合法的直接部署机会，卖出当步仍可上场的仅 3 局。",
+      "evidence": "runs/desktop/assessment069/training/summary.json"
+    },
+    {
+      "topic": "多人 四人 标准模拟 杰西卡 莱塔尼亚 折光 反售 部署 成型",
+      "text": "把原定反售改成同一张折光直接上场，3 局均成功部署，随后分别隔 1、1、10 次决策又卖掉。没有一张留到当轮整备结束。不要把部署过算作参战。继续核对就绪时的持有、资金和后续核心空位。",
+      "evidence": "runs/desktop/assessment070/training/summary.json"
+    },
+    {
+      "topic": "多人 四人 标准模拟 杰西卡 莱塔尼亚 折光 部署 反售 保留 就绪 成型",
+      "text": "同 3 局改购折光后保护至本轮就绪，3 次进入战斗记录，只有 1 次当轮实际攻击。原售、只部署、保留三组均主线 3 胜、末轮成型 1 局。保留后成型一增一减，应核对后续核心空位及被替代的干员，不能仅按核心数加分。没有新开局或实机验证。",
+      "evidence": "runs/desktop/assessment070/training/retention/summary.json"
     }
   ],
   "lessons": [

@@ -98,6 +98,46 @@ class JointReview(unittest.TestCase):
         with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
             self.check_current_review("v0.6.9")
 
+    def test_070_worker_tail_loss_preserves_verified_command_identity(self):
+        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
+                patch.object(sys.modules[__name__], "NAMES", NAMES + ["20261226-040000-000004"]):
+            self.check_current_review("v0.7.0")
+
+    def check_worker_tail(self, root, version, build):
+        first = root/NAMES[0]
+        log = "live/alpha-ark/game00/decisions.jsonl"
+        status = json.loads((first/"status.json").read_bytes())
+        original = list(map(json.loads, (first/log).read_bytes().splitlines()))
+        second = root/NAMES[1]/log
+        other = list(map(json.loads, second.read_bytes().splitlines()))
+        other[2]["commandId"] = original[2]["commandId"]
+        second.write_text("".join(json.dumps(r)+"\n" for r in other), encoding="utf8")
+        for stop in (False, True):
+            rows = original
+            if stop:
+                rows = original[:7] + [dict(t=original[6]["t"]+1, mode="auto", round=2,
+                                           decision="operator observed roster", screen="prep")]
+                status.update(state="stopped", round=2, actions=3, readyRounds=[1, 2],
+                              timedReady=2, earlyReady=1, styleStats=fixture.synthetic_style_rows(rows))
+                for field in ("outcome", "passedRounds"):
+                    status.pop(field)
+            (first/log).write_text("".join(json.dumps(r)+"\n" for r in rows), encoding="utf8")
+            worker = [json.dumps({k:r[k] for k in WORKER_FIELDS if k in r})+"\n" for r in rows[:-1]]
+            for change in ("tail", "replay", "unknown", "wrongBuild", "otherDevice", "gap"):
+                with self.subTest(stop=stop, change=change):
+                    override = {"replay":dict(replay=True), "unknown":dict(pid=None),
+                                "wrongBuild":dict(buildId="B"*16), "otherDevice":dict(device="pc")}
+                    (first/"status.json").write_text(json.dumps(dict(status, **override.get(change, {}))),
+                                                     encoding="utf8")
+                    projection = worker[:2]+worker[3:] if change == "gap" else worker
+                    (first/"worker.log").write_text("".join(projection), encoding="utf8")
+                    result = progress.assess(root, version, build, check_entry=True)
+                    self.assertEqual(result["reviewCandidate"], change != "tail", result)
+                    self.assertEqual(result["lastSessions"], NAMES[2:] if change == "tail" else NAMES[1:])
+                    if change == "tail":
+                        self.assertIn("workerMismatch", result["failures"][0]["flags"])
+                        self.assertIn("reusedCommand", result["failures"][1]["flags"])
+
     def check_current_review(self, version):
         with TemporaryDirectory() as tmp, patch.object(fixture, "MULTI", "mode_multi_funny"):
             root = Path(tmp)
@@ -113,21 +153,21 @@ class JointReview(unittest.TestCase):
                 status = json.loads((folder/"status.json").read_bytes())
                 status.update(clientVersion=version, buildId=build, modeId=fixture.MULTI, supplyPicks=0,
                               supplyHandoffs=0, minReadyMarginSec=2.5)
-                if version in ("v0.6.7", "v0.6.8", "v0.6.9"):
+                if version in ("v0.6.7", "v0.6.8", "v0.6.9", "v0.7.0"):
                     status.update(style=request["style"],requestedStyle=request["style"],styleFallbackReason=None)
                 (folder/"status.json").write_text(json.dumps(status), encoding="utf8")
                 path = folder/"live/alpha-ark/game00/decisions.jsonl"
                 rows = [json.loads(line) for line in path.read_bytes().splitlines()]
-                if version in ("v0.6.7", "v0.6.8", "v0.6.9"):
+                if version in ("v0.6.7", "v0.6.8", "v0.6.9", "v0.7.0"):
                     rows[0]["action"].update(incompleteBonds=[],styleSelection=dict(
                         requested=request["style"],chosen=request["style"],reason=None))
-                if version == "v0.6.9":
+                if version in ("v0.6.9", "v0.7.0"):
                     status.update(start="jointBriefing", waitingBriefing=False)
                     rows[0]["screen"] = "briefing"
                     for index, row in enumerate(rows):
                         if "commandId" in row:
                             row["commandId"] = f"{NAMES.index(name):012x}40008000{index:012x}"
-                if version in ("v0.6.8", "v0.6.9"):
+                if version in ("v0.6.8", "v0.6.9", "v0.7.0"):
                     status.update(styleStats=fixture.synthetic_style_rows(rows))
                     (folder/"status.json").write_text(json.dumps(status), encoding="utf8")
                 # ClickReady is 1 second into R1's 2-second Ready, with 3500 ms
@@ -143,6 +183,8 @@ class JointReview(unittest.TestCase):
             clean = progress.assess(root, version, build, check_entry=True)
             self.assertTrue(clean["reviewCandidate"], clean)
             self.assertEqual(clean["readySummary"]["leastMargin"]["marginSec"], 2.5)
+            if version == "v0.7.0":
+                return self.check_worker_tail(root, version, build)
             if version == "v0.6.9":
                 path = root/NAMES[1]/"live/alpha-ark/game00/decisions.jsonl"
                 rows = list(map(json.loads, path.read_bytes().splitlines()))
