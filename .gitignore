@@ -34,6 +34,10 @@ dist/
 *.har
 *.mp4
 *.webm
+*.avi
+*.mkv
+*.mov
+*.m4v
 *.zip
 *.exe
 *.dll
