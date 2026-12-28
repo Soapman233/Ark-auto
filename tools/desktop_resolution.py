@@ -48,11 +48,35 @@ def merge_window(index, view, track, category):
     return dict(slot=index, reason=reason, tier=tier, base=base, price=cost)
 
 
+def _full_board_with_substitute(command, own, track):
+    """Check only what is visible before withdrawal. The next choice is unknown."""
+    to = command.get("to") or {}
+    uid, index = command.get("uid"), to.get("idx")
+    board, hand = own.get("board"), own.get("hand")
+    count, cap = own.get("deployCount"), own.get("deployCap")
+    if (to.get("area") != "hand" or type(uid) is not int or type(index) is not int
+            or type(count) is not int or type(cap) is not int or count != cap or count <= 0
+            or own.get("canReady") is not True or not isinstance(board, list)
+            or not isinstance(hand, list) or not 0 <= index < len(hand) or hand[index] is not None):
+        return False
+    if track is not None:
+        deployed = getattr(track, "deployed_chess_count", None)
+        if not callable(deployed) or type(actual := deployed()) is not int or actual != count:
+            return False
+    active = [p.get("uid") for p in board if isinstance(p, dict) and p.get("kind") == "chess"]
+    if (len(active) != count or not all(type(v) is int for v in active)
+            or len(set(active)) != count or uid not in active
+            or any(isinstance(p, dict) and p.get("uid") == uid for p in hand)):
+        return False
+    return any(isinstance(p, dict) and p.get("kind") == "chess"
+               and type(p.get("uid")) is int and p["uid"] not in active for p in hand)
+
+
 class JointClock(PrepClock):
     def __init__(self, *, pc=False):
         super().__init__()
         self.pc = pc
-        self.last_window = self.last_sale = None
+        self.last_window = self.last_sale = self.last_roster = None
 
     def _sale(self, command, view, reserve, boss):
         # Cold limits include the next decision, not just the sale animation.
@@ -79,7 +103,7 @@ class JointClock(PrepClock):
         return reserve
 
     def reserve(self, command, seconds, *, rnd, boss, view=None, track=None):
-        self.last_window = self.last_sale = None
+        self.last_window = self.last_sale = self.last_roster = None
         base = super().reserve(command, seconds, rnd=rnd, boss=boss, view=view, track=track)
         if self._pending and command.get("name") in ("move","g.move"):
             # Largest measured intervals through the next command were 3.28 s
@@ -87,15 +111,24 @@ class JointClock(PrepClock):
             # add two bounded observations. Never reduce the learned allowance.
             own = (view or {}).get("self") or {}
             to = command.get("to") or {}
-            if (to.get("area") == "board" and type(command.get("uid")) is int
+            floor = 26 if boss else 12
+            cold = 4.2 if self.pc else 3.5
+            if _full_board_with_substitute(command, own, track):
+                # Both legs feed the same move history. Budget the slower leg
+                # twice and leave one HUD tick for the ordinary deployment check.
+                leg = round(max(base - floor, cold if boss else cold + 1), 1)
+                tick = 0 if boss else 1
+                base = round(floor + 2 * leg + tick, 1)
+                self.last_roster = dict(uid=command["uid"], count=own["deployCount"],
+                                        legSec=leg, hudSec=tick, reserveSec=base)
+            elif (to.get("area") == "board" and type(command.get("uid")) is int
                     and any(p and p.get("kind") == "chess" and p.get("uid") == command["uid"]
                             for p in own.get("hand") or ())):
                 empty = not any((v.get("row"),v.get("col")) == (to.get("row"),to.get("col"))
                                 for v in own.get("board") or ())
-                cold = 4.2 if self.pc else 3.5
                 if not boss and empty:
-                    cold = 5.2 if self.pc else 4.5
-                base = max(base,round((26 if boss else 12)+cold,1))
+                    cold += 1
+                base = max(base,round(floor+cold,1))
         if self.pc and self._pending and self._pending[1]=="sell":
             return self._sale(command, view, base, boss)
         if command.get("name") == "buy" and self._pending and track is not None:

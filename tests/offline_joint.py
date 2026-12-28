@@ -9,6 +9,8 @@ import unittest
 # modules load recorded matches, media, native libraries or engine catalogs.
 SUITES = {
     "joint": ["UnresolvedRankTests", "JointBudgetTests"],
+    "roster_window": ["RosterTests"],
+    "shop_copy": ["CopyTests"],
     "rescan_budget": ["RescanBudgetTests"],
     "scan_window": ["PcScanTests"],
     "sequence57": ["SequenceTests"],
@@ -126,6 +128,9 @@ SUITES = {
         "test_timing_budget_and_unconfirmed_status_cannot_pass",
         "test_unsent_handoff_counts_ready_but_never_counts_the_failed_move",
         "test_unsent_recovery_binds_ready_clock_to_second_frame_and_mode",
+        "test_unsent_after_withdrawal_uses_actual_slot_and_preserves_other_hand",
+        "test_unsent_verified_board_requires_current_round_and_integer_count",
+        "test_successful_deployment_cannot_also_be_unsent_or_in_hand",
         "test_unsent_recovery_rejects_impossible_initial_clock",
         "test_verified_recovery_receipt_requires_same_round_board_and_device",
     ],
@@ -142,7 +147,7 @@ def main():
               "test_ark_standard_fit.StandardFit"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 363)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 379)
 
 
 if __name__ == "__main__":

@@ -469,6 +469,26 @@ class RecoveryTests(unittest.TestCase):
                 self.force_rescan(app, app.track.hand[8].id)
                 self.assertEqual(repeats_paid(app, app.observed, 2), not unsent)
 
+    def test_paid_copy_reserves_decision_balance_and_drops_revoked_no_input(self):
+        app, _, _ = self.paid_rescan()
+        # A later command has its own budget, independent of the interrupted tap.
+        app.observed["self"]["funds"] = app.model_state["self"]["funds"] = 5
+
+        def native(tasker, reader, slot, **kwargs):
+            ticket = reader._shop_copy
+            self.assertIs(ticket.owner, app)
+            self.assertEqual((ticket.slot, ticket.funds), (2, 5))
+            self.assertNotIn(slot, app._shop_copies)
+            ticket.revoked = True
+            raise recovery._NoPurchaseInput()
+
+        with patch("harness.screen.shop.buy_slot", side_effect=native):
+            with self.assertRaises(recovery._NoPurchaseInput):
+                app._buy(ACT["BUY"]+2, app.model_state, slot=2)
+        self.assertFalse(hasattr(app.reader, "_shop_copy"))
+        self.assertNotIn(2, app._shop_copies)
+        self.assertTrue(repeats_paid(app, app.model_state, 2))
+
     def test_paid_copy_only_no_input_can_preserve_unchanged_quote(self):
         for fault in ("unsent", "repriced", "rescan", "round", "selected", "uncertain", "gain"):
             with self.subTest(fault=fault):

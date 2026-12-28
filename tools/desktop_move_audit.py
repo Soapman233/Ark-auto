@@ -120,6 +120,8 @@ def _source_proof(p, mode, ident, index, uid, tile, count, before, limit):
 
 def _proof(row, index, uid, tile, direction, strict, require_hud, require_source):
     p = _obj(row.get("moveProof"))
+    if "noInput" in p:
+        raise _MissingProof
     expected = dict(round=row["round"], observedRound=row["round"], sourceIndex=index, uid=uid,
                     row=tile[0], col=tile[1], dir=direction, guarded=True, gesture=True)
     state = row["state"]
@@ -265,10 +267,13 @@ def _follow_up(row, following, move):
     This catches a tracker that silently rejected a successful gesture. The
     next view can be cached, so it cannot replace a native postflight check.
     """
-    if (not following or following.get("decision") != "prep" or following.get("round") != row["round"]
-            or not _obj(following.get("state")).get("self")):
+    if not following or following.get("round") != row["round"]:
         return
-    before, after = row["state"]["self"], following["state"]["self"]
+    recovery = (move.op == "bench" and following.get("decision") == "prep recovery"
+                and _obj(following.get("result")).get("reason") == "deployment_not_sent")
+    if not recovery and (following.get("decision") != "prep" or not _obj(following.get("state")).get("self")):
+        return
+    before = row["state"]["self"]
     rec = row["result"]
     uid = row["command"]["uid"]
     if move.swap or move.op == "deploy":
@@ -277,6 +282,23 @@ def _follow_up(row, following, move):
         piece = next(p for p in before["board"] if p["uid"] == uid)
     if piece["kind"] != "chess":
         return
+    if recovery:
+        # No new model view is logged on this path. Reconstruct the source
+        # from the *actual* withdrawal slot, not the policy's requested slot.
+        # A different operator already in hand is also a legal replacement.
+        proof = following["result"]["moveProof"]
+        index = _number(proof["sourceIndex"])
+        source = piece if index == rec["handSlot"] else before["hand"][index]
+        count = _number(before["deployCount"], 1)
+        _check(source and source["kind"] == "chess" and source["id"] == proof["id"]
+               and source["uid"] == _number(proof["uid"], 1)
+               and count == sum(p["kind"] == "chess" for p in before["board"])
+               and _number(proof["count"], 1) == count - 1
+               and _number(proof["cap"], 1) == _number(before["deployCap"], 1)
+               and proof["stage"] == rec["stageId"]
+               and proof["modeId"] == row["state"]["config"]["modeId"])
+        return
+    after = following["state"]["self"]
     change = 0 if move.swap or move.op == "move" else (1 if move.op == "deploy" else -1)
     _check(_number(after["deployCount"]) == _number(before["deployCount"]) + change)
     if move.op == "bench":
@@ -285,6 +307,8 @@ def _follow_up(row, following, move):
     else:
         target = next(p for p in after["board"] if _tile(p) == _tile(rec))
         _check(target["dir"] == rec["facing"])
+        if move.op == "deploy" and "hand" in after:
+            _check(not any(p and p["uid"] == piece["uid"] for p in after["hand"]))
     _check(_number(target["uid"], 1) == piece["uid"] and target["id"] == piece["id"])
 
 
@@ -482,6 +506,14 @@ def move_audit(rows, folder, pid, zone, device, *, require_proof=True, require_h
             if direct:
                 following = next((r for r in rows[i+1:] if r.get("decision") in
                                   ("prep", "prep start", "holdings refresh", "prep recovery", "stop")), None)
+                if following and following.get("decision") == "prep recovery":
+                    # Ready logs its own start before the enclosing recovery.
+                    # Never carry a hand across another action or a rescan.
+                    j = i + 1
+                    if rows[j].get("decision") == "starting battle" and rows[j].get("round") == rnd:
+                        j += 1
+                    if rows[j] is not following:
+                        following = None
                 _follow_up(row, following, moves[0])
         except _MissingProof:
             flags[rnd].add("moveProof")

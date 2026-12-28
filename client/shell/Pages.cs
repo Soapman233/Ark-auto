@@ -384,6 +384,12 @@ public partial class Shell
                 return "历史补给回执待核对，请查看该局记录。";
             prefix="历史提示 · 当时已停止接管\n";
         }
+        if(prefix.Length==0&&ReportText(record,"mode")=="joint"){
+            if(state=="unknown")return "未收到结束回执。请核对本局记录，勿按旧提示操作。";
+            if(PlainStop(record))return StopDetails(record);
+            if(state=="error"&&record["stopReason"]==null&&PreparationError(message) is {Length:>0} warning)
+                return warning;
+        }
         if(state!="done"&&prefix.Length==0)return message;
         if(state=="done"&&ReportText(record,"outcome") is not ("completed" or "interrupted" or "unknown"))
             message="结算结果待核对，请查看本局记录。";
@@ -433,11 +439,11 @@ public partial class Shell
             if(SessionMetrics(r) is { Length: >0 } metrics)panel.Children.Add(Label(metrics,12,false,"Muted",4));
             if(ReverseMetrics(r) is {Length:>0} trading)panel.Children.Add(Label(trading,13,false,"Text",4));
             if(r["mode"]?.ToString()=="joint"&&r["readyRounds"]!=null)
-                panel.Children.Add(Label($"预留时间就绪 {r["earlyReady"]??0} 次　核心保护 {r["protected"]??0} 次",12,false,"Muted",4));
+                panel.Children.Add(Label($"预留时间转就绪 {r["earlyReady"]??0} 次　核心保护 {r["protected"]??0} 次",12,false,"Muted",4));
             if(r["mode"]?.ToString()=="joint"&&r["earlyLayout"]!=null)
                 panel.Children.Add(Label($"提前结束购物并就绪 {r["earlyLayout"]} 次　其中完成短布阵 {r["shortLayouts"]??0} 次",12,false,"Muted",4));
             if(r["mode"]?.ToString()=="joint"&&r["handGuardReady"]!=null)
-                panel.Children.Add(Label($"满手牌保护后确认就绪 {r["handGuardReady"]} 次，已计入预留时间就绪",12,false,"Muted",4));
+                panel.Children.Add(Label($"满手牌保护后确认就绪 {r["handGuardReady"]} 次，已计入预留时间转就绪",12,false,"Muted",4));
             if(r["mode"]?.ToString()=="joint"&&r["candidateChanges"]!=null)
                 panel.Children.Add(Label($"避开投机骰子 {r["candidateChanges"]} 次　连锁奖励加时预留 {r["mergeWindows"]??0} 次",12,false,"Muted",4));
             if(r["mode"]?.ToString()=="joint"){
@@ -454,11 +460,11 @@ public partial class Shell
                 if(r["openingMoves"]!=null)
                     panel.Children.Add(Label($"时间不足时优先部署首名干员 {r["openingMoves"]} 次",12,false,"Muted",4));
                 if(r["shopInterruptions"]!=null)
-                    panel.Children.Add(Label($"选卡未确认 {r["shopInterruptions"]} 次　完整重读 {r["shopReconciled"]??0} 次",12,false,"Muted",4));
+                    panel.Children.Add(Label($"选卡未确认 {r["shopInterruptions"]} 次　完整重读 {r["shopReconciled"]??0} 次。重读不代表已扣款或到账。",12,false,"Muted",4));
                 if(r["verifiedDeployments"]!=null || r["unverifiedDeployments"]!=null)
-                    panel.Children.Add(Label($"空位部署核实 {r["verifiedDeployments"]??0} 次　未核实 {r["unverifiedDeployments"]??0} 次",12,false,r["unverifiedDeployments"]==null?"Muted":"Warning",4));
+                    panel.Children.Add(Label($"本局空位部署核实 {r["verifiedDeployments"]??0} 次　未核实 {r["unverifiedDeployments"]??0} 次。换人结果请另核对。",12,false,r["unverifiedDeployments"]==null?"Muted":"Warning",4));
                 if(r["keptRosterReady"]!=null)
-                    panel.Children.Add(Label($"部署前停止拖动，复核人数后保留阵容就绪 {r["keptRosterReady"]} 次",12,false,"Warning",4));
+                    panel.Children.Add(Label($"未拖动手牌，核对人数后按当时在场阵容就绪 {r["keptRosterReady"]} 次",12,false,"Warning",4));
                 if(r["facingConflicts"]!=null)
                     panel.Children.Add(Label($"朝向变化 {r["facingConflicts"]} 次　跳过移动或调阵 {r["facingBlocked"]??0} 次",12,false,"Warning",4));
                 if(r["readTiming"] is JsonObject timing)

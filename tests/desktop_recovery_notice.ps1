@@ -95,6 +95,74 @@ $members.Add(@'
         return checks.ToArray();
     }
 '@)
+$members.Add(@'
+    public static string[] RunPreparationTests(){
+        var checks=new List<string>();
+        void Check(string key,bool ok){
+            if(!ok)throw new Exception("preparation/"+key);
+            checks.Add("preparation/"+key);
+        }
+        const string stopped="已收到停止请求";
+        const string swap="已发送手势，未核实同回合手牌移出、目标干员及场上人数";
+        const string blocked="已阻止重复点选未确认的商店卡牌";
+        const string popup="Purchase confirmation did not open for engine slot 2; no confirmation sent";
+        foreach(var (name,error,tip) in new[]{("swap",swap,"勿重复拖动"),("blocked",blocked,"勿重复购买"),
+                                                ("popup",popup,"勿重复购买")}){
+            var ui=SupplyWindow();
+            var row=SupplyRow("error",error,true);
+            row["verifiedDeployments"]=1;
+            row["unverifiedDeployments"]=1;
+            ui.Tick(row);
+            Check(name+"/wait",ui.running&&ui.lamp=="等待退出"&&!ui.Desc.Text.Contains(tip));
+            row["active"]=false;
+            string before=row.ToJsonString();
+            ui.Tick(row);
+            Check(name+"/exit",!ui.running&&ui.lamp=="请接手"&&ui.Desc.Text.Contains(tip)&&
+                ui.entries.Contains("错误详情　"+error)&&ui.control.samples==0&&ui.closes==0);
+            Check(name+"/history",HistoryNotice(HistoryRow(row)).Contains(tip)&&before==row.ToJsonString());
+        }
+        foreach(var (key,value) in new (string,JsonNode?)[]{("one",1),("zero",0),("negative",-1),
+                ("string","1"),("flag",true),("missing",null)}){
+            var row=SupplyRow("stopped",stopped);
+            if(value!=null)row["shopInterruptions"]=value;
+            row["shopReconciled"]=1;
+            var ui=SupplyWindow(early:row);
+            Check("stop/"+key,ui.lamp=="已停止"&&ui.Desc.Text.Contains("不会自动恢复")&&
+                ui.Desc.Text.Contains("勿重复购买")==(key=="one")&&
+                HistoryNotice(HistoryRow(row)).Contains("勿重复购买")==(key=="one"));
+        }
+        foreach(var (name,text,expected) in new[]{
+            ("rescan","棋盘、手牌和道具已核对，继续整备","购卡结果仍需核对"),
+            ("guard","已阻止重复购卡并就绪","本回合已就绪"),
+            ("facing","调阵方向未确认，重新读取棋盘","请勿重复拖动")}){
+            var ui=SupplyWindow();
+            var row=SupplyRow("running",text,true);
+            ui.Tick(row);
+            ui.Tick(row);
+            Check(name+"/progress",ui.running&&ui.entries.Count(t=>t.Contains(expected))==1&&Val(row,"message")==text);
+            var old=HistoryRow(row);old["state"]="unknown";
+            Check(name+"/unknown",HistoryNotice(old).Contains("未收到结束回执")&&!HistoryNotice(old).Contains(text));
+        }
+        foreach(string state in new[]{"running","done","error","interrupted","unknown","stopped"}){
+            var row=Receipt(state);
+            row["reverseSummary"]="倒转购入 · 诗怀雅";
+            row["reverseTrades"]=2;
+            var summary=ReverseMetrics(row);
+            bool plan=state is "running" or "done";
+            Check("reverse/"+state,summary.Contains("已核实 2 次")&&
+                  summary.Contains("倒转购入")==plan&&summary.Contains("勿重复买卖")!=plan);
+        }
+        var stale=SupplyRow("error",swap);stale["session"]="previous";
+        var other=SupplyWindow();other.Tick(stale);
+        Check("wrong-session",!other.Desc.Text.Contains("勿重复拖动"));
+        var solo=Receipt("stopped",stopped);solo["shopInterruptions"]=1;
+        Check("solo",!Decide(solo).Advice.Contains("勿重复购买")&&HistoryNotice(solo)==stopped);
+        var supply=SupplyRow();supply["shopInterruptions"]=1;
+        var handoff=SupplyWindow(early:supply);
+        Check("supply",handoff.Desc.Text.Contains("请手动选择道具")&&!handoff.Desc.Text.Contains("勿重复购买"));
+        return checks.ToArray();
+    }
+'@)
 $code = $fixture.Replace('// INSERT_SHELL_METHODS', ($members -join [Environment]::NewLine))
 $trees = [SyntaxTree[]]@([CSharpSyntaxTree]::ParseText($code))
 $refs = [List[MetadataReference]]::new()
@@ -114,6 +182,7 @@ try {
     $type = [Reflection.Assembly]::Load($buffer.ToArray()).GetType('ArkAuto.Shell')
     $cases = $type.GetMethod('RunTests').Invoke($null,$null)
     $cases += $type.GetMethod('RunAttachTests').Invoke($null,$null)
+    $cases += $type.GetMethod('RunPreparationTests').Invoke($null,$null)
 } finally {
     $buffer.Dispose()
 }

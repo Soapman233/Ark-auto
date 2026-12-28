@@ -53,9 +53,21 @@ public partial class Shell
     const string SupplyAdvice="队友选择时请等待。轮到自己且确认尚未提交时，请手动选择道具并确认到账。\n已提交或无法确定时请勿补点，勿重复提交。";
     const string StoppedAdvice="已停止接管，不会自动恢复。请核对游戏画面和最后一次操作，勿重复操作。";
     const string PreviousSupply="\n停止前记录（仅供核对）　";
+    const string PurchaseAdvice="购卡结果待核对。请先检查资金、手牌和确认框，勿重复购买。";
     static bool RequestedStop(string text)=>text is "已收到停止请求" or "已按请求停止。";
     static bool PlainStop(JsonObject row)=>ReportText(row,"state")=="stopped"&&
         RequestedStop(ReportText(row,"message"))&&row["stopReason"]==null;
+    static string StopDetails(JsonObject row)=>
+        ReportText(row,"mode")=="joint"&&row["shopInterruptions"] is JsonValue n&&n.TryGetValue<int>(out var count)&&count>0
+            ?StoppedAdvice+"\n本局有选卡未确认记录。请核对余额、手牌和确认框，勿重复购买。"
+            :StoppedAdvice;
+    static string PreparationError(string message)=>message switch {
+        "已阻止重复点选未确认的商店卡牌"=>"已阻止重复选卡。请核对余额、手牌和确认框，勿重复购买。",
+        "已发送手势，未核实同回合手牌移出、目标干员及场上人数"=>
+            "已发送部署手势，结果未确认。请核对场上干员、空位和手牌，勿重复拖动。",
+        _ when message.StartsWith("Purchase confirmation did not open",StringComparison.Ordinal)=>PurchaseAdvice,
+        _=>""
+    };
     bool CurrentRun(JsonObject row)=>MatchesRun(row,runSession,runDevice,runMode,Program.Version,Program.BuildId(packageRoot));
     // These older errors name the screen, but establish neither turn nor submission.
     static bool LegacySupply(string text)=>text is "Timed out waiting for the next screen after equipmentSelection"
@@ -151,7 +163,7 @@ public partial class Shell
             return ("待核对","结算回执与本次任务无法核对。"+review,false);
         if((state=="stopped"||s["stopReason"]!=null)&&!MatchesRun(s,session,device,mode,version,buildId))
             return ("待核对","无法核实本次任务的停止回执。"+review,false);
-        if(PlainStop(s))return ("已停止",StoppedAdvice,false);
+        if(PlainStop(s))return ("已停止",StopDetails(s),false);
         if(stopping&&state=="stopped"&&reason.Length>0&&s["stopReason"]==null)
             return ("已停止",StoppedAdvice+"\n停止原因　"+reason,false);
         if(state is not ("done" or "stopped" or "error"))
@@ -168,13 +180,16 @@ public partial class Shell
                 _=>("待核对","结算结果无法确认。"+review,false)
             };
         }
+        if(state=="error"&&mode=="joint"&&MatchesRun(s,session,device,mode,version,buildId)&&
+           PreparationError(reason) is {Length:>0} warning)
+            return ("请接手",warning,false);
         return (state,reason) switch {
             ("stopped","游戏窗口已失焦或变更，已停止")=>("请接手","游戏已失焦或窗口已变更。请核对原窗口和最后一次操作，勿重复点击。"+read,false),
             ("stopped" or "error","模拟器当前前台不是官服明日方舟，已停止")=>("请接手","模拟器前台已变化。请先核对原窗口和本局画面，勿重复操作。"+read,false),
             ("error","等待开局超时，未提交匹配")=>("等待超时","助手已停止等待。请核对是否已手动匹配，勿重复匹配。",false),
             ("error","Ready round changed or unreadable")=>("请接手","未核实本回合就绪。请查看倒计时和就绪状态，勿重复点击。",false),
             ("error",_) when reason.StartsWith("Purchase confirmation did not open",StringComparison.Ordinal)=>
-                ("请接手","购卡结果待核对。请先检查资金、手牌和确认框，勿重复购买。",false),
+                ("请接手",PurchaseAdvice,false),
             _=>("请接手","接管已结束。"+review+read,false)
         };
     }

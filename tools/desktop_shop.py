@@ -65,6 +65,43 @@ def _shop_window(order, frame, popup):
 
 
 def _joint_target(shop, order, frame, current_round, level, funds, position, *, popup=False):
+    ticket = getattr(order, "_shop_copy", None)
+    if ticket is None:
+        return _joint_offer(shop, order, frame, current_round, level, funds, position, popup)
+    try:
+        if (ticket.matches(order, level, funds)
+                and _joint_offer(shop, order, frame, current_round, level, funds, position, popup)
+                and _original_offer(shop, order.reader, frame, level, position, ticket)):
+            return True
+    except (KeyError, AttributeError, IndexError, TypeError, ValueError, RuntimeError):
+        pass
+    # No retry on this task, including a clean frame after an ambiguous read.
+    ticket.revoked = order._shop_blocked = True
+    return False
+
+
+def _original_offer(shop, reader, frame, level, target, ticket):
+    """Independently verify the unresolved slot on this same selection or popup frame."""
+    mode = reader.read_mode(frame)
+    positions = reader.shop_positions(mode, level)
+    origin, = [p for p in positions if p["engineIndex"] == ticket.prior[3]]
+    chosen, = [p for p in positions if p["engineIndex"] == ticket.slot]
+    if (chosen != target or origin["screenIndex"] == target["screenIndex"]
+            or origin["kind"] != ticket.original[0] or not origin.get("soldROI")
+            or shop.shop_confirm_box(frame, origin)):
+        return False
+    name = _text(frame.rows("Screen.ShopCardName", roi=origin["nameROI"]))
+    choices = reader.offer_names.get(name, ())
+    # The native reader may substitute a catalog price. Require the visible badge.
+    if (not name or len(choices) != 1 or choices[0][0] != ticket.original[1]
+            or _text(frame.rows("Screen.ShopCardPrice", roi=origin["priceROI"])) != str(ticket.original[2])):
+        return False
+    card = reader.read_shop_slot(frame, origin, paid_mode=mode)
+    return bool(card and card.get("sold") is False and type(card.get("price")) is int
+                and (card.get("kind"), card.get("id"), card["price"]) == ticket.original)
+
+
+def _joint_offer(shop, order, frame, current_round, level, funds, position, popup):
     # Native shop_status may substitute the expected round and a cached level.
     # Require the HUD itself before opening any joint card.
     reward = order.reward_kind is not None
@@ -143,6 +180,8 @@ def _install(shop):
 
     class Confirmation:
         def analyze(self, context, argv):
+            if getattr(self, "_copy_closed", False):
+                return None
             kind = json.loads(argv.custom_recognition_param)
             if kind == _BLOCKED:
                 # Only a permanently revoked order gets a passive StopTask.
@@ -278,6 +317,12 @@ def _install(shop):
                                        pre_delay=0, post_delay=0, max_hit=1),
                         _POPUP: {"recognition": "Custom", "custom_recognition": "ArkShopBuy",
                                  "custom_recognition_param": _POPUP}}
+            ticket = getattr(order.reader, "_shop_copy", None)
+            if ticket is not None:
+                if ticket.order is not None:
+                    raise RuntimeError("已阻止重复点选未确认的商店卡牌")
+                ticket.order = order
+                order._shop_copy = ticket
             order._shop_owner = owner
             try:
                 result = task(tasker, entry, override)
@@ -291,6 +336,11 @@ def _install(shop):
                 return result
             finally:
                 order._shop_owner = None
+                if ticket is not None:
+                    # _shop_blocked is evidence of an actual rejected recognition.
+                    # A normal return or a timeout does not establish that fact.
+                    order._copy_closed = True
+                    del order._shop_copy
         return task(tasker, entry, override)
 
     shop.run_task = guarded_task

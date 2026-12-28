@@ -226,6 +226,39 @@ def _same_shop(state, view, level):
             and level == state.shop_level and _paid(view, level))
 
 
+class _CopyPurchase:
+    """One exception to the unresolved-card block, scoped to a single native order."""
+
+    def __init__(self, live, view, prior, copies, index, quote):
+        self.owner, self.turn, self.actions = live, _shop_turn(live.state), live.state.actions
+        self.prior, self.original = prior, _quote(view, prior[3])
+        self.copies, self.slot, self.quote = copies, index, quote
+        # The new decision may follow a legitimate balance change or refund.
+        self.funds = view["self"].get("funds")
+        self.order = None
+        self.revoked = False
+
+    def matches(self, order, level, funds):
+        live = self.owner
+        if (self.revoked or self.order is not order or order._shop_owner is not live
+                or live.tasker.screen_recognizers.desktop_wait_owner is not live
+                or order.reader is not live.reader or live.reader._shop_copy is not self
+                or _shop_turn(live.state) != self.turn or live.state.actions != self.actions
+                or live._unconfirmed_card != self.prior or live._shop_rescan is not None
+                or live._shop_copies is not self.copies or self.slot in self.copies
+                or order.reward_kind is not None or order.slot != self.slot
+                or order.expected_id != self.prior[4] or order.expected_price != self.quote[2]
+                or order.expected_round != self.prior[1] or type(level) is not int or level != self.prior[2]
+                or type(self.funds) is not int or funds != self.funds):
+            return False
+        for view in (live.observed, live.model_state):
+            cash = view["self"].get("funds")
+            if (type(cash) is not int or cash != self.funds or not _same_shop(live.state, view, level)
+                    or _quote(view, self.prior[3]) != self.original or _quote(view, self.slot) != self.quote):
+                return False
+        return True
+
+
 def _refresh_proof(live, receipt):
     """The native after.funds is an estimate. Bind it to the next full shop read."""
     state, row, view = live.state, live.row, live.observed
@@ -588,18 +621,29 @@ class ShopRecovery:
         # Reserve this specific listing before entering native input. Submitted,
         # sold and ambiguous failures all consume it, even on a stale re-read.
         copies = getattr(self, "_shop_copies", {})
-        quote = copies.pop(index, None)
+        quote = copies.get(index)
+        ticket = None
+        reader = self.reader
+        if quote and quote == _quote(st, index) and quote[1] == prior[4]:
+            if getattr(reader, "_shop_copy", None) is not None:
+                raise RuntimeError("已阻止重复点选未确认的商店卡牌")
+            ticket = _CopyPurchase(self, st, prior, copies, index, quote)
+            reader._shop_copy = ticket
+        copies.pop(index, None)
         try:
             return super()._buy(a, st, slot=slot)
         except _NoPurchaseInput:
             # Only the native no-click trace permits a fresh decision. Never
             # restore a quote invalidated by a rescan or a different turn.
-            if (quote and self._shop_copies is copies and self._unconfirmed_card == prior
+            if (ticket and not ticket.revoked and self._shop_copies is copies and self._unconfirmed_card == prior
                     and self._shop_rescan is None and prior[:2] == (self.state.game, self.state.round)
                     and _original_present(prior, st) and _original_present(prior, self.observed)
                     and _quote(st, index) == quote == _quote(self.observed, index)):
                 copies[index] = quote
             raise
+        finally:
+            if ticket and getattr(reader, "_shop_copy", None) is ticket:
+                del reader._shop_copy
 
     def io_battle(self):
         self._shop_field_scan = self._shop_field_move = None

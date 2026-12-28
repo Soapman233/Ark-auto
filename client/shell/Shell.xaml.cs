@@ -373,6 +373,9 @@ public partial class Shell : Window
         var summary=Val(s,"reverseSummary");
         if(Val(s,"mode")=="joint"||(!ReportFlag(s,"reverseRequested")&&summary==""&&
            (s["reverseTrades"]?.ToString()??"0")=="0"))return "";
+        // A planned trade can outlive the failed operation. Keep the verified total.
+        if(summary.Length>0&&Val(s,"state") is ("stopped" or "error" or "interrupted" or "unknown"))
+            summary="末笔交易请核对余额和手牌，勿重复买卖。";
         return Words(["倒转已核实 "+(s["reverseTrades"]??0)+" 次买卖",summary],"　");
     }
     static string SessionMetrics(JsonNode s) {
@@ -399,7 +402,16 @@ public partial class Shell : Window
             }
             ObserveAttachment(s);
             if(!lessonActive&&!CanShowProgress(s))throw new InvalidDataException("控制进程仍在运行，无法核实本次回执。");
-            var message=Words([s["round"]!=null?"第 "+Val(s,"round")+" 回合":"",Val(s,"message")]);
+            var progress=Val(s,"message");
+            if(active&&runMode=="joint"&&Val(s,"state")=="running"&&CurrentRun(s)){
+                progress=progress switch {
+                    "棋盘、手牌和道具已核对，继续整备"=>"已重读棋盘、手牌和道具，购卡结果仍需核对。",
+                    "已阻止重复购卡并就绪"=>"已阻止重复购卡，本回合已就绪。购卡结果仍需核对。",
+                    "调阵方向未确认，重新读取棋盘"=>"调阵方向未确认，正在重读棋盘，请勿重复拖动。",
+                    _=>progress
+                };
+            }
+            var message=Words([s["round"]!=null?"第 "+Val(s,"round")+" 回合":"",progress]);
             bool pending=active&&Val(s,"state") is ("starting" or "running" or "");
             if((lessonActive||pending&&!stopRequested)&&message.Length>0&&message!=lastReport){
                 Log(message,Val(s,"state")=="error"?"warn":ReportFlag(s,"waitingBriefing")?"ok":"");lastReport=message;

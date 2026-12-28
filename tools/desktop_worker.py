@@ -900,8 +900,11 @@ class DesktopLive(PrepLink):
     def _desktop_decide(self):
         self.guard.check()
         marks = {}
-        if self.reverse is not None and self.backend.turn==(self.state.game,self.state.round):
-            marks = {k:set(getattr(self.backend,k)) for k in ("fielded","benched")}
+        backend = getattr(self, "backend", None)
+        if backend is not None and (self.reverse is not None or isinstance(self.clock, JointClock)):
+            if getattr(backend, "turn", None) == (getattr(self.state, "game", None), self.state.round):
+                marks = {k: set(v) for k in ("fielded", "benched")
+                         if isinstance(v := getattr(backend, k, None), set)}
         if self.clock is not None:
             ensure_clear(self)
             economy.check_once(self)
@@ -937,6 +940,8 @@ class DesktopLive(PrepLink):
                 self.row["mergeWindow"] = self.clock.last_window
             if isinstance(self.clock, JointClock) and self.clock.last_sale:
                 self.row["pcSaleWindow"] = self.clock.last_sale
+            if isinstance(self.clock, JointClock) and self.clock.last_roster:
+                self.row["rosterWindow"] = self.clock.last_roster
             guarded = hand_guard.consider(self, seconds, reserve, boss=boss, deployed=deployed)
             if guarded:
                 ready_source, reserve = guarded
@@ -949,6 +954,19 @@ class DesktopLive(PrepLink):
                                               can_ready=can_ready, boss=boss):
             if self.clock is not None:
                 self.clock.clear_pending()
+            # AlphaBackend marks moves during prediction, before any gesture.
+            # Preserve marks from earlier actions, even for the same operator.
+            if (isinstance(self.clock, JointClock) and self.command.get("name") == "move"
+                    and backend is not None and backend is self.backend
+                    and getattr(backend, "turn", None) == (getattr(self.state, "game", None), rnd)):
+                uid = self.command.get("uid")
+                choice = (self.row.get("alphaArk") or {}).get("action") or {}
+                area = (self.command.get("to") or {}).get("area")
+                key = {("field", "board"): "fielded", ("bench", "hand"): "benched"}.get(
+                    (choice.get("kind"), area))
+                if (key and type(uid) is int and type(choice.get("uid")) is int and choice["uid"] == uid
+                        and uid not in marks.get(key, ()) and isinstance(current := getattr(backend, key, None), set)):
+                    current.discard(uid)
             self.replace_command(ready_source, {"name": "ready"}, None, "ready")
             if "economyClock" in self.row:
                 self.row["economyClock"]["decision"] = "ready"

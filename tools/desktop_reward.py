@@ -1,5 +1,6 @@
 """Solo recruitment preferences and joint free-reward handoff checks."""
 from collections import Counter
+from math import isfinite
 from time import perf_counter
 
 
@@ -37,6 +38,15 @@ def _joint_chain(live, key):
     return None
 
 
+def _joint_deadline(live, ceiling=None):
+    # The saved table limit alone cannot authorize an uncertain mid-round attach.
+    deadline = live.prep_deadline()
+    if (type(deadline) not in (int, float) or not isfinite(deadline)
+            or deadline != live.state._deadline or ceiling is not None and deadline > ceiling):
+        raise RuntimeError("免费招募倒计时未核实，已停止接管")
+    return deadline
+
+
 def submit_joint(live, key, identity):
     """Check a free operator receipt inside the device transaction, before logging it."""
     from harness.core.actions import ACT
@@ -67,6 +77,7 @@ def submit_joint(live, key, identity):
     if chain and (command_id in chain["commands"] or not chain["verified"] or shop["level"] != chain["level"]
                   or any(not _changed(p, page, slot) for p in chain["pages"])):
         raise RuntimeError("免费招募未核实换页，未重复选卡")
+    deadline = _joint_deadline(live)
     if not chain:
         chain = live._joint_reward_chain = dict(key=key, stage=live.state.stage_id,
                                                commands=set(), pages=[], level=shop["level"])
@@ -80,18 +91,30 @@ def submit_joint(live, key, identity):
     # recovery path, with no success log, gift processing or second input.
     decision = "recruitment reward"
     areas = live.chess_gain_areas(expected["id"])
+
+    def bound():
+        return (identity(live) == key and _joint_chain(live, key) is chain
+                and live.row is row and row.get("commandId") == command_id and row.get("round") == key[2]
+                and row.get("actionId") == action and row.get("command") == {"name":"reward", "slot":slot}
+                and live.command == row["command"] and live.model_state is model
+                and live.state.pending_equipment_reward is None and live.reward_slot == slot
+                and live.offer.get("id") == expected["id"] and live.action == action)
+
     with device_action(live.state, live.save, decision, areas):
+        # device_action checks time *before* persisting intent. Recheck at
+        # dispatch, without charging mandatory picks the optional Ready reserve
+        # or clearing the triggering purchase's pending timing sample.
+        live.guard.check()
+        if not bound():
+            raise RuntimeError("免费招募保存后对局或选卡已变化，未选卡")
+        _joint_deadline(live, deadline)
+        live.state.check_prep_time(decision)
         receipt = pick_reward(live.tasker, live.reader, slot, expected_id=expected["id"],
                               expected_round=key[2], kind="chess")
         live.guard.check()
         if (not isinstance(receipt, dict) or receipt.get("submitted") is not True
                 or any(type(receipt.get(k)) is not type(v) or receipt[k] != v for k, v in expected.items())
-                or identity(live) != key or _joint_chain(live, key) is not chain
-                or live.row is not row or row.get("commandId") != command_id or row.get("round") != key[2]
-                or row.get("actionId") != action or row.get("command") != {"name":"reward", "slot":slot}
-                or live.command != row["command"] or live.model_state is not model
-                or live.state.pending_equipment_reward is not None or live.reward_slot != slot
-                or live.offer.get("id") != expected["id"] or live.action != action):
+                or not bound()):
             raise RuntimeError("免费招募缺少同一张卡的提交回执，已停止接管")
         if "board" in live.state.dirty_areas or not live.record_gain(action, model, expected["id"]):
             live.mark_holdings_dirty(*areas)
@@ -124,10 +147,11 @@ def recheck_joint(live, key, view, seconds, previous):
     page = _joint_page(shop)
     if page and all(_changed(p, page) for p in chain["pages"]):
         return False
-    if (previous is not None or seconds is None or seconds <= 5
-            or live.prep_deadline() - perf_counter() <= 5):
-        raise RuntimeError("免费招募未核实换页，未重复选卡")
+    deadline = _joint_deadline(live)
     live.guard.check()
+    if (previous is not None or seconds is None or seconds <= 5
+            or _joint_deadline(live, deadline) - perf_counter() <= 5):
+        raise RuntimeError("免费招募未核实换页，未重复选卡")
     return True
 
 

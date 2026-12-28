@@ -17,6 +17,8 @@ KIT = APP / ".runtime/ark-full/ArkHarness"
 sys.path[:0] = [str(APP/"tools"),str(KIT)]
 sys.path.append(str(ROOT/"tools"))
 from desktop_prep_link import PrepLink
+from desktop_resolution import JointClock
+from harness.core.execution import PrepCutoff
 from harness.core.modes import MODE_BY_LABEL
 from harness.live import GameState, load, NEWSIM_CATALOG
 from harness.runtime.rewards import LiveRewardMixin
@@ -141,6 +143,100 @@ class Chain(unittest.TestCase):
             self.assertEqual(app.reads,1)
             self.assertEqual(app.log.call_count,2)
         self.assertEqual(self.send.call_count,14)
+
+    def test_native_cutoff_after_save_and_receipt_after_cutoff(self):
+        # Cross the actual GameState deadline between the two checks. An
+        # already submitted receipt still needs its original bookkeeping.
+        for device in ("adb", "pc"):
+            for left in (2.999, 3.0, 3.001):
+                with self.subTest(device=device, left=left), patch("harness.core.checkpoint.time") as time:
+                    case = self.cases[0]
+                    app = Session(case, device)
+                    app.state._deadline = 100
+                    time.perf_counter.return_value = 96.5
+                    def save():
+                        if app.state.pending_action:
+                            time.perf_counter.return_value = 100-left
+                    app.save.side_effect = save
+                    def submit(*args, **kwargs):
+                        time.perf_counter.return_value = 101
+                        return case[0]["result"]["receipt"]
+                    self.send.reset_mock()
+                    self.send.side_effect = submit
+                    if left <= 3:
+                        with self.assertRaises(PrepCutoff):
+                            app.submit(case, self.send)
+                    else:
+                        self.assertEqual(app.submit(case, self.send), case[0]["result"]["receipt"])
+                    for operation in (self.send, app.log, app.record_gain, app.note_track_gifts):
+                        self.assertEqual(operation.call_count, int(left > 3))
+                    self.assertIsNone(app.state.pending_action)
+                    self.assertFalse(app.state.dirty_areas)
+                    self.assertEqual(app._joint_reward_chain["verified"], left > 3)
+
+    def test_bound_after_save_and_unknown_attach_clock(self):
+        case = self.cases[0]
+        for change in ("unknown", "looser", "round", "slot", "stop"):
+            with self.subTest(change=change):
+                app = Session(case, initial=True)
+                def save():
+                    if app.state.pending_action:
+                        if change == "unknown": app.prep_deadline = lambda: None
+                        if change == "looser": app.state._deadline += 1
+                        if change == "round": app.state.round += 1
+                        if change == "slot": app.reward_slot += 1
+                        if change == "stop": app.guard.check.side_effect = RuntimeError("stop")
+                app.save.side_effect = save
+                with self.assertRaises(RuntimeError):
+                    app.submit(case, self.send)
+                self.assertIsNone(app.state.pending_action)
+                app.log.assert_not_called()
+                app.record_gain.assert_not_called()
+        app = Session(case, initial=True)
+        app.prep_deadline = lambda: None
+        with self.assertRaisesRegex(RuntimeError, "倒计时"):
+            app.submit(case, self.send)
+        app.save.assert_not_called()
+        self.send.assert_not_called()
+
+    def test_low_time_mandatory_offer_keeps_native_timing_sample(self):
+        for index, left in ((0, 12.377), (5, 26.977)):
+            case = self.cases[index]
+            app = Session(case)
+            app.clock = JointClock(pc=True)
+            app.clock.reserve({"name":"buy"}, left+12.1, rnd=app.state.round, boss=index == 5)
+            pending = app.clock._pending
+            self.assertIsNotNone(pending)
+            app.state._deadline = perf_counter()+left
+            app.submit(case, self.send)
+            self.assertIs(app.clock._pending, pending)
+            app.log.assert_called_once()
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_stale_page_passive_read_rechecks_deadline_after_guard(self):
+        from desktop_reward import recheck_joint
+        from desktop_prep_link import _identity
+        case = self.cases[0]
+        for left in (None, 5, 5.001):
+            app = Session(case)
+            app.submit(case, self.send)
+            key = _identity(app)
+            app.state._deadline = 120
+            def intervene():
+                if left is None:
+                    app.prep_deadline = lambda: None
+                else:
+                    app.state._deadline = 100+left
+            app.guard.check.side_effect = intervene
+            with patch("desktop_reward.perf_counter", return_value=100):
+                if left is None or left <= 5:
+                    with self.assertRaises(RuntimeError):
+                        recheck_joint(app, key, case[1], 20, None)
+                else:
+                    self.assertTrue(recheck_joint(app, key, case[1], 20, None))
+            self.assertTrue(app._joint_reward_chain["verified"])
+            app.record_gain.assert_called_once()
+        self.assertEqual(self.send.call_count, 3)
 
     def test_one_passive_reread_for_stale_frames(self):
         for device in ("pc","adb"):

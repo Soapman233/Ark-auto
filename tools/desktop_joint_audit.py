@@ -879,6 +879,8 @@ def _deployment_fallback(row):
             or result.get("commandId") != missing["commandId"] or result.get("cause") != missing["reason"]
             or not positive(row.get("round")) or row["round"] != proof["round"] or row["round"] in (14, 15)
             or board.get("modeId") != proof["modeId"] or board.get("stageId") != proof["stage"]
+            or not positive(board.get("round")) or board["round"] != proof["round"]
+            or not positive(board.get("deployed")) or not positive(board.get("cap"))
             or board.get("deployed") != proof["count"] or board.get("cap") != proof["cap"]
             or not isinstance(checks, list) or len(checks) != 2):
         return False

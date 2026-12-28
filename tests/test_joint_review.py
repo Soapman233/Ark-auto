@@ -146,6 +146,10 @@ class JointReview(unittest.TestCase):
         with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
             self.check_current_review("v0.7.2")
 
+    def test_073_handoff_and_ready_time_are_bound_to_the_same_session(self):
+        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
+            self.check_current_review("v0.7.3")
+
     def check_handoff_status(self, root, version, build):
         path = root/NAMES[1]/"status.json"
         status = json.loads(path.read_bytes())
@@ -193,6 +197,7 @@ class JointReview(unittest.TestCase):
                     self.assertIn("readySequence", result["failures"][0]["flags"])
 
     def check_current_review(self, version):
+        release = tuple(map(int, version.removeprefix("v").split(".")))
         with TemporaryDirectory() as tmp, patch.object(fixture, "MULTI", "mode_multi_funny"):
             root = Path(tmp)
             build = "A"*16
@@ -207,23 +212,23 @@ class JointReview(unittest.TestCase):
                 status = json.loads((folder/"status.json").read_bytes())
                 status.update(clientVersion=version, buildId=build, modeId=fixture.MULTI, supplyPicks=0,
                               supplyHandoffs=0, minReadyMarginSec=2.5)
-                if version in ("v0.6.7", "v0.6.8", "v0.6.9", "v0.7.0", "v0.7.1", "v0.7.2"):
+                if release >= (0, 6, 7):
                     status.update(style=request["style"],requestedStyle=request["style"],styleFallbackReason=None)
                 (folder/"status.json").write_text(json.dumps(status), encoding="utf8")
                 path = folder/"live/alpha-ark/game00/decisions.jsonl"
                 rows = [json.loads(line) for line in path.read_bytes().splitlines()]
-                if version in ("v0.6.7", "v0.6.8", "v0.6.9", "v0.7.0", "v0.7.1", "v0.7.2"):
+                if release >= (0, 6, 7):
                     rows[0]["action"].update(incompleteBonds=[],styleSelection=dict(
                         requested=request["style"],chosen=request["style"],reason=None))
-                if version in ("v0.6.9", "v0.7.0", "v0.7.1", "v0.7.2"):
+                if release >= (0, 6, 9):
                     status.update(start="jointBriefing", waitingBriefing=False)
                     rows[0]["screen"] = "briefing"
                     for index, row in enumerate(rows):
-                        if version in ("v0.7.1", "v0.7.2") and row["decision"] == "starting battle":
+                        if release >= (0, 7, 1) and row["decision"] == "starting battle":
                             row["readyTiming"]["verifiedAt"] = row["t"]
                         if "commandId" in row:
                             row["commandId"] = f"{NAMES.index(name):012x}40008000{index:012x}"
-                if version in ("v0.6.8", "v0.6.9", "v0.7.0", "v0.7.1", "v0.7.2"):
+                if release >= (0, 6, 8):
                     status.update(styleStats=fixture.synthetic_style_rows(rows))
                     (folder/"status.json").write_text(json.dumps(status), encoding="utf8")
                 # ClickReady is 1 second into R1's 2-second Ready, with 3500 ms
@@ -239,6 +244,9 @@ class JointReview(unittest.TestCase):
             clean = progress.assess(root, version, build, check_entry=True)
             self.assertTrue(clean["reviewCandidate"], clean)
             self.assertEqual(clean["readySummary"]["leastMargin"]["marginSec"], 2.5)
+            if release >= (0, 7, 3):
+                self.check_handoff_status(root, version, build)
+                return self.check_verified_at(root, version, build)
             if version == "v0.7.2":
                 return self.check_handoff_status(root, version, build)
             if version == "v0.7.1":

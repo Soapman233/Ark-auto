@@ -840,6 +840,87 @@ class AuditTests(unittest.TestCase):
             proof["clickBudgetMs"]=39000
             self.assertTrue(_deployment_fallback(row))
 
+    def test_unsent_after_withdrawal_uses_actual_slot_and_preserves_other_hand(self):
+        from copy import deepcopy
+        from unittest.mock import patch
+        import desktop_move_audit as moves
+
+        session = self.unsent("unsent-withdrawal")
+        recovery = session.rows[4]
+        proof = recovery["result"]["moveProof"]
+        proof["sourceIndex"] = 9
+        hand = [None]*10
+        hand[7] = dict(kind="chess", uid=13, id="chess_char_1_14_a")
+        before = dict(hand=hand, deployCount=2, deployCap=8,
+                      board=[dict(kind="chess", uid=12, id=proof["id"]),
+                             dict(kind="chess", uid=2, id="chess_char_1_12_a")])
+        withdrawal = dict(t=START+18, decision="prep", round=1,
+                          state=dict(config=dict(modeId=MULTI), self=before),
+                          command=dict(name="move", uid=12, to=dict(area="hand", idx=0)),
+                          result=dict(stageId=proof["stage"], handSlot=9))
+        motion = moves._Move("bench", [], None, None, False)
+
+        def check(row, middle=()):
+            # Isolate the ledger from native coordinates and gesture traces.
+            rows = [withdrawal, *middle, session.rows[3], row]
+            with patch.object(moves, "_native", return_value=[]), \
+                    patch.object(moves, "_receipts", return_value=[motion]), \
+                    patch.object(moves, "_trace"), patch.object(moves, "_unsent_trace"):
+                return moves.move_audit(rows, session.path, 42, ZONE, "adb")
+
+        self.assertEqual(check(recovery), ({}, {1:1}))
+        other = deepcopy(recovery)
+        res = other["result"]
+        res["moveProof"].update(sourceIndex=7, id=hand[7]["id"], uid=13)
+        res["command"]["uid"] = res["moveProof"]["noInput"]["uid"] = 13
+        self.assertEqual(check(other), ({}, {1:1}))
+        for change in ("slot","requested","uid","id","count","cap"):
+            with self.subTest(change=change):
+                row = deepcopy(recovery)
+                res = row["result"]
+                p = res["moveProof"]
+                if change == "slot": p["sourceIndex"] = 8
+                if change == "requested": p["sourceIndex"] = 0
+                if change == "uid": p["uid"] = p["noInput"]["uid"] = res["command"]["uid"] = 22
+                if change == "id": p["id"] = hand[7]["id"]
+                if change in ("count", "cap"):
+                    p[change] = p["noInput"][change] = 2 if change == "count" else 7
+                    for board in [res["verifiedBoard"], *res["checks"]]:
+                        board["deployed" if change == "count" else "cap"] = p[change]
+                self.assertTrue(_deployment_fallback(row))
+                self.assertEqual(check(row), ({1:{"moveReceipt"}}, {}))
+                if change == "slot":
+                    for kind in ("holdings refresh", "calibration", "recruitment reward"):
+                        self.assertEqual(check(row,[dict(decision=kind,round=1)]), ({}, {1:1}))
+
+    def test_unsent_verified_board_requires_current_round_and_integer_count(self):
+        for key,value in (("round",2),("round",True),("deployed",True),("cap",8.0)):
+            with self.subTest(key=key,value=value):
+                row = self.unsent(f"unsent-board-{key}-{value}").rows[4]
+                result = row["result"]
+                for board in [result["verifiedBoard"], *result["checks"]]:
+                    board[key] = value
+                self.assertFalse(_deployment_fallback(row))
+
+    def test_successful_deployment_cannot_also_be_unsent_or_in_hand(self):
+        from desktop_move_audit import _Move, _follow_up, _proof, _MissingProof
+        card = dict(kind="chess", uid=12, id="chess_char_1_13_a")
+        motion = _Move("deploy", [], [], "RIGHT", False)
+        row = dict(round=1, command=dict(uid=12), state={"self":dict(hand=[card], deployCount=1)},
+                   result=dict(handSlot=0,row=9,col=4,facing="RIGHT"),
+                   moveProof=dict(round=1, observedRound=1, sourceIndex=0, uid=12, row=9, col=4,
+                                  dir="RIGHT", guarded=True, gesture=True))
+        after = dict(deployCount=2, hand=[dict(card,uid=13)],board=[dict(card,row=9,col=4,dir="RIGHT")])
+        following = dict(decision="prep",round=1,state={"self":after})
+        _follow_up(row, following, motion)
+        after["hand"][0] = card
+        with self.assertRaises(ValueError):
+            _follow_up(row, following, motion)
+        _proof(row, 0, 12, (9,4), "RIGHT", False, False, False)
+        row["moveProof"]["noInput"] = {}
+        with self.assertRaises(_MissingProof):
+            _proof(row, 0, 12, (9,4), "RIGHT", False, False, False)
+
     def test_unsent_recovery_rejects_impossible_initial_clock(self):
         for mode in sorted(MODES):
             row = self.unsent("unsent-limit-"+mode).rows[4]
