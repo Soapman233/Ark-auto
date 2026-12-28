@@ -86,7 +86,7 @@ def manifest(sid, *, folder=None):
     summary_blob = read(folder / "sample.json", 8192)
     summary = parse(summary_blob)
     require(summary.keys() <= {"saved","reads","recorded","elapsedMs","bytes","readOnly",
-                               "deviceInputs","verifiedLive","finished","message"})
+                               "deviceInputs","verifiedLive","finished","message","provenance"})
     require(isinstance(summary.get("message",""),str))
     saved, reads, elapsed = summary["saved"], summary["reads"], summary["elapsedMs"]
     require(summary["finished"] is True and summary["readOnly"] is True and summary["verifiedLive"] is False
@@ -99,13 +99,27 @@ def manifest(sid, *, folder=None):
     # second foreground check. 064 also records the committed line count.
     if "recorded" in summary:
         require(integer(summary["recorded"],len(lines),len(lines)))
+    fields = {"index","file","startMs","readMs","size","sha256"}
+    tag = None
+    if "provenance" in summary:
+        from desktop_supply_capture import capture_tag
+        # Check the ordered stream before filtering or collapsing any reads.
+        # Older samples have neither provenance nor per-read capture tags.
+        proof = summary["provenance"]
+        require(type(proof) is dict and proof.keys()=={"version","handoffSha256","timelineSha256"}
+                and "recorded" in summary and integer(proof["version"],1,1)
+                and proof["timelineSha256"] == sha256(events_blob).hexdigest())
+        handoff = proof["handoffSha256"]
+        require(handoff is None or type(handoff) is str and DIGEST.fullmatch(handoff))
+        tag = capture_tag(sid, handoff)
+        fields.add("captureTag")
     previous = size = None
     rows = []
     total = 0
     for i,line in enumerate(lines,1):
         r = parse(line)
         # Reject foreign context even on a repeat read, before collapsing identical PNGs.
-        require(r.keys()=={"index","file","startMs","readMs","size","sha256"})
+        require(r.keys()==fields and r.get("captureTag")==tag)
         require(integer(r["index"],i,i) and integer(r["startMs"],0,44999)
                 and integer(r["readMs"],r["startMs"],min(elapsed,44999))
                 and isinstance(r["size"],list) and len(r["size"])==2

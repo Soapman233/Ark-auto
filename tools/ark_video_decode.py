@@ -241,16 +241,21 @@ def _join_job(name):
         kernel.CloseHandle(job)
 
 
-def _decode(job_name, fmt, fps, start, end, crop, maximum):
-    _require(os.getenv("OPENCV_FFMPEG_CAPTURE_OPTIONS") == _options(fmt) and sys.stdin.buffer.seekable())
-    _validate(fps, start, end, None if crop is None else tuple(crop), maximum)
-    _join_job(job_name)
+def use_local_vision():
     # The project's portable test interpreter uses the sibling vision environment.
     # An isolated child cannot inherit that in-process sys.path addition. Resolve
     # only the known local development pair, never a path from the recording.
     local = Path(__file__).resolve().parents[1] / ".runtime"
-    if Path(sys.executable).resolve() == local / "ark-full/ArkHarness/runtime/python.exe":
-        sys.path.append(str(local / "vision-env/Lib/site-packages"))
+    packages = str(local / "vision-env/Lib/site-packages")
+    if Path(sys.executable).resolve() == local / "ark-full/ArkHarness/runtime/python.exe" and packages not in sys.path:
+        sys.path.append(packages)
+
+
+def _decode(job_name, fmt, fps, start, end, crop, maximum):
+    _require(os.getenv("OPENCV_FFMPEG_CAPTURE_OPTIONS") == _options(fmt) and sys.stdin.buffer.seekable())
+    _validate(fps, start, end, None if crop is None else tuple(crop), maximum)
+    _join_job(job_name)
+    use_local_vision()
     import cv2
     import numpy as np
     stream = sys.stdout.buffer

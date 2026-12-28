@@ -209,7 +209,7 @@ def prepare(sc, view, options):
                                benched=set(backend.benched), fielded=set(backend.fielded))
 
 
-def _source(live, own, uid, dest):
+def field_source(live, own, uid, dest):
     """Rebuild the normal calibrated tiles independently of the node answer."""
     from harness.planning.layout import calibrated_layout_tiles, layout_tiles, permits, piece_features
     stage = live.state.stage_id
@@ -228,6 +228,25 @@ def _source(live, own, uid, dest):
     if list(allowed.items()) != list(own["deployTiles"].items()) or first != f'{dest["row"]},{dest["col"]}':
         raise RuntimeError("备选部署未命中原生可用落点")
     return loc["piece"]
+
+
+def field_candidate(plan, own, result, alt):
+    """Validate the indexed legal field from one unchanged candidate list."""
+    candidate = alt["action"]
+    before, after, fields, n = alt["originalIndex"], alt["selectedIndex"], alt["fields"], result["count"]
+    probability, top = alt["probability"], result["probability"]
+    uid, to = candidate["uid"], candidate["to"]
+    row, col = to["row"], to["col"]
+    if (not all(type(v) is int for v in (before, after, fields, n, uid, row, col)) or min(row, col) < 0
+            or before == after or not (0 <= before < n and 0 <= after < n and 0 < fields < n)
+            or fields > sum(1 for p in own["hand"] if p and p["kind"] == "chess")
+            or not all(type(v) in (int, float) and isfinite(v) for v in (probability, top))
+            or not 0 < probability <= top <= 1 or top + probability > 1.000000001
+            or (n-fields)*top + fields*probability < 1 - 1e-9
+            or candidate != dict(kind="field", uid=uid, to=dict(area="board", row=row, col=col))
+            or uid < 1 or uid in plan.benched or uid in plan.fielded):
+        raise RuntimeError("备选部署与原生候选不符")
+    return candidate
 
 
 def choose(plan, view, result):
@@ -264,19 +283,9 @@ def choose(plan, view, result):
             return result
         if live.squad10 is not None:
             return result
-        uid, to = candidate["uid"], candidate["to"]
-        row, col = to["row"], to["col"]
-        own = view["self"]
-        if (not all(type(v) is int for v in (before, after, fields, n, uid, row, col)) or min(row, col) < 0
-                or before == after or not (0 <= before < n and 0 <= after < n and 0 < fields < n)
-                or fields > sum(1 for p in own["hand"] if p and p["kind"] == "chess")
-                or not all(type(v) in (int, float) and isfinite(v) for v in (probability, top))
-                or not 0 < probability <= top <= 1 or top + probability > 1.000000001
-                or (n-fields)*top + fields*probability < 1 - 1e-9
-                or candidate != dict(kind="field", uid=uid, to=dict(area="board", row=row, col=col))
-                or uid < 1 or uid in plan.benched or uid in plan.fielded):
-            raise RuntimeError("备选部署与原生候选不符")
-        piece = _source(live, own, uid, to)
+        candidate = field_candidate(plan, view["self"], result, alt)
+        own, uid, to = view["self"], candidate["uid"], candidate["to"]
+        piece = field_source(live, own, uid, to)
         _, move = decode(candidate, own)
     except (KeyError, TypeError, AttributeError, ValueError, OverflowError) as exc:
         raise RuntimeError("备选部署缺少可核验的候选信息") from exc
@@ -383,6 +392,6 @@ def before_move(live):
             or not live.row.get("commandId") or live.facts.get("moveVisits") != 0
             or live.sc is not plan.sc or plan.sc.seq != plan.seq or live.backend.benched != plan.benched
             or live.backend.fielded != plan.fielded | {uid} or not _fresh(plan.ticket, plan.view)
-            or _source(live, plan.view["self"], uid, move["to"]) is not binding.piece or not _request(live)
+            or field_source(live, plan.view["self"], uid, move["to"]) is not binding.piece or not _request(live)
             or not live._joint_ready_bounds()[0] - perf_counter() > live.row.get("reserveSec", 0) >= binding.reserve):
         raise RuntimeError("备选部署手牌、落点或时间已变化，已停止输入")

@@ -34,6 +34,7 @@ from desktop_resolution import JointClock, PENDING_MESSAGE, ensure_clear
 import desktop_economy as economy
 import desktop_hand_guard as hand_guard
 import desktop_first_field
+import desktop_replacement
 import desktop_squad
 import desktop_final_guard
 import desktop_reverse
@@ -917,16 +918,19 @@ class DesktopLive(PrepLink):
     def _desktop_decide(self):
         self.guard.check()
         marks = {}
+        sales_before = 0
         backend = getattr(self, "backend", None)
         if backend is not None and (self.reverse is not None or isinstance(self.clock, JointClock)):
             if getattr(backend, "turn", None) == (getattr(self.state, "game", None), self.state.round):
                 marks = {k: set(v) for k in ("fielded", "benched")
                          if isinstance(v := getattr(backend, k, None), set)}
+                counts = getattr(backend, "counts", None)
+                sales_before = counts.get("sells") if isinstance(counts, dict) else None
         if self.clock is not None:
             ensure_clear(self)
             economy.check_once(self)
             hand_guard.check_once(self)
-        with desktop_first_field.decision(self), desktop_squad.decision(self):
+        with desktop_first_field.decision(self), desktop_squad.decision(self), desktop_replacement.decision(self):
             super().io_decide()
         self.guard.check()
         if self.reverse is not None:
@@ -959,6 +963,8 @@ class DesktopLive(PrepLink):
                 self.row["pcSaleWindow"] = self.clock.last_sale
             if isinstance(self.clock, JointClock) and self.clock.last_roster:
                 self.row["rosterWindow"] = self.clock.last_roster
+            if isinstance(self.clock, JointClock) and self.clock.last_replacement:
+                self.row["replacementWindow"] = self.clock.last_replacement
             guarded = hand_guard.consider(self, seconds, reserve, boss=boss, deployed=deployed)
             if guarded:
                 ready_source, reserve = guarded
@@ -984,6 +990,14 @@ class DesktopLive(PrepLink):
                 if (key and type(uid) is int and type(choice.get("uid")) is int and choice["uid"] == uid
                         and uid not in marks.get(key, ()) and isinstance(current := getattr(backend, key, None), set)):
                     current.discard(uid)
+            # AlphaBackend counts its proposal before the clock can veto it.
+            if (isinstance(self.clock, JointClock) and self.command.get("name") == "sell"
+                    and backend is self.backend and type(sales_before) is int
+                    and getattr(backend, "turn", None) == (self.state.game, rnd)
+                    and (self.row.get("alphaArk") or {}).get("action") == dict(kind="sell",uid=self.command["uid"])
+                    and isinstance(getattr(backend,"counts",None),dict)
+                    and backend.counts.get("sells") == sales_before + 1):
+                backend.counts["sells"] = sales_before
             self.replace_command(ready_source, {"name": "ready"}, None, "ready")
             if "economyClock" in self.row:
                 self.row["economyClock"]["decision"] = "ready"
@@ -1228,6 +1242,8 @@ def launch(req, report, guard):
     if req["mode"] == "joint":
         from harness.screen.withdraw import WithdrawRecognition
         _guard_withdrawal(WithdrawRecognition, guard)
+        import desktop_sale_guard
+        desktop_sale_guard.install()
         import desktop_rank
         from desktop_candidates import DesktopSidecar
         live.Sidecar = DesktopSidecar

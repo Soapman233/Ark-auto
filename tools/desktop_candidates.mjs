@@ -79,23 +79,33 @@ export function squadProposal(req,m,ps,candidates,logits,best){
 // native bridge has already assigned each executable field its legal tile.
 export function shopField(req,candidates,logits,best){
   const own=req.state.self,original=candidates[best].act;
-  if(!Array.isArray(req.jointShopField)||req.jointCandidateGuard!==true||req.phase!=='econ'||
-      req.squad10||original.kind!=='buy'||!req.jointShopField.includes(original.idx)||
-      !openingModes.has(req.state.config.modeId)||own.deployCap!==8||own.deployCount!==7)return;
+  if(req.jointCandidateGuard!==true||req.phase!=='econ'||req.squad10||
+      !openingModes.has(req.state.config.modeId))return;
+  const fill=req.jointFillBeforeRemoval===true;
+  if(fill){
+    if(req.jointShopField||!['bench','sell'].includes(original.kind)||
+        !(own.deployCount>0&&own.deployCount<own.deployCap)||
+        !own.board.some(p=>p?.kind==='chess'&&p.uid===original.uid))return;
+  }else if(!Array.isArray(req.jointShopField)||original.kind!=='buy'||
+      !req.jointShopField.includes(original.idx)||own.deployCap!==8||own.deployCount!==7)return;
   let selected=-1,fields=0,sum=0,end=-1;
+  const placements=[];
   for(let i=0;i<candidates.length;i++){
     sum+=Math.exp(logits[i]-logits[best]);
     if(candidates[i].act.kind==='end')end=i;
     if(candidates[i].act.kind!=='field')continue;
     fields++;
+    if(fill)placements.push(i);
     if(selected<0||logits[i]>logits[selected])selected=i;
   }
   if(selected<0){
+    if(fill)return;
     const held=own.hand.filter(Boolean);
     if(end<0||held.length!==1||held[0].kind!=='chess'||!req.benched.includes(held[0].uid))return;
     selected=end;
   }
-  return {originalIndex:best,selectedIndex:selected,fields,action:candidates[selected].act,
+  const index=fill?placements.map(i=>({i,act:candidates[i].act,p:Math.exp(logits[i]-logits[best])/sum})):undefined;
+  return {originalIndex:best,selectedIndex:selected,fields,index,action:candidates[selected].act,
     probability:Math.exp(logits[selected]-logits[best])/sum};
 }
 
@@ -107,6 +117,8 @@ if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===entry.href){
     '    action:alternative.action,candidateGuard:alternative.candidateGuard,openingGuard:alternative.openingGuard};',
     '  if(req.squad10)return {value,probability,action:candidates[logits.indexOf(max)].act,count:candidates.length,',
     '    squadProposal:squadProposal(req,m,ps,candidates,logits,logits.indexOf(max))};',
+    '  if(req.jointFillBeforeRemoval)return {value,probability,action:candidates[logits.indexOf(max)].act,count:candidates.length,',
+    '    fieldBackup:shopField(req,candidates,logits,logits.indexOf(max))};',
     '  if(req.jointShopField)return {value,probability,action:candidates[logits.indexOf(max)].act,count:candidates.length,',
     '    shopBackup:shopField(req,candidates,logits,logits.indexOf(max))};',
     original

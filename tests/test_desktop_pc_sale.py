@@ -18,13 +18,18 @@ class SaleTests(unittest.TestCase):
         for area,uid,expected,with_rack in (("hand",9,24.9,33.4),("board",1,19.6,32.8)):
             command=dict(name="sell",uid=uid)
             c=JointClock(pc=True)
-            self.assertEqual(c.reserve(command,35,rnd=9,boss=False,view=view),expected)
+            self.assertEqual(c.reserve(command,35,rnd=9,boss=False,view=view),
+                             expected if area=="hand" else 25.8)
+            self.assertEqual(c.last_sale["reserveSec"],expected)
             self.assertEqual(c.last_sale["area"],area)
             self.assertFalse(c.last_sale["rack"])
             view["self"][area][0]["items"]=["chess_item_2_02_e_a"]
-            self.assertEqual(c.reserve(command,35,rnd=9,boss=False,view=view),with_rack)
+            self.assertEqual(c.reserve(command,35,rnd=9,boss=False,view=view),
+                             with_rack if area=="hand" else 39)
+            self.assertEqual(c.last_sale["reserveSec"],with_rack)
             self.assertTrue(c.last_sale["rack"])
-            self.assertEqual(JointClock().reserve(command,35,rnd=9,boss=False,view=view),18.2)
+            self.assertEqual(JointClock().reserve(command,35,rnd=9,boss=False,view=view),
+                             18.2 if area=="hand" else 36.9)
 
     def test_budget_boundary_and_action_replacement(self):
         for rnd,floor in ((9,24.9),(14,38.9)):
@@ -41,7 +46,8 @@ class SaleTests(unittest.TestCase):
         def sell(uid,left):
             return c.reserve(dict(name="sell",uid=uid),left,rnd=9,boss=False,view=example())
         sell(9,85)
-        self.assertEqual(sell(1,67),19.6)
+        self.assertEqual(sell(1,67),25.8)
+        self.assertEqual(c.last_sale["reserveSec"],19.6)
         self.assertEqual(sell(9,63),30)
         self.assertEqual(sell(9,None),12)
         self.assertIsNone(c.last_sale)

@@ -602,7 +602,7 @@ def _trace(events, moves, direct, device, now, *, proof=None):
 
 
 def move_audit(rows, folder, pid, zone, device, *, require_proof=True, require_hud=False, require_source=False,
-               require_repeat=False, deadline_caps=None):
+               require_repeat=False, deadline_caps=None, withdrawal_times=None):
     """Return per-round error sets and counts of verified direct moves.
 
     Layout inputs are checked separately and never increase the gameplay count.
@@ -611,6 +611,8 @@ def move_audit(rows, folder, pid, zone, device, *, require_proof=True, require_h
     Set require_source=True on 0.5.2+ for the pre-drag source evidence.
     An optional deadline_caps dict accumulates the earliest native upper
     bound per round for source-verified ordinary hand deployments.
+    withdrawal_times maps the exact direct command row to its validated
+    Motion.Send and Motion.Withdraw times. Never include layout or swap steps.
     """
     flags, counts = defaultdict(set), Counter()
     try:
@@ -711,6 +713,10 @@ def move_audit(rows, folder, pid, zone, device, *, require_proof=True, require_h
             continue
         if direct:
             counts[rnd] += 1
+            if (withdrawal_times is not None and len(moves) == 1
+                    and moves[0].op == "bench" and not moves[0].swap):
+                # _trace consumed Motion.Send first and Prep.Move last.
+                withdrawal_times[id(row)] = (trace[0][0], trace[-2][0])
             if (require_source and isinstance(deadline_caps, dict) and cap is not None
                     and row["state"]["self"]["deployField"] == "normal"):
                 deadline_caps[rnd] = min(cap, deadline_caps.get(rnd, cap))

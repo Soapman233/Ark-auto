@@ -106,8 +106,22 @@ def validated_size(data):
     return (w,h)
 
 
-def collect(folder, marker, source, cancelled, report, *, clock=time.monotonic, guard=None):
+def capture_tag(sample, handoff_sha):
+    """Local consistency only. This tag cannot establish a game, turn or permission."""
+    return sha256(f"ArkAuto.supply.v1\0{sample}\0{handoff_sha or 'manual'}".encode()).hexdigest()
+
+
+def collect(folder, marker, source, cancelled, report, *, clock=time.monotonic, guard=None,
+            handoff_session=None):
     """Persist only after a second foreground check. Incomplete samples never count as games."""
+    handoff_sha = None
+    if handoff_session is not None:
+        if guard is None or not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}", handoff_session):
+            raise ValueError("无法核实交接任务编号。")
+        # Keep the original task ID out of the portable record.
+        handoff_sha = sha256(f"ArkAuto.handoff.v1\0{folder.name}\0{handoff_session}".encode()).hexdigest()
+    tag = capture_tag(folder.name, handoff_sha)
+    timeline = sha256()
     original = stamp(marker)
     started = clock()
     saved = total = reads = recorded = 0
@@ -133,7 +147,7 @@ def collect(folder, marker, source, cancelled, report, *, clock=time.monotonic, 
                     elapsedMs=int(1000 * (clock()-started)), saved=saved, bytes=total, reads=reads, recorded=recorded)
 
     message = "采样时间已到。"
-    with (folder / "frames.jsonl").open("x", encoding="utf8") as log:
+    with (folder / "frames.jsonl").open("xb") as log:
         try:
             while reads < int(DURATION / INTERVAL):
                 tick = clock()
@@ -159,10 +173,14 @@ def collect(folder, marker, source, cancelled, report, *, clock=time.monotonic, 
                     total += len(data)
                     saved += 1
                     previous = digest
-                row = dict(index=reads, file=name, startMs=int(1000*(tick-started)),
+                row = dict(index=reads, file=name, captureTag=tag, startMs=int(1000*(tick-started)),
                            readMs=int(1000*(received-started)), sha256=digest, size=size)
-                log.write(json.dumps(row)+"\n")
+                # Hash the exact bytes committed, including repeated reads.
+                line = (json.dumps(row)+"\n").encode("utf8")
+                if log.write(line) != len(line):
+                    raise OSError("采样记录写入不完整。")
                 log.flush()
+                timeline.update(line)
                 recorded += 1
                 report(status(False, "只读采样中"))
                 cancelled.wait(max(0,min(started+DURATION,tick+INTERVAL)-clock()))
@@ -171,6 +189,7 @@ def collect(folder, marker, source, cancelled, report, *, clock=time.monotonic, 
         except (OSError, RuntimeError, ValueError) as exc:
             message = str(exc) if isinstance(exc, (InterruptedError, RuntimeError, ValueError)) else "采样读写失败，已停止。"
     result = status(True, message)
+    result["provenance"] = dict(version=1, handoffSha256=handoff_sha, timelineSha256=timeline.hexdigest())
     with (folder / "sample.json").open("x", encoding="utf8") as output:
         json.dump(result, output, ensure_ascii=False, indent=2)
     return result
@@ -224,14 +243,15 @@ def main():
     with ExitStack() as stack:
         claim(stack, runs, ROOT)
         guard = None
+        session = sys.argv[3] if auto else None
         if auto:
-            guard = handoff_check(marker, runs, sys.argv[3])
-            emit(dict(awaitingPermit=True, session=sys.argv[3], sample=sys.argv[1]))
+            guard = handoff_check(marker, runs, session)
+            emit(dict(awaitingPermit=True, session=session, sample=sys.argv[1]))
             cancelled = confirmation(read)
             guard()
         folder = runs / "supply-samples" / sys.argv[1]
         folder.mkdir(parents=True, exist_ok=False)
-        emit(collect(folder, marker, LocalReader(), cancelled, emit, guard=guard))
+        emit(collect(folder, marker, LocalReader(), cancelled, emit, guard=guard, handoff_session=session))
 
 
 if __name__ == "__main__":

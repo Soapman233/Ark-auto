@@ -48,35 +48,40 @@ def merge_window(index, view, track, category):
     return dict(slot=index, reason=reason, tier=tier, base=base, price=cost)
 
 
-def _full_board_with_substitute(command, own, track):
-    """Check only what is visible before withdrawal. The next choice is unknown."""
+def _removal(command, own, track):
+    """Locate a deployed chess before a withdrawal or a sale, excluding summons."""
     to = command.get("to") or {}
     uid, index = command.get("uid"), to.get("idx")
     board, hand = own.get("board"), own.get("hand")
     count, cap = own.get("deployCount"), own.get("deployCap")
-    if (to.get("area") != "hand" or type(uid) is not int or type(index) is not int
-            or type(count) is not int or type(cap) is not int or count != cap or count <= 0
+    if (type(uid) is not int or uid <= 0 or type(count) is not int or type(cap) is not int
+            or not 0 < count <= cap <= 12
             or own.get("canReady") is not True or not isinstance(board, list)
-            or not isinstance(hand, list) or not 0 <= index < len(hand) or hand[index] is not None):
-        return False
+            or not isinstance(hand, list)):
+        return None
+    if command.get("name") != "sell" and (to.get("area") != "hand" or type(index) is not int
+            or not 0 <= index < len(hand) or hand[index] is not None):
+        return None
     if track is not None:
         deployed = getattr(track, "deployed_chess_count", None)
         if not callable(deployed) or type(actual := deployed()) is not int or actual != count:
-            return False
+            return None
     active = [p.get("uid") for p in board if isinstance(p, dict) and p.get("kind") == "chess"]
-    if (len(active) != count or not all(type(v) is int for v in active)
+    if (len(active) != count or not all(type(v) is int and v > 0 for v in active)
             or len(set(active)) != count or uid not in active
-            or any(isinstance(p, dict) and p.get("uid") == uid for p in hand)):
-        return False
-    return any(isinstance(p, dict) and p.get("kind") == "chess"
-               and type(p.get("uid")) is int and p["uid"] not in active for p in hand)
+            or sum(isinstance(p, dict) and p.get("uid") == uid
+                   for pieces in (board, hand, own.get("temp") or ()) for p in pieces) != 1):
+        return None
+    spare = any(isinstance(p, dict) and p.get("kind") == "chess"
+                and type(p.get("uid")) is int and p["uid"] > 0 and p["uid"] not in active for p in hand)
+    return next(p for p in board if isinstance(p, dict) and p.get("uid") == uid), spare
 
 
 class JointClock(PrepClock):
     def __init__(self, *, pc=False):
         super().__init__()
         self.pc = pc
-        self.last_window = self.last_sale = self.last_roster = None
+        self.last_window = self.last_sale = self.last_roster = self.last_replacement = None
 
     def _sale(self, command, view, reserve, boss):
         # Cold limits include the next decision, not just the sale animation.
@@ -102,8 +107,44 @@ class JointClock(PrepClock):
         self.last_sale = dict(uid=uid, area=area, rack=equipped, costSec=cost, reserveSec=reserve)
         return reserve
 
+    def _replacement(self, command, own, track, base, boss):
+        found = _removal(command, own, track)
+        if not found:
+            return base
+        piece, spare = found
+        selling = command["name"] == "sell"
+        if not spare and not selling:
+            return base
+        floor = 26 if boss else 12
+        tick = 0 if boss else 1
+        cold = (4.2 if self.pc else 3.5) + tick
+        move = round(max(self._reserve_for("move", boss) - floor, cold), 1)
+        first = round(base - floor, 1)
+        buy = 0
+        if selling:
+            # A rack rescan is already included in ordinary PC board sales.
+            award = self._pending[1] == "sell+award"
+            if piece.get("items") and (award or not self.pc):
+                first = max(first, round((27 if award else 6.2) + 13.2, 1))
+            if not spare and not award:
+                # With an empty bench, allow for acquiring one card as well.
+                buy = round(self._reserve_for("buy", boss) - floor, 1)
+        else:
+            # Both legs use the same measured move history.
+            first = move = max(move, first)
+        after = round(floor + buy + move + tick, 1)
+        total = round(first + after, 1)
+        if not selling:
+            self.last_roster = dict(uid=command["uid"], count=own["deployCount"],
+                                    legSec=move, hudSec=tick, reserveSec=total)
+        self.last_replacement = dict(uid=command["uid"], count=own["deployCount"], cap=own["deployCap"],
+                                     source="sell" if selling else "bench", spare=spare,
+                                     firstSec=first, buySec=buy, moveSec=move, hudSec=tick,
+                                     readySec=floor, afterSec=after, reserveSec=total)
+        return total
+
     def reserve(self, command, seconds, *, rnd, boss, view=None, track=None):
-        self.last_window = self.last_sale = self.last_roster = None
+        self.last_window = self.last_sale = self.last_roster = self.last_replacement = None
         base = super().reserve(command, seconds, rnd=rnd, boss=boss, view=view, track=track)
         if self._pending and command.get("name") in ("move","g.move"):
             # Largest measured intervals through the next command were 3.28 s
@@ -113,14 +154,8 @@ class JointClock(PrepClock):
             to = command.get("to") or {}
             floor = 26 if boss else 12
             cold = 4.2 if self.pc else 3.5
-            if _full_board_with_substitute(command, own, track):
-                # Both legs feed the same move history. Budget the slower leg
-                # twice and leave one HUD tick for the ordinary deployment check.
-                leg = round(max(base - floor, cold if boss else cold + 1), 1)
-                tick = 0 if boss else 1
-                base = round(floor + 2 * leg + tick, 1)
-                self.last_roster = dict(uid=command["uid"], count=own["deployCount"],
-                                        legSec=leg, hudSec=tick, reserveSec=base)
+            if to.get("area") == "hand":
+                return self._replacement(command, own, track, base, boss)
             elif (to.get("area") == "board" and type(command.get("uid")) is int
                     and any(p and p.get("kind") == "chess" and p.get("uid") == command["uid"]
                             for p in own.get("hand") or ())):
@@ -129,8 +164,10 @@ class JointClock(PrepClock):
                 if not boss and empty:
                     cold += 1
                 base = max(base,round(floor+cold,1))
-        if self.pc and self._pending and self._pending[1]=="sell":
-            return self._sale(command, view, base, boss)
+        if command.get("name") == "sell" and self._pending:
+            if self.pc and self._pending[1] == "sell":
+                base = self._sale(command, view, base, boss)
+            return self._replacement(command, (view or {}).get("self") or {}, track, base, boss)
         if command.get("name") == "buy" and self._pending and track is not None:
             window = merge_window(command.get("slot"), view, track, self._pending[1])
             if window:

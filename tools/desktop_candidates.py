@@ -8,6 +8,7 @@ import threading
 from harness.config import ROOT as KIT
 from harness.sidecar import ENGINE, Sidecar, SidecarError
 import desktop_first_field
+import desktop_replacement
 import desktop_shop_field
 import desktop_squad
 
@@ -90,6 +91,7 @@ class DesktopSidecar(Sidecar):
         kw.pop("jointOpeningMs", None)
         kw.pop("jointOpeningBudget", None)
         kw.pop("jointShopField", None)
+        kw.pop("jointFillBeforeRemoval", None)
         kw.pop("squad10", None)
         mode = (state.get("config") or {}).get("modeId") if op == "alphaArk" else None
         joint = kw.get("phase") == "econ" and isinstance(mode, str) and mode.startswith("mode_multi_")
@@ -106,6 +108,11 @@ class DesktopSidecar(Sidecar):
         fallback = desktop_shop_field.prepare(self, state, kw) if joint and not profile and left is None else None
         if fallback:
             kw["jointShopField"] = list(fallback.slots)
+        fill = None
+        if joint and not profile and left is None and not fallback:
+            fill = desktop_replacement.prepare(self, state, kw)
+            if fill:
+                kw["jointFillBeforeRemoval"] = True
         result = super().request(op, state, **kw)
         proposal = result.pop("squadProposal",None)
         if profile:
@@ -116,4 +123,6 @@ class DesktopSidecar(Sidecar):
                 raise SidecarError("无法核对开局操作及首部署候选，请手动接管")
             if "shopBackup" in result:
                 return desktop_shop_field.choose(fallback, state, result)
+            if "fieldBackup" in result:
+                return desktop_replacement.choose(fill, state, result)
         return result

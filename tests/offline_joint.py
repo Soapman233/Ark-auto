@@ -21,6 +21,10 @@ SUITES = {
     "alpha_policy": ["AlphaPolicyTests"],
     "joint": ["UnresolvedRankTests", "JointBudgetTests"],
     "roster_window": ["RosterTests"],
+    "replacement": ["ReplacementTests"],
+    "sale_guard": ["SaleGuardTests"],
+    "sale_evidence": ["SaleEvidenceTests"],
+    "supply_provenance": ["SupplyProvenance"],
     "shop_copy": ["CopyTests"],
     "rescan_budget": ["RescanBudgetTests"],
     "scan_window": ["PcScanTests"],
@@ -158,7 +162,7 @@ def main():
               "test_ark_standard_fit.StandardFit"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 442)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 478)
 
 
 if __name__ == "__main__":

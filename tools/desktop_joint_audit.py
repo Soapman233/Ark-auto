@@ -622,6 +622,10 @@ def _sale_target_conflict(row, uid, receipt):
     if not to_hand and not to_board:
         return False  # Compact receipts have no location.
     if isinstance(hand, list):
+        # A complete tracker hand uses null for empty slots. A sparse or
+        # missing hand cannot establish that the selected slot was empty.
+        if to_hand and len(hand) == 10 and 0 <= slot < 10 and hand[slot] is None:
+            return True
         for index, piece in enumerate(hand):
             seen = obj(piece).get("uid")
             if positive(seen) and (to_board and seen == uid or
@@ -629,6 +633,11 @@ def _sale_target_conflict(row, uid, receipt):
                 return True
     if isinstance(board, list):
         target = receipt.get("row"), receipt.get("col")
+        if (to_board and type(own.get("deployCount")) is int
+                and own["deployCount"] == sum(obj(p).get("kind") == "chess" for p in board)
+                and all(type(obj(p).get(k)) is int for p in board for k in ("row", "col"))
+                and not any((p["row"], p["col"]) == target for p in board)):
+            return True
         for piece in board:
             cell = obj(piece).get("row"), obj(piece).get("col")
             seen = obj(piece).get("uid")
@@ -638,6 +647,21 @@ def _sale_target_conflict(row, uid, receipt):
                 if (cell == target) != (seen == uid):
                     return True
     return False
+
+
+def _sale_estimate_conflict(receipt):
+    """Hand and board sale receipts calculate an estimate, not a balance read."""
+    if receipt.get("estimated") is not True:
+        return False
+    before, after = (obj(receipt.get(k)) for k in ("before", "after"))
+    if "funds" not in before or "funds" not in after or "price" not in receipt:
+        return False
+    funds, price, total = before["funds"], receipt["price"], after["funds"]
+    if any(v is not None and (type(v) is not int or v < 0) for v in (funds, price, total)):
+        return True
+    if funds is None or price is None:
+        return total is not None
+    return total != funds + price
 
 
 def _room_sales(row):
@@ -652,8 +676,12 @@ def _room_sales(row):
 def _sale_ledger(rows, errors, worker=()):
     """Track._new never recycles a sold UID, even after a buy, merge or rescan."""
     sold, echoes, final = set(), Counter(), Counter()
+    retired = set()
     for row in rows:
         rnd, kind, result = row.get("round"), row.get("decision"), row.get("result")
+        if kind in ENTRY or kind in ("match end", MANUAL_ROSTER) or _interrupted(row):
+            # Never compare a later tracker to pre-attach or rolled-back state.
+            retired.clear()
         if not positive(rnd):
             continue
         if kind == "make room" and isinstance(result, list):
@@ -670,7 +698,18 @@ def _sale_ledger(rows, errors, worker=()):
                           for key in ("makeRoom", "temp", "tail") if isinstance(result.get(key), list)
                           for op in result[key] if obj(op).get("op") == "sell"]
         else:
-            continue
+            operations = []
+        if retired:
+            # The state precedes this command (including all nested end
+            # operations). Only UID-bearing holdings are identity evidence.
+            own = obj(obj(row.get("state")).get("self"))
+            reappeared = {obj(piece)["uid"] for area in ("hand", "temp", "board")
+                          if isinstance(own.get(area), list) for piece in own[area]
+                          if positive(obj(piece).get("uid")) and piece["uid"] in retired}
+            # Preserve the existing duplicateSaleUid diagnosis for a resale.
+            if reappeared.difference(uid for _, uid, receipt in operations
+                                     if positive(uid) and _receipt_round(receipt, rnd)):
+                errors.add("soldUidPresent")
         for key, uid, receipt in operations:
             if not positive(uid) or not _receipt_round(receipt, rnd):
                 continue
@@ -681,9 +720,12 @@ def _sale_ledger(rows, errors, worker=()):
                     echoes[identity] -= 1
             if key is None and _sale_target_conflict(row, uid, receipt):
                 errors.add("saleTargetMismatch")
+            if _sale_estimate_conflict(receipt):
+                errors.add("saleEstimateMismatch")
             if uid in sold:
                 errors.add("duplicateSaleUid")
             sold.add(uid)
+            retired.add(uid)
     # stdout and decisions are projections of the same make-room event.
     # Their multiplicities must each fit the final receipts independently.
     reported = Counter(key for row in worker for key in _room_sales(row))
@@ -1791,8 +1833,36 @@ def _scan_evidence(rows, device, mode, required):
     return True
 
 
+def _sale_times(rows, gestures):
+    """Use only sale batches in the same windows as _receipted_inputs.
+
+    The full input audit independently requires the exact nodes and receipts.
+    END owns its nested removals, even though starting battle is logged first.
+    A resumed END does not carry the original prep decision's clock.
+    """
+    found, prior = {}, None
+    sales = [at for at, op in gestures if op == "sell"]
+    if not sales:
+        return found
+    for row in rows:
+        kind, now = row.get("decision"), row.get("t")
+        if kind == "prep start":
+            prior = now
+        elif kind in ("prep recovery", "end recovery", "waiting for battle result", "match end"):
+            prior = None
+        elif kind == "prep":
+            if epoch(prior) and epoch(now):
+                operation, count = _claimed_inputs(row)
+                if operation == "sell" and count:
+                    batch = [at for at in sales if prior < at <= now]
+                    if len(batch) == count:
+                        found[id(row)] = (min(batch), max(batch))
+            prior = None if _is_ready(row) else now
+    return found
+
+
 def _clock_evidence(rows, ready_start, before, errors, require_budget, limit, *, strict_move_clock=False,
-                    move_deadline=None):
+                    move_deadline=None, withdrawal_times=None, gestures=()):
     """The deadline can shrink with a HUD update, never move later within a round.
 
     timeLeftSec is measured before input, t after input. Each action therefore
@@ -1800,6 +1870,9 @@ def _clock_evidence(rows, ready_start, before, errors, require_budget, limit, *,
     """
     last = None
     latest = move_deadline
+    timed = withdrawal_times is not None
+    sales = _sale_times(rows, gestures) if timed else {}
+    previous = None
     for row in rows:
         if "shopOpenClock" in row and not valid_window(row, limit):
             errors.add("clockMismatch")
@@ -1807,6 +1880,8 @@ def _clock_evidence(rows, ready_start, before, errors, require_budget, limit, *,
             end = row["t"] + limit
             latest = min(latest, end) if latest is not None else end
         recovery = _recovery_request(row)
+        if row.get("decision") in ("prep start", "prep recovery", "end recovery"):
+            previous = None
         if row.get("decision") != "prep" and not recovery:
             continue
         left, reserve = row.get("timeLeftSec"), row.get("reserveSec")
@@ -1816,6 +1891,18 @@ def _clock_evidence(rows, ready_start, before, errors, require_budget, limit, *,
         if (limit and left > limit) or (last is not None and left > last + .01):
             errors.add("clockMismatch")
         last = left
+        # The next decision cannot have been sampled before the preceding
+        # command completed. Compare before HUD shortening can hide a conflict.
+        if previous and previous[1] + left > previous[0] + .1:
+            errors.add("clockMismatch")
+        previous = None
+        interval = sales.get(id(row)) or (withdrawal_times.get(id(row)) if timed else None)
+        if interval:
+            # All sales in a single END use one decision taken *before* its
+            # first sale. A direct bench starts with a verified Motion.Send.
+            cap = interval[0] + left
+            latest = min(latest, cap) if latest is not None else cap
+            previous = cap, interval[1]
         if not recovery and (require_budget or "reserveSec" in row):
             own = obj(obj(row.get("state")).get("self"))
             if not number(reserve) or reserve <= 0:
@@ -1841,6 +1928,17 @@ def _clock_evidence(rows, ready_start, before, errors, require_budget, limit, *,
                   and positive(own.get("deployCount")) and left + .01 < reserve):
                 # Rounding timeLeftSec to hundredths can produce equality.
                 errors.add("reserveExhausted")
+            elif (interval and own.get("canReady") is True and positive(own.get("deployCount"))
+                  and not row.get("decisionSource") and "proposedCommand" not in row
+                  and obj(row.get("command")).get("name") in ("sell", "move", "end")):
+                # Cold costs are lower bounds only. Awards, PC controls and
+                # replacement windows can all require longer than this.
+                floor = PrepClock().reserve(row["command"], left, rnd=row["round"],
+                                             boss=row["round"] in (14, 15))
+                if reserve < floor:
+                    errors.add("invalidReserve")
+                if left + .005 < reserve:
+                    errors.add("reserveExhausted")
         if not _is_ready(row) and not recovery and epoch(row.get("t")):
             if ready_start is not None and row["t"] > ready_start + .05:
                 errors.add("receiptOrder")
@@ -2031,7 +2129,7 @@ def _prep_intervals(rows, ready_start):
 def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures=(), require_candidates=False,
            require_identity=False, style_id=None, native_ready=None, strict_ready=False, strict_shop=False,
            strict_timeline=False, check_click_window=False, check_origin=False, require_verified_at=False,
-           strict_move_clock=False, require_dispatch=False, move_deadline=None):
+           strict_move_clock=False, require_dispatch=False, move_deadline=None, withdrawal_times=None):
     errors = set()
     rows = [r for r in records if r.get("round") == rnd]
     if not _facing_evidence(rows):
@@ -2166,7 +2264,7 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
     original = timing.get("initialBeforeSec") if strict_ready else None
     _clock_evidence(rows, ready_start, original if number(original) else before,
                     errors, require_proof, prep_limit(mode, rnd), strict_move_clock=strict_move_clock,
-                    move_deadline=move_deadline)
+                    move_deadline=move_deadline, withdrawal_times=withdrawal_times, gestures=gestures)
     # A re-scan/re-decision is an input to Ready, never an event after it.
     # The only recovery logged after 'starting battle' is its own Ready receipt.
     for i, event in enumerate(rows):
@@ -2487,6 +2585,10 @@ def audit_session(directory, *, seen_commands=None):
             scan = obj(row.get("result"))
             if "applied" in scan and type(scan["applied"]) is not bool:
                 errors.add("recoveryBoard")
+        if "fillBeforeRemoval" in row or "fillBeforeRemoval" in alpha:
+            from desktop_replacement import valid_record
+            if "fillBeforeRemoval" in row or not valid_record(row, device):
+                errors.add("candidateGuard")
         if "openingGuard" in row or ("openingGuard" in alpha and (
                 not desktop_first_field.valid_record(row) or obj(alpha["openingGuard"]).get("device", device) != device)):
             errors.add("openingGuard")
@@ -2584,12 +2686,14 @@ def audit_session(directory, *, seen_commands=None):
     strict_moves = release >= (0, 4, 6)
     gestures = _gameplay(rows, other, strict_moves=strict_moves)
     move_flags, verified_moves, move_caps = {}, Counter(), {}
+    withdrawal_times = {} if eligible and release >= (0, 7, 7) else None
     if strict_moves and eligible:
         from desktop_move_audit import move_audit
         move_flags, verified_moves = move_audit(rows, root / "maa", status.get("pid"), zone, device,
                                                 require_hud=release >= (0, 5, 1),
                                                 require_source=release >= (0, 5, 2),
                                                 require_repeat=release >= (0, 7, 5),
+                                                withdrawal_times=withdrawal_times,
                                                 deadline_caps=move_caps if release >= (0, 7, 5) else None)
         gestures.update(verified_moves)
         for found in move_flags.values():
@@ -2609,7 +2713,7 @@ def audit_session(directory, *, seen_commands=None):
                      strict_timeline=strict_timeline, check_click_window=release >= (0, 6, 3),
                      check_origin=strict_origin, require_verified_at=release >= (0, 7, 1),
                      strict_move_clock=release >= (0, 7, 5), require_dispatch=release >= (0, 7, 6),
-                     move_deadline=move_caps.get(n))
+                     move_deadline=move_caps.get(n), withdrawal_times=withdrawal_times)
               for n in sorted(set(ordered))]
     if timeline is not None:
         if check_sales:
@@ -2726,7 +2830,7 @@ def audit_session(directory, *, seen_commands=None):
         structural.update(("deviceLogMissing", "deviceLogUnreadable"))
     if check_sales:
         structural.update(("duplicateSaleUid", "saleTargetMismatch", "saleEchoMissing",
-                           "saleActionMissing", "actionCountMismatch"))
+                           "saleActionMissing", "actionCountMismatch", "soldUidPresent", "saleEstimateMismatch"))
     if strict_timeline:
         structural.add("settlementMismatch")
     structural.add("alphaModelMismatch")

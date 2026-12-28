@@ -114,12 +114,21 @@ class RosterTests(unittest.TestCase):
         for changes in (dict(hand=[None, None]), dict(hand=[dict(kind="token", uid=3), None]),
                         dict(hand=[piece(3), piece(4)]), dict(hand=[piece(2), None]),
                         dict(board=[piece(1), piece(1)]), dict(board=[piece(1), piece(3)]),
-                        dict(deployCap=3), dict(deployCount=True), dict(canReady=False)):
+                        dict(deployCap=1), dict(deployCount=True), dict(canReady=False)):
             c = JointClock()
             own = dict(roster(), **changes)
             target = c.reserve(bench(), 19, rnd=7, boss=False, view=dict(self=own))
             self.assertEqual(target, 15.5)
             self.assertIsNone(c.last_roster)
+
+        for pc, limit in ((False, 22), (True, 23.4)):
+            live = Offline(pc)
+            live.model_state["self"]["deployCap"] = 3
+            self.assertEqual(live.choose(19), "ready")
+            self.assertEqual(live.row["rosterWindow"]["reserveSec"], limit)
+            self.assertEqual(live.row["replacementWindow"]["count"], 2)
+            self.assertEqual(live.row["replacementWindow"]["cap"], 3)
+            self.assertEqual(live.choose(limit+.1), "move")
         for idx in (-1, True, 2):
             cmd = bench()
             cmd["to"]["idx"] = idx
