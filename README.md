@@ -69,7 +69,7 @@ cd Ark-auto
 
 ## 开发与复核
 
-- [录像识别训练](docs/录像识别训练.md)支持从本地整局录像筛选补给画面，逐帧标注后按录制者和对局分别验证。当前仅用于离线研究。[公开视频候选](docs/多人整局录像候选.md)未用于训练。
+- [录像识别训练](docs/录像识别训练.md)支持从本地整局录像筛选补给画面，逐帧标注后按录制者和对局分别验证。当前仅用于离线研究。[公开视频候选](training/vision/多人整局录像候选.md)未用于训练。
 - [当前改动](CHANGELOG.md) 和 [多人稳定性路线图](docs/多人稳定性路线图.md) 记录已解决的问题、待验证场景与验收口径。
 - [参与开发](CONTRIBUTING.md) 说明如何在没有模拟器的环境里运行测试。[实验记录](DEVELOPMENT.md)保留历次单人和多人对照，标注「本机」的文件需要本地存档。
 - [提交异常](https://github.com/Soapman233/Ark-auto/issues/new?template=bug.md) 或 [补充流派与反例](https://github.com/Soapman233/Ark-auto/issues/new?template=strategy.md) 时，请移除账号、设备标识和原始日志。
