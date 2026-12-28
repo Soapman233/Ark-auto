@@ -335,7 +335,7 @@ def reconnect_conflicts(checkpoint, view, chess, style):
     return {}
 
 
-def _joint_skillful_pair(live, own, uid, active):
+def _joint_skillful_pair(live, own, uid, active, available_hand):
     """One or two Court cores can carry an enhanced, two-operator aura.
 
     Require a golden core, visible layers, and no way to keep the aura with
@@ -376,9 +376,9 @@ def _joint_skillful_pair(live, own, uid, active):
     for key in ("count", "tier"):
         if visible[0].get(key) is not None and (type(visible[0][key]) is not int or visible[0][key] != active[key]):
             return False
-    # Even if every held operator were fielded instead, the remaining distinct
+    # Even if every available operator were fielded instead, the remaining distinct
     # bond members must be insufficient. This also includes item-granted bonds.
-    available = [p for p in own["board"] + own["hand"] if p and p["uid"] != uid]
+    available = [p for p in own["board"] + available_hand if p and p["uid"] != uid]
     return not any(b["bondId"] == bond and b["active"] for b in derive_bonds(available, gd))
 
 
@@ -463,7 +463,15 @@ def _loss(live, own, uid, name, conflicts):
         return
     members = {_name(chess, p) for p in board if p["uid"] not in conflicts} & core
     original = _variant(chess, target)
-    for piece in board + hand:
+    available_hand = hand
+    benched = getattr(getattr(live, "backend", None), "benched", None)
+    if (isinstance(benched, set) and benched and live.a.multi and live.req.get("mode") == "joint"
+            and live.backend.turn == (live.state.game, live.state.round)):
+        # FIELD excludes this UID for the turn. Keep other copies and the actual
+        # hand intact for bond derivation, including any item-granted bonds.
+        excluded = {i for i in benched if type(i) is int and i > 0}
+        available_hand = [p for p in hand if not p or p["uid"] not in excluded or _name(chess, p) != name]
+    for piece in board + available_hand:
         if (not piece or piece["uid"] == uid or piece["uid"] in conflicts
                 or _name(chess, piece) != name):
             continue
@@ -475,7 +483,7 @@ def _loss(live, own, uid, name, conflicts):
         return
     if not can_derive_bonds(board, hand, live.gd):
         return
-    if len(members) < 3 and (conflicts or not _joint_skillful_pair(live, own, uid, active[0])):
+    if len(members) < 3 and (conflicts or not _joint_skillful_pair(live, own, uid, active[0], available_hand)):
         return
 
     def tier(cards):
@@ -875,7 +883,7 @@ def observe_core_guard(live, row):
         valid = (row.get("decision") == "prep" and row.get("decisionSource") == SOURCE
                  and row.get("command") == {"name": guard["action"]} and type(row.get("round")) is int
                  and row["round"] == guard["round"] and _ready_proof(ready, guard)
-                 and (not any(k in result for k in ("sidecar", "rosterUids", "layout")) if direct
+                 and (not any(k in result for k in ("sidecar", "rosterUids", "layout", "ready")) if direct
                       else _roster_proof(result, guard))
                  and not any(result.get(k) for k in ("makeRoom", "tail", "overflow", "removed")))
     guard["status"] = "confirmed" if valid else "unverified"

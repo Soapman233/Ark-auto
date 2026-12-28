@@ -2585,9 +2585,11 @@ def audit_session(directory, *, seen_commands=None):
             scan = obj(row.get("result"))
             if "applied" in scan and type(scan["applied"]) is not bool:
                 errors.add("recoveryBoard")
-        if "fillBeforeRemoval" in row or "fillBeforeRemoval" in alpha:
+        fills = {"fillBeforeRemoval", "fillBeforeBuy"}
+        if fills.intersection(row) or fills.intersection(alpha):
             from desktop_replacement import valid_record
-            if "fillBeforeRemoval" in row or not valid_record(row, device):
+            if (fills.intersection(row) or ("fillBeforeBuy" in alpha and release < (0,7,8))
+                    or not valid_record(row, device, strict=release >= (0,7,8))):
                 errors.add("candidateGuard")
         if "openingGuard" in row or ("openingGuard" in alpha and (
                 not desktop_first_field.valid_record(row) or obj(alpha["openingGuard"]).get("device", device) != device)):
@@ -2693,6 +2695,7 @@ def audit_session(directory, *, seen_commands=None):
                                                 require_hud=release >= (0, 5, 1),
                                                 require_source=release >= (0, 5, 2),
                                                 require_repeat=release >= (0, 7, 5),
+                                                strict_dispatch=release >= (0, 7, 8),
                                                 withdrawal_times=withdrawal_times,
                                                 deadline_caps=move_caps if release >= (0, 7, 5) else None)
         gestures.update(verified_moves)

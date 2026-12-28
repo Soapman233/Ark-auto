@@ -1,14 +1,46 @@
-"""Use one of the same inference's legal placements before a timed-out removal."""
+"""Use a legal hand placement from the same inference when a proposal cannot fit."""
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
-from math import isfinite
+from functools import lru_cache
+import json
+from math import ceil, isfinite
 from time import perf_counter
 from types import SimpleNamespace
 
 from desktop_resolution import JointClock, ensure_clear
 
 _live = ContextVar("fill_before_removal", default=None)
+
+
+def undo_count(backend, command, row, before):
+    """Refund exactly one speculative increment when the clock issued Ready."""
+    key = {"buy":"buys", "sell":"sells", "refresh":"refreshes"}.get(command.get("name"))
+    if key is None or before is None or not isinstance(getattr(backend, "counts", None), dict):
+        return
+    old = before.get(key, 0)
+    expected = {"kind":command["name"]}
+    if key == "buys":
+        expected["idx"] = command.get("slot")
+    elif key == "sells":
+        expected["uid"] = command.get("uid")
+    if (type(old) is int and type(backend.counts.get(key)) is int and backend.counts[key] == old + 1
+            and (row.get("alphaArk") or {}).get("action") == expected):
+        backend.counts[key] = old
+
+
+def _resolved(live):
+    card = getattr(live, "_unconfirmed_card", None)
+    if card is None:
+        return True
+    s = live.state
+    # Retain the original evidence, but do not give last round's offer
+    # authority over a freshly inventoried, later round in this same game.
+    return (isinstance(card, tuple) and len(card) == 6 and type(card[0]) is int
+            and card[0] == s.game and type(card[1]) is int and 0 < card[1] < s.round
+            and type(card[2]) is int and card[2] > 0 and type(card[3]) is int and card[3] >= 0
+            and isinstance(card[4], str) and card[4] and type(card[5]) is int and card[5] > 0
+            and s.holdings_round == s.prep_round == s.round and live.facts.get("holdingsApplied") is True)
 
 
 @contextmanager
@@ -33,8 +65,11 @@ def _current(live, view):
             and s.band_id == own["bandId"] and live.backend.turn == (s.game, s.round)
             and live.prep_deadline() is not None and not (s.dirty_areas or s.move_history
               or s.layout_step or s.layout_before or s.end_round is not None or s.dirty_rack_slot is not None)
+            and _resolved(live)
             and not any(getattr(live, name, None) for name in ("facing_pending", "core_conflicts",
-                        "_unconfirmed_card", "_shop_rescan", "_shop_refresh", "_shop_field_scan"))
+                        "_shop_rescan", "_shop_refresh", "_shop_field_scan"))
+            and getattr(live, "_ready_attempt", None) != (s.game, s.round)
+            and not (getattr(live, "stop_event", None) and live.stop_event.is_set())
             and not any(live.facts.get(k) for k in ("mimic", "levelPreview", "ending", "upgradePending"))
             and all(seat["canReady"] is True and type(seat["deployCount"]) is int
                     and type(seat["deployCap"]) is int and seat["deployCount"] == own["deployCount"]
@@ -71,36 +106,173 @@ def prepare(sc, view, options):
                            benched=set(backend.benched), fielded=set(backend.fielded))
 
 
-def _ranking(rows, action, probability, total, detail):
+def _ranking(rows, action, probability, total, detail, own=None):
     if not isinstance(rows, list) or not rows or len(rows) != detail["fields"]:
         return False
-    prev = -1
+    prev = slot = -1
     seen = set()
+    if own is not None and "original" in detail:
+        # The base enumerator emits END, shop actions and chess sales before
+        # the contiguous field segment. Withdrawals follow that segment.
+        first, last = rows[0]["i"], rows[-1]["i"]
+        count = sum(1 for p in own["hand"] if p and p.get("kind") == "chess")
+        original, idx = detail["original"], detail["originalIndex"]
+        if (type(idx) is not int or not 0 < idx < total or first < 1 + count + own["deployCount"]
+                or (idx <= last if original["kind"] == "bench" else idx >= first)):
+            return False
     for row in rows:
         i, p, act = row["i"], row["p"], row["act"]
         if (type(i) is not int or not prev < i < total or i == detail["originalIndex"]
                 or type(p) not in (float,int) or not 0 <= p <= detail["originalProbability"]
                 or act["kind"] != "field" or type(act["uid"]) is not int or act["uid"] in seen):
             return False
+        if own is not None:
+            to = act.get("to") or {}
+            hand = [j for j,piece in enumerate(own["hand"]) if piece and piece.get("kind") == "chess"
+                    and piece.get("uid") == act["uid"]]
+            if (set(act) != {"kind","uid","to"} or len(hand) != 1 or hand[0] <= slot
+                    or act["uid"] <= 0 or prev >= 0 and i != prev+1
+                    or any(q and q.get("uid") == act["uid"] for q in own["board"]+own["temp"])
+                    or type(to.get("row")) is not int or type(to.get("col")) is not int
+                    or set(to) != {"area","row","col"} or to["area"] != "board"
+                    or f'{to["row"]},{to["col"]}' not in own["deployTiles"]
+                    or any(q and (q["row"],q["col"]) == (to["row"],to["col"]) for q in own["board"])):
+                return False
+            slot = hand[0]
         prev = i
         seen.add(act["uid"])
     selected = max(rows, key=lambda r:r["p"])
-    return (sum(row["p"] for row in rows) + detail["originalProbability"] <= 1.000000001
+    mass = sum(row["p"] for row in rows)
+    top = detail["originalProbability"]
+    return ((own is None or mass + (total-len(rows))*top >= 1-1e-9)
+            and mass + top <= 1.000000001
             and selected == dict(i=detail["selectedIndex"], act=action, p=probability))
 
 
-def valid_record(row, device):
+def _offer(own, slot):
+    cards, funds = own["shop"]["slots"], own["funds"]
+    if type(slot) is not int or not 0 <= slot < len(cards) or type(funds) is not int:
+        return None
+    card = cards[slot]
+    if (card and card.get("sold") is False and card.get("kind") == "chess"
+            and isinstance(card.get("id"),str) and card["id"] and type(card.get("price")) is int
+            and 0 < card["price"] <= funds):
+        return card["id"], card["price"], funds
+
+
+def _original(own, original):
+    kind = original["kind"]
+    if kind == "buy":
+        return set(original)=={"kind","idx"} and _offer(own, original["idx"]) is not None
+    uid = original["uid"]
+    if (type(uid) is not int or uid <= 0
+            or sum(bool(p and p["uid"] == uid and p["kind"] == "chess") for p in own["board"]) != 1
+            or any(p and p["uid"] == uid for p in own["hand"] + own["temp"])):
+        return False
+    if kind == "sell":
+        return original == dict(kind="sell", uid=uid)
+    free = next((i for i,p in enumerate(own["hand"]) if p is None),None)
+    return (free is not None and type((original.get("to") or {}).get("idx")) is int
+            and original == dict(kind="bench", uid=uid, to=dict(area="hand", idx=free)))
+
+
+@lru_cache(maxsize=1)
+def _catalog():
+    from desktop_move_audit import _KIT
+    return json.loads((_KIT/"data/catalog-newsim.json").read_bytes())["raw"]
+
+
+def _targets(view, rows):
+    """Independently check every field against this stage's ordered, calibrated cells."""
+    from desktop_move_audit import _points
+    stage, own = view["match"]["stageId"], view["self"]
+    raw = _catalog()
+    pts = _points(stage, "normal")
+    valid = pts["normal"].keys() & pts["drag"].keys()
+    layout = raw["stages"][stage]["deployTiles"]["normal"]
+    tiles = {f"{r},{c}":kind for source,kind in (("melee","melee"),("rangedOnly","ranged"))
+             for r,c in layout[source] if (r,c) in valid}
+    if list(tiles.items()) != list(own["deployTiles"].items()):
+        return False
+    occupied = {f'{p["row"]},{p["col"]}' for p in own["board"] if p}
+    hand = {p["uid"]:p["id"] for p in own["hand"] if p}
+    for row in rows:
+        act = row["act"]
+        record = raw["chess"][hand[act["uid"]]]
+        high = record.get("rangedTilesOnly") is True
+        melee = (record.get("position") or "").upper()=="MELEE" and not record.get("placeOnRanged") and not high
+        first = next((k for k,t in tiles.items() if k not in occupied
+                      and not (high and t=="melee" or melee and t=="ranged")),None)
+        if first != f'{act["to"]["row"]},{act["to"]["col"]}':
+            return False
+    return True
+
+
+def _window_ok(own, original, window, device, strict):
+    if window["source"] != original["kind"]:
+        return False
+    if original["kind"] == "buy":
+        from desktop_clock import _COLD
+        category = window["category"]
+        return (category in ("buy","buy+merge","buy+bonus") and type(window["slot"]) is int
+                and window["slot"] == original["idx"] and type(window["price"]) is int
+                and _offer(own,window["slot"]) == (window["id"],window["price"],own["funds"])
+                and window["reserveSec"] >= round(12+_COLD[category],1))
+    if (original["kind"] not in ("bench","sell") or window["spare"] is not True
+            or type(original["uid"]) is not int or original["uid"] != window["uid"]
+            or not any(p and p["kind"]=="chess" and p["uid"]==original["uid"] for p in own["board"])):
+        return False
+    if not strict:
+        return True
+    leg = 5.2 if device=="pc" else 4.5
+    first = leg if original["kind"]=="bench" else (7.6 if device=="pc" else 6.2)
+    return (window["readySec"]==12 and window["hudSec"]==1 and window["buySec"]==0
+            and window["moveSec"] >= leg and window["firstSec"] >= first
+            and window["afterSec"] == round(13+window["moveSec"],1)
+            and window["reserveSec"] == round(window["firstSec"]+window["afterSec"],1))
+
+
+def _quote_matches(row, detail):
+    quoted, final = detail["moveSec"], row["reserveSec"]
+    if type(final) not in (float, int) or not isfinite(final):
+        return False
+    if quoted == final:
+        return True
+    # A pending move can gain one or more tenths between preview and
+    # dispatch. Recompute the measured interval from the same prior move.
+    prior = detail.get("priorMoveLeftSec")
+    preview, issued = detail["leftSec"], row["timeLeftSec"]
+    if (type(prior) not in (int,float) or not isfinite(prior)
+            or not prior > preview >= issued - .0051 or not quoted < final <= 42):
+        return False
+    def quote(left):
+        return 12 + ceil(min(30, prior-left)*10 - 1e-9)/10
+    return (quote(preview+.000051) <= quoted and quote(issued+.00501) <= final <= quote(issued-.00501)
+            and round(final,1) == final and final-quoted <= preview-issued+.1051)
+
+
+def valid_record(row, device, *, strict=True):
     """Reconcile one fallback against the recorded hand, target and budget."""
     from desktop_shop_field import field_candidate
     try:
         result, own = row["alphaArk"], row["state"]["self"]
-        detail, action = result["fillBeforeRemoval"], result["action"]
+        key, = {"fillBeforeRemoval","fillBeforeBuy"}.intersection(result)
+        detail, action = result[key], result["action"]
         original, window = detail["original"], detail["window"]
         uid, pos = action["uid"], action["to"]
         issued = row["command"]
         if issued == {"name":"ready"} and row.get("decisionSource") == "clock":
             issued = row["proposedCommand"]
         seconds, move = detail["leftSec"], detail["moveSec"]
+        if (key=="fillBeforeBuy") != (original["kind"]=="buy"):
+            return False
+        if strict and (device not in ("pc","adb") or not _original(own, original)
+                       or own.get("canReady") is not True or own["deployCount"] <= 0
+                       or any(own["shop"].get(k) for k in ("rewardPhase","rewardPending","rewardOffer","levelPreview"))
+                       or not _quote_matches(row, detail)
+                       or any(k in result for k in ("candidateGuard","openingGuard","squad10","shopField","fieldBackup"))
+                       or not _targets(row["state"], detail["index"])):
+            return False
         alt = dict(detail, action=action, probability=result["probability"])
         field_candidate(SimpleNamespace(benched=set(),fielded=set()),own,
                         dict(result,probability=detail["originalProbability"]),alt)
@@ -108,16 +280,17 @@ def valid_record(row, device):
                 and result["ok"] is True and row.get("commandId") and own["deployField"] == "normal"
                 and type(seconds) in (int,float) and isfinite(seconds)
                 and type(move) in (int,float) and move >= (17.2 if device=="pc" else 16.5)
-                and move + 1 <= seconds <= window["reserveSec"] and 0 < row["timeLeftSec"] <= seconds+.006
+                and type(detail.get("bufferSec",1)) in (int,float) and detail.get("bufferSec",1) in (1,2.2)
+                and move + detail.get("bufferSec",1) <= seconds <= window["reserveSec"]
+                and 0 < row["timeLeftSec"] <= seconds+.006
                 and window["count"] == own["deployCount"] < own["deployCap"] == window["cap"]
-                and window["source"] == original["kind"] in ("bench","sell") and window["spare"] is True
-                and type(original["uid"]) is int and original["uid"] == window["uid"]
-                and any(p and p["kind"] == "chess" and p["uid"] == original["uid"] for p in own["board"])
+                and _window_ok(own, original, window, device, strict)
                 and sum(bool(p and p["kind"] == "chess" and p["uid"] == uid) for p in own["hand"]) == 1
                 and not any(p and (p["row"],p["col"]) == (pos["row"],pos["col"]) for p in own["board"])
                 and issued == dict(name="move",uid=uid,to=pos,dir="RIGHT")
-                and _ranking(detail["index"],action,result["probability"],result["count"],detail))
-    except (KeyError, TypeError, AttributeError, RuntimeError, ValueError, OverflowError):
+                and _ranking(detail["index"],action,result["probability"],result["count"],detail,
+                             own if strict else None))
+    except (KeyError, TypeError, AttributeError, RuntimeError, ValueError, OverflowError, OSError, IndexError):
         return False
 
 
@@ -135,7 +308,7 @@ def choose(plan, view, result):
             or result.get("ok") is not True or plan.view != view or not _current(live,view)
             or plan.turn != backend.turn or plan.counts != backend.counts
             or backend.fielded != plan.fielded or backend.benched != plan.benched
-            or original.get("kind") not in ("bench","sell") or live.squad10 is not None
+            or not _original(view["self"], original) or live.squad10 is not None
             or any(k in result for k in ("squad10","openingGuard","candidateGuard","shopField"))):
         raise RuntimeError("补位候选与原始决策不符")
     deadline, _ = live._joint_ready_bounds()
@@ -146,22 +319,43 @@ def choose(plan, view, result):
     def preview(action):
         _, cmd = decode(action, own)
         clock = deepcopy(live.clock)
-        limit = clock.reserve(cmd, seconds, rnd=live.state.round, boss=False, view=view, track=live.track)
+        limit = clock.reserve(cmd, seconds, rnd=live.state.round, boss=False, view=view, track=live.track,
+                              unavailable=plan.benched | plan.fielded)
+        if action["kind"] == "buy":
+            slot = action["idx"]
+            offer = _offer(own,slot)
+            if (not offer or offer != _offer(live.observed["self"],slot) or not clock._pending
+                    or own["shop"]["level"] != live.state.shop_level
+                    or live.observed["self"]["shop"]["level"] != live.state.shop_level):
+                return limit, None
+            return limit, dict(source="buy",slot=slot,count=own["deployCount"],cap=own["deployCap"],
+                               reserveSec=limit,category=clock._pending[1],price=offer[1],id=offer[0])
         return limit, clock.last_replacement
     limit, window = preview(original)
-    if not window or not window["spare"] or seconds > limit:
+    if not window or window.get("spare") is False or seconds > limit:
         return result
     candidate = field_candidate(plan, own, result, alt)
     if not _ranking(alt.get("index"),candidate,alt["probability"],result["count"],
-                    dict(alt,originalProbability=result["probability"])):
+                    dict(alt,original=original,originalProbability=result["probability"]), own):
         raise RuntimeError("备选补位与本次部署候选排序不一致")
-    field_source(live, own, candidate["uid"], candidate["to"])
+    for row in alt["index"]:
+        act = row["act"]
+        if act["uid"] in plan.benched:
+            raise RuntimeError("备选部署包含本轮已撤下的干员")
+        field_source(live, own, act["uid"], act["to"])
     cost, _ = preview(candidate)
     live.guard.check()
     left = deadline - perf_counter()
-    if not cost + 1 < left <= limit or live.prep_deadline() != deadline:
+    # Collapsing the shop took up to 1.989 s to the hand press in the
+    # archived direct deployments. Native checks still own the final cutoff.
+    buffer = 2.2 if getattr(live,"_shop_open",False) else 1
+    if not cost + buffer < left <= limit or live.prep_deadline() != deadline:
         return result
     detail = dict(original=original, originalProbability=result["probability"], leftSec=round(left, 4),
                   originalIndex=alt["originalIndex"], selectedIndex=alt["selectedIndex"], fields=alt["fields"],
-                  moveSec=cost, window=window, index=alt["index"])
-    return dict(result, action=candidate, probability=alt["probability"], fillBeforeRemoval=detail)
+                  moveSec=cost, bufferSec=buffer, window=window, index=alt["index"])
+    prior = live.clock._pending
+    if prior and prior[:2] == (live.state.round, "move") and prior[2] > left:
+        detail["priorMoveLeftSec"] = prior[2]
+    key = "fillBeforeBuy" if original["kind"] == "buy" else "fillBeforeRemoval"
+    return dict(result, action=candidate, probability=alt["probability"], **{key:detail})

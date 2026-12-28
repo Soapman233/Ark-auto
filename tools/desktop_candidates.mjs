@@ -83,8 +83,12 @@ export function shopField(req,candidates,logits,best){
       !openingModes.has(req.state.config.modeId))return;
   const fill=req.jointFillBeforeRemoval===true;
   if(fill){
-    if(req.jointShopField||!['bench','sell'].includes(original.kind)||
-        !(own.deployCount>0&&own.deployCount<own.deployCap)||
+    if(req.jointShopField||!(own.deployCount>0&&own.deployCount<own.deployCap))return;
+    if(original.kind==='buy'){
+      const slot=own.shop?.slots?.[original.idx];
+      if(!Number.isInteger(original.idx)||slot?.sold!==false||slot.kind!=='chess'||
+          !Number.isInteger(slot.price)||!(slot.price>0&&slot.price<=own.funds))return;
+    }else if(!['bench','sell'].includes(original.kind)||
         !own.board.some(p=>p?.kind==='chess'&&p.uid===original.uid))return;
   }else if(!Array.isArray(req.jointShopField)||original.kind!=='buy'||
       !req.jointShopField.includes(original.idx)||own.deployCap!==8||own.deployCount!==7)return;

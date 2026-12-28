@@ -177,7 +177,8 @@ def exercise(root, cls, catalog, style, name, squad=False, first=2, rnd=2):
         if name == "modelDisabled":
             live.squad10 = None
         live.facts["screen"] = "equipmentSelection"
-        page = dict(state=dict(config=dict(modeId=MODE), match=dict(round=None), equipmentOffers=[]))
+        page = dict(mumuSupplyTitle="道具补给",
+                    state=dict(config=dict(modeId=MODE), match=dict(round=None), equipmentOffers=[]))
         try:
             with patch.object(fast, "_supply_frame", return_value={} if name == "noPage" else page):
                 live.io_supply_encode()

@@ -138,7 +138,11 @@ class LifecycleTests(unittest.TestCase):
                             stage_id="act3autochess_m01", reconnecting=False, pending_action=None)
             live.facts = dict(screen="equipmentSelection", multi=True)
             if scan:
-                data = dict(state=dict(config=dict(modeId=req["modeId"]), match={}, equipmentOffers=[]))
+                live.gd = NS(mode=dict(spRounds=[3, 9]))
+                live._ready_attempt = (0, 2)
+                live._desktop_verified_ready = (0, req["modeId"], 2)
+                data = dict(mumuSupplyTitle="道具补给",
+                            state=dict(config=dict(modeId=req["modeId"]), match={}, equipmentOffers=[]))
                 if PEER_VIEW in rows:
                     data["peerSupply"] = dict(title="道具补给", turn="other", seconds=15, canClick=False,
                         cards=[dict(idx=i, id=k, name=k, tier=1, soldOut=i in (1,4))

@@ -58,16 +58,37 @@ def bind_attachment(live):
         live._supply_attached = value
 
 
+def _ready_key(live):
+    """Both standard starts must have a live Ready receipt for the preceding round."""
+    game, rnd = live.state.game, live.state.round
+    mode = getattr(getattr(live, "gd", None), "mode", None)
+    if (type(game) is not int or type(rnd) is not int or rnd not in (2, 8)
+            or not isinstance(mode, dict) or rnd+1 not in (mode.get("spRounds") or ())
+            or getattr(live, "_ready_attempt", None) != (game, rnd)
+            or getattr(live, "_desktop_verified_ready", None) != (game, STANDARD, rnd)):
+        return None
+    return game, rnd, getattr(live, "_desktop_ready_epoch", 0)
+
+
 def _after_ready(live):
     bound = getattr(live, "_supply_attached", None)
-    if bound is None or bound != _attached_identity(live):
-        return None
-    rnd = live.state.round
-    if (rnd not in (2, 8) or getattr(live, "_ready_attempt", None) != (bound.game, rnd)
-            or getattr(live, "_desktop_verified_ready", None) != (bound.game, STANDARD, rnd)
-            or rnd+1 not in live.gd.mode.get("spRounds", ())):
-        return None
-    return bound
+    if bound is not None and bound == _attached_identity(live) and _ready_key(live) is not None:
+        return bound
+
+
+def _briefing(live):
+    report = getattr(live, "report", None)
+    if getattr(report, "standard_wait", None) is not True:
+        return False
+    req, doc = live.req, report.doc
+    band, session = live.state.band_id, req.get("session")
+    return (isinstance(band, str) and bool(band.strip()) and isinstance(session, str) and bool(session)
+            and req.get("start") == "jointBriefing" and req.get("token") == "127.0.0.1:16384"
+            and req.get("commander") == band and req.get("modeId") == STANDARD
+            and req.get("stageId", STAGE) == STAGE and req.get("replay", False) is False
+            and not any(k in req for k in ("source", "guidance", "captureAfterSupply"))
+            and all(doc.get(k) == req.get(k) for k in ("device", "mode", "session", "start", "commander", "modeId"))
+            and doc.get("waitingBriefing") is False)
 
 
 class _Observation(NamedTuple):
@@ -109,18 +130,8 @@ def take_observation(live, row):
                 or proof.attached != _attached_identity(live)):
             return None
         return proof
-    if not live.report.standard_wait:
-        return None
-    _, _, band, session = proof.key
-    doc = live.report.doc
-    if (not isinstance(band, str) or not band.strip() or not session or doc.get("session") != session
-            or live.req.get("start") != "jointBriefing" or live.req.get("token") != "127.0.0.1:16384"
-            or doc.get("commander") != band
-            or live.req.get("commander") != band or live.req.get("modeId") != STANDARD
-            or doc.get("modeId") != STANDARD or doc.get("waitingBriefing") is not False
-            or doc.get("start") != "jointBriefing"):
-        return None
-    return proof
+    # The stop log also invalidated Ready on a briefing start.
+    return proof if _briefing(live) else None
 
 
 def handoff(live):
@@ -133,7 +144,9 @@ def handoff(live):
     key = _identity(live)
     if key is None:
         raise RuntimeError(HANDOFF)
+    ready = _ready_key(live)
     attached = _after_ready(live)
+    briefing = _briefing(live)
     # The engine may save a checkpoint and diagnostic image before emitting stop.
     # Time spent on those writes must consume, not renew, the handoff window.
     start = perf_counter()
@@ -146,6 +159,7 @@ def handoff(live):
     live.guard.check()
     data = result.get("state") if isinstance(result, dict) else None
     if (_identity(live) != key or not 0 <= perf_counter()-start < 2 or not isinstance(data, dict)
+            or result.get("mumuSupplyTitle") != "道具补给"
             or not isinstance(data.get("config"), dict) or data["config"].get("modeId") != STANDARD):
         raise RuntimeError(HANDOFF)
     message = HANDOFF
@@ -160,13 +174,15 @@ def handoff(live):
                       result=dict(seconds=peer["seconds"],occupied=occupied,canClick=False,
                                   ids=[c["id"] for c in cards])))
         message = f"道具补给由队友决策中，已占 {len(occupied)} 格，余 {peer['seconds']} 秒。尚未验证本人确认页，请接手"
-    # Reader.read adds this list only on equipmentSelection. It may be empty
-    # even for a real six-card page. The covered HUD normally has no stage/round.
+    # The list is often empty on a real six-card page. Reader hints and the
+    # shared Supply.Screen node alone cannot distinguish the two shop titles.
     match = data.get("match")
-    if (isinstance(data.get("equipmentOffers"), list) and isinstance(match, dict)
+    if (ready is not None and ready == _ready_key(live)
+            and isinstance(data.get("equipmentOffers"), list) and isinstance(match, dict)
             and match.get("stageId") in (None, live.state.stage_id)
             and (match.get("round") is None or type(match["round"]) is int and match["round"] == key[1])):
-        if attached is None or attached is _after_ready(live):
+        if ((attached is not None and attached is _after_ready(live))
+                or (briefing and _briefing(live))):
             live._supply_observation = _Observation(key, message, seen_ms, start, attached)
     raise RuntimeError(message)
 
@@ -230,18 +246,34 @@ def _card(frame, reader, slot):
     return dict(idx=slot, id=key, name=label, kind=item.get("kind"), tier=tier, soldOut=claimed)
 
 
+def _standard_page(frame):
+    image = frame.image
+    return (getattr(image, "shape", None) == (720, 1280, 3) and image.dtype.name == "uint8"
+            and frame.scene() == "equipmentSelection" and frame.hit("Supply.Screen")
+            and _header(frame, [166, 20, 183, 65]) == "道具补给"
+            and not any(frame.hit(k) for k in ("Recovery.Notice", "Result.EndPanel", "Scene.Obstruction",
+                                               "Bounty.Screen", "Tactic.Screen", "Screen.ReturnToDecision",
+                                               "Screen.PrepHud")))
+
+
+def frame_result(frame, reader, state):
+    """Recognize title and optional peer details on the same native frame."""
+    page = _standard_page(frame)
+    return dict(state=state, grid={}, mumuSupplyTitle="道具补给" if page else None,
+                peerSupply=_peer(frame, reader) if page else None)
+
+
 def observe(frame, reader):
     """Return a diagnostic snapshot only while another player is deciding.
 
     The historical MuMu frames establish neither the local player's turn banner
     nor the confirmation geometry. Never authorize input or emit any target boxes.
     """
-    image = frame.image
-    if (getattr(image, "shape", None) != (720, 1280, 3) or image.dtype.name != "uint8"
-            or frame.scene() != "equipmentSelection" or not frame.hit("Supply.Screen")
-            or any(frame.hit(k) for k in ("Bounty.MultiTurn", "Recovery.Notice", "Result.EndPanel",
-                                         "Scene.Obstruction"))
-            or _header(frame, [166, 20, 183, 65]) != "道具补给"
+    return _peer(frame, reader) if _standard_page(frame) else None
+
+
+def _peer(frame, reader):
+    if (frame.hit("Bounty.MultiTurn")
             or _header(frame, [975, 42, 107, 31]) not in ("正在决策", "正在决策…", "正在决策...")
             or _header(frame, [1207, 366, 63, 34]) != "收起"):
         return None

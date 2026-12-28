@@ -1,9 +1,9 @@
 # Validate the exact single-file release using an isolated offline extraction.
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$name='ArkAuto-Joint077-Alliance13-win-x64'
+$name='ArkAuto-Joint078-Alliance13-win-x64'
 $exe="$root/dist/$name.exe"
-$replaysDir="$root/runs/desktop/assessment077"
+$replaysDir="$root/runs/desktop/assessment078"
 $output="$replaysDir/bundle"
 $null=New-Item -ItemType Directory -Path $output -Force
 $check=New-Item -ItemType Directory -Path "$root/.runtime/verify-alliance-$([guid]::NewGuid().ToString('N'))"
@@ -42,9 +42,9 @@ try {
         $modules.Name -notcontains 'desktop_final_guard.py' -or
         $modules.Name -notcontains 'desktop_reverse.py' -or
         $modules.Name -notcontains 'desktop_tactic_clock.py' -or
-        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.7.7') {throw 'Wrong build or missing recovery module'}
+        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.7.8') {throw 'Wrong build or missing recovery module'}
     foreach ($module in 'control','supply_capture','supply_review','supply_scene','shop_gate','shop_window','shop_field','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
-                        'ready_dispatch','round_order','obstruction','task_stop','replacement','sale_guard',
+                        'ready_dispatch','round_order','obstruction','task_stop','replacement','spectator','sale_guard',
                         'mumu_supply_view','mumu_supply_policy','phase_watch') {
         if ($modules.Name -notcontains "desktop_$module.py") {throw "Missing desktop_$module.py"}
     }
@@ -77,7 +77,7 @@ try {
         'alpha','alpha_policy --policy','lifecycle','elite_guard','reverse_funds','course_worker --native-deployment',
         'supply_capture','supply_capture --replay','supply_review','supply_review --replay','supply_review --timeline','shop_gate','hand_scan','hand_scan --replay','shop_recovery','shop_guard62',
         'roster_window','shop_copy','ready_deadline','opening','opening --frames',
-        'replacement','replacement_field','sale_guard','sale_evidence','supply_provenance',
+        'replacement','replacement_field','purchase_field','supply_identity','move_deadline','core_availability','spectator','sale_guard','sale_evidence','supply_provenance',
         'phase_watch','phase_watch --frames','mumu_supply_view','mumu_supply_view --frames',
         'supply_attach','supply_attach --replay',
         'mumu_supply_policy','mumu_supply_policy --policy',

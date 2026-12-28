@@ -71,13 +71,14 @@ def read_matches(data,n,seed):
             layers=max([0]+[b[2] for b in a["bonds"]]),bonds=a["bonds"],faDmg=c["faDmg"],hcDmg=c["hcDmg"])
     return rows
 
-def run(folder,flags,policy,n,seed,jobs,engine):
+def run(folder,flags,policy,n,seed,jobs,engine,*,teammate=None,greedy=True):
     folder.mkdir(parents=True,exist_ok=False)
     env={k:v for k,v in os.environ.items() if not k.upper().startswith(("SH_","ECON_","SP_","UPEVAL_"))}
     env.update(flags,ECON_COOP_NETS="band_bonus="+str(policy))
     t=time.monotonic()
     with (folder/"engine.log").open("wb") as stream:
-        proc=subprocess.run([str(engine),str(folder),"policy",str(n),str(seed),str(BASE),"1",str(jobs)],
+        proc=subprocess.run([str(engine),str(folder),"policy",str(n),str(seed),
+                             str(teammate or BASE),"1" if greedy else "0",str(jobs)],
             cwd=SOURCE,env=env,stdout=stream,stderr=subprocess.STDOUT,timeout=max(300,40*n))
     elapsed=time.monotonic()-t
     if proc.returncode:

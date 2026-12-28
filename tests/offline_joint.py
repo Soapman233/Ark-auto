@@ -21,6 +21,8 @@ SUITES = {
     "alpha_policy": ["AlphaPolicyTests"],
     "joint": ["UnresolvedRankTests", "JointBudgetTests"],
     "roster_window": ["RosterTests"],
+    "supply_identity": ["SupplyIdentityTests"],
+    "move_deadline": ["MoveDeadlineTests"],
     "replacement": ["ReplacementTests"],
     "sale_guard": ["SaleGuardTests"],
     "sale_evidence": ["SaleEvidenceTests"],
@@ -156,13 +158,13 @@ def main():
     os.environ.pop("ARK_DESKTOP_REPLAY_ROOT", None)
     sys.path.insert(0, str(Path.cwd() / "tests"))
     names = [f"test_desktop_{module}.{case}" for module, cases in SUITES.items() for case in cases]
-    names += ["test_ark_joint_progress", "test_joint_review", "test_ark_branch_rank.RecordTests",
+    names += ["test_alpha_challenger", "test_ark_joint_progress", "test_joint_review", "test_ark_branch_rank.RecordTests",
               "test_ark_branch_audit.BranchAuditTests", "test_ark_split_rank.SplitTests",
               "test_ark_paid_risk.PaidRiskTests", "test_ark_purchase_features.PurchaseTests",
               "test_ark_standard_fit.StandardFit"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 478)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 514)
 
 
 if __name__ == "__main__":

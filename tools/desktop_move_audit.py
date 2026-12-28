@@ -514,7 +514,37 @@ def _delivery(events, seen, require_ids):
             _check(detail.get("auto_up", False) is False)
 
 
-def _trace(events, moves, direct, device, now, *, proof=None):
+def _dispatch_cap(row, proof, device, sent, opened):
+    """A direct, normal hand deployment was priced before Motion.Send."""
+    from desktop_resolution import JointClock
+    left, reserve = row.get("timeLeftSec"), row["reserveSec"]
+    _check(type(left) in (int, float) and isfinite(left) and left > 0)
+    # A fresh clock gives the minimum only. The session may reserve more
+    # after a slow deployment. Empty boards still use the five-second gate.
+    cold = JointClock(pc=device == "pc").reserve(
+        row["command"], left, rnd=row["round"], boss=False, view=row["state"])
+    _check(reserve >= cold)
+    limit = reserve if proof["count"] else 5
+    cap = sent + left
+    # Decision rounded to .01s, native timestamps to ms, beforeSec to .001s.
+    # Board.Begin precedes both observations. preflightMs is sampled *after*
+    # the final budget read, so only an explicit two-read gap is guaranteed.
+    available = cap - opened + .007
+    if proof["sourceCheck"] == "reviewed":
+        review = proof["sourceReview"]
+        first, gap = review["first"]["seconds"], review["gapMs"] / 1000
+        # The first HUD also caps _Preflight's local deadline. Both clocks
+        # must allow starting a review, and the first HUD keeps ticking even
+        # if the next frame still displays the same integer. No native clock
+        # tolerance here: gapMs rounds to .01 ms and beforeSec to .001 s.
+        _check(min(available, first) > limit + 1.25)
+        _check(limit < proof["beforeSec"] <= first - gap + .00051)
+        available -= gap
+    _check(available > limit and available >= proof["beforeSec"])
+    return cap
+
+
+def _trace(events, moves, direct, device, now, *, proof=None, dispatch_row=None):
     _check(device in ("pc", "adb"))
     seq = iter(events)
     deadline_cap = None
@@ -582,6 +612,9 @@ def _trace(events, moves, direct, device, now, *, proof=None):
                         # source. The post-drag HUD instead starts at frame entry.
                         deadline_cap = min(picked + proof["beforeSec"],
                                            checked + proof["afterHudSec"] - proof["postflightMs"] / 1000)
+                        if dispatch_row is not None:
+                            deadline_cap = min(deadline_cap, _dispatch_cap(
+                                dispatch_row, proof, device, begin, opened))
             end, _ = take("Motion.Shift" if motion.op == "move" else "Motion.Deploy", "Custom")
         _check(0 < end - begin <= 15 and end <= now + .002)
         if not direct:
@@ -602,13 +635,15 @@ def _trace(events, moves, direct, device, now, *, proof=None):
 
 
 def move_audit(rows, folder, pid, zone, device, *, require_proof=True, require_hud=False, require_source=False,
-               require_repeat=False, deadline_caps=None, withdrawal_times=None):
+               require_repeat=False, deadline_caps=None, withdrawal_times=None, strict_dispatch=False):
     """Return per-round error sets and counts of verified direct moves.
 
     Layout inputs are checked separately and never increase the gameplay count.
     Set require_proof=False only when inspecting pre-0.4.6 archives.
     Set require_hud=True on 0.5.1+ to reject missing mode and countdown evidence.
     Set require_source=True on 0.5.2+ for the pre-drag source evidence.
+    Set strict_dispatch=True with source evidence on 0.7.8+ to constrain
+    ordinary direct hand deployments by their pre-dispatch decision clock.
     An optional deadline_caps dict accumulates the earliest native upper
     bound per round for source-verified ordinary hand deployments.
     withdrawal_times maps the exact direct command row to its validated
@@ -707,7 +742,10 @@ def move_audit(rows, folder, pid, zone, device, *, require_proof=True, require_h
             continue
         try:
             _delivery(trace, seen_actions, require_source)
-            cap = _trace(trace, moves, direct, device, now, proof=row.get("moveProof") if require_source else None)
+            dispatch = (strict_dispatch and require_source and direct
+                        and row["state"]["self"]["deployField"] == "normal")
+            cap = _trace(trace, moves, direct, device, now, proof=row.get("moveProof") if require_source else None,
+                         dispatch_row=row if dispatch else None)
         except _BAD:
             flags[rnd].add("moveNative")
             continue

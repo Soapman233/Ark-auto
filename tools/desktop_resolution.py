@@ -48,7 +48,7 @@ def merge_window(index, view, track, category):
     return dict(slot=index, reason=reason, tier=tier, base=base, price=cost)
 
 
-def _removal(command, own, track):
+def _removal(command, own, track, unavailable):
     """Locate a deployed chess before a withdrawal or a sale, excluding summons."""
     to = command.get("to") or {}
     uid, index = command.get("uid"), to.get("idx")
@@ -73,7 +73,8 @@ def _removal(command, own, track):
                    for pieces in (board, hand, own.get("temp") or ()) for p in pieces) != 1):
         return None
     spare = any(isinstance(p, dict) and p.get("kind") == "chess"
-                and type(p.get("uid")) is int and p["uid"] > 0 and p["uid"] not in active for p in hand)
+                and type(p.get("uid")) is int and p["uid"] > 0 and p["uid"] not in active
+                and p["uid"] not in unavailable for p in hand)
     return next(p for p in board if isinstance(p, dict) and p.get("uid") == uid), spare
 
 
@@ -107,8 +108,44 @@ class JointClock(PrepClock):
         self.last_sale = dict(uid=uid, area=area, rack=equipped, costSec=cost, reserveSec=reserve)
         return reserve
 
-    def _replacement(self, command, own, track, base, boss):
-        found = _removal(command, own, track)
+    def _funded_purchase(self, piece, view, track, boss):
+        """Budget for an extra buy only if selling opens a new shop choice.
+
+        A hand substitute is not a promise that the next inference will use
+        it. Price each newly affordable chess from this snapshot without
+        inventing future funds or advancing the clock a second time.
+        """
+        own = view["self"]
+        funds, shop = own.get("funds"), own.get("shop") or {}
+        slots = shop.get("slots")
+        quote = getattr(getattr(track, "gd", None), "sell_price", None)
+        if (own["deployCount"] != own["deployCap"] or type(funds) is not int or funds < 0
+                or not isinstance(slots, list) or not callable(quote) or not piece.get("id")
+                or any(shop.get(k) for k in ("rewardPhase","rewardPending","rewardOffer","levelPreview"))):
+            return None
+        offers = [(i,p) for i,p in enumerate(slots) if isinstance(p,dict) and p.get("id")
+                  and p.get("kind") == "chess" and p.get("sold") is False
+                  and type(p.get("price")) is int and funds < p["price"]]
+        if not offers:
+            return None
+        credit = quote(piece["id"])
+        if credit is not None and (type(credit) is not int or credit <= 0):
+            return None
+        result = None
+        for i,p in offers:
+            # A variable payout is unknown until the sell dialog is open.
+            # Never assume an unknown quote makes the offer unaffordable.
+            if credit is not None and funds+credit < p["price"]:
+                continue
+            limit = self.buy_reserve(i, view, boss=boss, track=track) or self._reserve_for("buy", boss)
+            if result is None or limit > result["reserveSec"]:
+                result = dict(slot=i, id=p["id"], price=p["price"], funds=funds,
+                              credit=credit, reserveSec=limit)
+        return result
+
+    def _replacement(self, command, view, track, base, boss, unavailable):
+        own = (view or {}).get("self") or {}
+        found = _removal(command, own, track, unavailable)
         if not found:
             return base
         piece, spare = found
@@ -120,13 +157,17 @@ class JointClock(PrepClock):
         cold = (4.2 if self.pc else 3.5) + tick
         move = round(max(self._reserve_for("move", boss) - floor, cold), 1)
         first = round(base - floor, 1)
-        buy = 0
+        buy, purchase = 0, None
         if selling:
             # A rack rescan is already included in ordinary PC board sales.
             award = self._pending[1] == "sell+award"
             if piece.get("items") and (award or not self.pc):
                 first = max(first, round((27 if award else 6.2) + 13.2, 1))
-            if not spare and not award:
+            if not award:
+                purchase = self._funded_purchase(piece, view, track, boss)
+            if purchase:
+                buy = round(purchase["reserveSec"] - floor, 1)
+            elif not spare and not award:
                 # With an empty bench, allow for acquiring one card as well.
                 buy = round(self._reserve_for("buy", boss) - floor, 1)
         else:
@@ -141,9 +182,11 @@ class JointClock(PrepClock):
                                      source="sell" if selling else "bench", spare=spare,
                                      firstSec=first, buySec=buy, moveSec=move, hudSec=tick,
                                      readySec=floor, afterSec=after, reserveSec=total)
+        if purchase:
+            self.last_replacement["fundedPurchase"] = purchase
         return total
 
-    def reserve(self, command, seconds, *, rnd, boss, view=None, track=None):
+    def reserve(self, command, seconds, *, rnd, boss, view=None, track=None, unavailable=()):
         self.last_window = self.last_sale = self.last_roster = self.last_replacement = None
         base = super().reserve(command, seconds, rnd=rnd, boss=boss, view=view, track=track)
         if self._pending and command.get("name") in ("move","g.move"):
@@ -155,7 +198,7 @@ class JointClock(PrepClock):
             floor = 26 if boss else 12
             cold = 4.2 if self.pc else 3.5
             if to.get("area") == "hand":
-                return self._replacement(command, own, track, base, boss)
+                return self._replacement(command, view, track, base, boss, unavailable)
             elif (to.get("area") == "board" and type(command.get("uid")) is int
                     and any(p and p.get("kind") == "chess" and p.get("uid") == command["uid"]
                             for p in own.get("hand") or ())):
@@ -167,7 +210,7 @@ class JointClock(PrepClock):
         if command.get("name") == "sell" and self._pending:
             if self.pc and self._pending[1] == "sell":
                 base = self._sale(command, view, base, boss)
-            return self._replacement(command, (view or {}).get("self") or {}, track, base, boss)
+            return self._replacement(command, view, track, base, boss, unavailable)
         if command.get("name") == "buy" and self._pending and track is not None:
             window = merge_window(command.get("slot"), view, track, self._pending[1])
             if window:

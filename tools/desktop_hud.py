@@ -87,6 +87,9 @@ def _capture(live, started, available, minimum, *, unsent):
 
     def read(frame):
         snap = screen_snapshot(frame)
+        if not unsent and live.clock is not None and snap.get("screen") == "preparation":
+            from desktop_spectator import require_own
+            require_own(frame)
         band = None
         if (snap.get("screen") == "preparation" and snap.get("round") == live.state.round
                 and not frame.hit("Recovery.Notice")):

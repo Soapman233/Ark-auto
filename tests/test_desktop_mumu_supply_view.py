@@ -95,8 +95,10 @@ def session(**kw):
                        session="offline", commander=band, start="jointBriefing"),
               state=NS(game=0, round=2, stage_id="act3autochess_m01", mode_id=mode, band_id=band,
                        pending_action=None, reconnecting=False),
+              gd=NS(mode=dict(spRounds=[3, 9])), _ready_attempt=(0, 2), _desktop_verified_ready=(0, mode, 2),
               facts=dict(multi=True, screen="equipmentSelection"),
               report=NS(standard_wait=True, doc=dict(waitingBriefing=False, modeId=mode,
+                       device="adb", mode="joint",
                        commander=band, start="jointBriefing", session="offline")), **kw)
 
 
@@ -116,7 +118,7 @@ class HandoffEvidenceTests(unittest.TestCase):
         for items in ([], [dict(idx=0, id="fixture")]):
             live = session()
             with patch.object(fast, "_supply_frame", return_value=dict(
-                    state=dict(self.state, equipmentOffers=items), peerSupply=None)):
+                    state=dict(self.state, equipmentOffers=items), peerSupply=None, mumuSupplyTitle="道具补给")):
                 row = stop(live)
             self.assertEqual(row["error"], view.HANDOFF)
             self.assertTrue(view.take_observation(live, row).fresh())
@@ -128,7 +130,8 @@ class HandoffEvidenceTests(unittest.TestCase):
                      dict(self.state, match=dict(round=2.0)), dict(self.state, match=None),
                      dict(self.state, equipmentOffers=None), dict(self.state, equipmentOffers=False),
                      dict(config=dict(modeId=view.STANDARD), match={})):
-            with self.subTest(data=data), patch.object(fast, "_supply_frame", return_value=dict(state=data)):
+            with self.subTest(data=data), patch.object(fast, "_supply_frame", return_value=dict(
+                    state=data, mumuSupplyTitle="道具补给")):
                 live = session()
                 self.assertIsNone(view.take_observation(live, stop(live)))
 
@@ -140,7 +143,7 @@ class HandoffEvidenceTests(unittest.TestCase):
                 def read(_):
                     if when == "read":
                         setattr(live.state, attr, value)
-                    return dict(state=self.state)
+                    return dict(state=self.state, mumuSupplyTitle="道具补给")
                 with self.subTest(when=when, attr=attr), patch.object(fast, "_supply_frame", side_effect=read):
                     row = stop(live)
                     if when == "stop":
@@ -154,17 +157,19 @@ class HandoffEvidenceTests(unittest.TestCase):
             self.assertIsNone(view.take_observation(live, stop(live)))
             read.assert_not_called()
         live.state.reconnecting = False
-        with patch.object(fast, "_supply_frame", return_value=dict(state=self.state)), \
+        with patch.object(fast, "_supply_frame", return_value=dict(state=self.state, mumuSupplyTitle="道具补给")), \
                 patch.object(view, "perf_counter", side_effect=[0,2]):
             self.assertIsNone(view.take_observation(live, stop(live)))
-        with patch.object(fast, "_supply_frame", side_effect=[dict(state=self.state), ValueError("OCR")]):
+        with patch.object(fast, "_supply_frame", side_effect=[
+                dict(state=self.state, mumuSupplyTitle="道具补给"), ValueError("OCR")]):
             stop(live)
             self.assertIsNone(view.take_observation(live, stop(live)))
 
     def test_session_or_device_changed_after_scan(self):
         for key, value in (("session","other"), ("token","127.0.0.1:16416"), ("start","attach"),
                            ("commander","other"), ("modeId",None)):
-            with self.subTest(key=key), patch.object(fast, "_supply_frame", return_value=dict(state=self.state)):
+            with self.subTest(key=key), patch.object(fast, "_supply_frame", return_value=dict(
+                    state=self.state, mumuSupplyTitle="道具补给")):
                 live = session()
                 row = stop(live)
                 live.req[key] = value
@@ -191,7 +196,8 @@ def attached(first=1, after=2, **kw):
 
 
 class AttachedObservationTests(unittest.TestCase):
-    frame = dict(state=dict(config=dict(modeId=view.STANDARD), match=dict(round=None), equipmentOffers=[]))
+    frame = dict(mumuSupplyTitle="道具补给",
+                 state=dict(config=dict(modeId=view.STANDARD), match=dict(round=None), equipmentOffers=[]))
 
     def test_attachment_consumed_once_even_if_stop_log_cleared_ready(self):
         for first, after in ((1, 2), (2, 2), (3, 8), (8, 8)):
@@ -319,6 +325,7 @@ def frames():
         # Verify the same image at the worker's actual second-read boundary.
         retry = _supply_frame(NS(tasker=tasker,reader=reader,guard=NS(pc=False)))
         assert retry["state"]["equipmentOffers"] == [] and not retry["grid"]
+        assert retry["mumuSupplyTitle"] == "道具补给"
         assert retry["peerSupply"] == callback.result
         live = session(tasker=tasker, reader=reader)
         row = stop(live)
@@ -343,6 +350,9 @@ def frames():
                 partial += 1
     for file in negatives:
         assert scan(decode_frame(file, pc=file == negatives[-1])).result is None, file.name
+        if file == negatives[-1]:  # PC 机密商店 also hits the native Supply.Screen node.
+            live = session(tasker=tasker, reader=reader)
+            assert view.take_observation(live, stop(live)) is None
     assert controller.inputs == 0
     report = dict(offline=True, verifiedLive=False, deviceInputs=controller.inputs, canClick=False,
                   observations=observations, observedMs=times, rejectedFrames=len(negatives),

@@ -220,8 +220,8 @@ def _supply_frame(live):
             evidence = {}
             if (not live.guard.pc and "equipmentOffers" in state
                     and state.get("config",{}).get("modeId")=="mode_multi_funny"):
-                from desktop_mumu_supply_view import observe
-                return {"state":state, "grid":{}, "peerSupply":observe(frame,self.reader)}
+                from desktop_mumu_supply_view import frame_result
+                return frame_result(frame, self.reader, state)
             if "equipmentOffers" in state and live.guard.pc:
                 # PC two-row offers have different target and confirmation
                 # coordinates. Never hand their indices to the 3-slot flow.

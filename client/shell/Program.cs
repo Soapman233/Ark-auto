@@ -49,7 +49,7 @@ internal static class Program
     }
     public static bool HasEngine(string root) =>
         new[]{"tools/desktop_worker.py","tools/desktop_control.py","tools/desktop_probe.py","tools/desktop_policy.py","tools/desktop_pivot.py","tools/desktop_clock.py","tools/ladder_adb.py",
-              "tools/desktop_capture.py","tools/desktop_core_guard.py","tools/desktop_recovery.py","tools/desktop_solo_perf.py",
+              "tools/desktop_capture.py","tools/desktop_core_guard.py","tools/desktop_recovery.py","tools/desktop_spectator.py","tools/desktop_solo_perf.py",
                 "tools/desktop_joint.py","tools/desktop_briefing.py","tools/desktop_terrain.py","tools/desktop_roster.py",
                 "tools/desktop_facing.py","tools/desktop_read_timing.py","tools/desktop_board_evidence.py",
                 "tools/desktop_shop_recovery.py","tools/desktop_rescan_budget.py","tools/desktop_shop_audit.py",

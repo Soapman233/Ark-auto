@@ -178,6 +178,7 @@ def readiness(scene, mode, rnd, stage):
 
 
 def inspect_frame(frame, reader):
+    import desktop_spectator
     from desktop_training import read_frame, TRAINING
     from harness.screen.state import screen_snapshot
     from harness.screen.read import screen_integer
@@ -199,6 +200,12 @@ def inspect_frame(frame, reader):
                         owned=[], supply=peer,
                         message=f"道具补给 · 队友决策中，余 {peer['seconds']} 秒。{desc}。请等轮到本人再手动选择。")
     mode = reader.read_mode(frame)
+    if (scene in desktop_spectator.PANELS
+            and (not mode.get("modeId") or mode["modeId"].startswith("mode_multi_"))
+            and desktop_spectator.is_spectator(frame)):
+        return dict(ok=True, scene="spectator", ready=False, mode="joint", modeId=None,
+                    round=None, stageId=None, commander=None, disabled=[], static=[], scope="none",
+                    known=False, owned=[], message=desktop_spectator.MESSAGE)
     if mode.get("modeId") == TRAINING:
         # read_mode can return a fuzzy match. Do not invent a guide or run
         # the ordinary joint recommendation on partial training evidence.

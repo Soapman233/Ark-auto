@@ -918,14 +918,14 @@ class DesktopLive(PrepLink):
     def _desktop_decide(self):
         self.guard.check()
         marks = {}
-        sales_before = 0
+        counters_before = {}
         backend = getattr(self, "backend", None)
         if backend is not None and (self.reverse is not None or isinstance(self.clock, JointClock)):
             if getattr(backend, "turn", None) == (getattr(self.state, "game", None), self.state.round):
                 marks = {k: set(v) for k in ("fielded", "benched")
                          if isinstance(v := getattr(backend, k, None), set)}
                 counts = getattr(backend, "counts", None)
-                sales_before = counts.get("sells") if isinstance(counts, dict) else None
+                counters_before = counts.copy() if isinstance(counts, dict) else None
         if self.clock is not None:
             ensure_clear(self)
             economy.check_once(self)
@@ -955,8 +955,11 @@ class DesktopLive(PrepLink):
             self.row["clockUnverified"] = True
             force_ready = deployed and can_ready and self.command["name"] != "ready"
         if self.clock is not None and seconds is not None:
+            options = {}
+            if isinstance(self.clock, JointClock):
+                options["unavailable"] = marks.get("benched",set()) | marks.get("fielded",set())
             reserve = self.clock.reserve(self.command, seconds, rnd=rnd, boss=boss,
-                                         view=self.model_state, track=self.track)
+                                         view=self.model_state, track=self.track, **options)
             if isinstance(self.clock, JointClock) and self.clock.last_window:
                 self.row["mergeWindow"] = self.clock.last_window
             if isinstance(self.clock, JointClock) and self.clock.last_sale:
@@ -991,13 +994,9 @@ class DesktopLive(PrepLink):
                         and uid not in marks.get(key, ()) and isinstance(current := getattr(backend, key, None), set)):
                     current.discard(uid)
             # AlphaBackend counts its proposal before the clock can veto it.
-            if (isinstance(self.clock, JointClock) and self.command.get("name") == "sell"
-                    and backend is self.backend and type(sales_before) is int
-                    and getattr(backend, "turn", None) == (self.state.game, rnd)
-                    and (self.row.get("alphaArk") or {}).get("action") == dict(kind="sell",uid=self.command["uid"])
-                    and isinstance(getattr(backend,"counts",None),dict)
-                    and backend.counts.get("sells") == sales_before + 1):
-                backend.counts["sells"] = sales_before
+            if (isinstance(self.clock, JointClock) and backend is not None and backend is getattr(self, "backend", None)
+                    and getattr(backend, "turn", None) == (self.state.game, rnd)):
+                desktop_replacement.undo_count(backend, self.command, self.row, counters_before)
             self.replace_command(ready_source, {"name": "ready"}, None, "ready")
             if "economyClock" in self.row:
                 self.row["economyClock"]["decision"] = "ready"

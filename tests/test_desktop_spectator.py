@@ -1,0 +1,131 @@
+"""Same-frame spectator vetoes. Synthetic pixels and read-only callbacks only."""
+from pathlib import Path
+import os
+import sys
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = Path(os.environ.get('ARK_DESKTOP_REPLAY_ROOT',ROOT)).resolve()
+sys.path.insert(0,str(APP/'tools'))
+import desktop_hud
+import desktop_probe
+import desktop_recovery as recovery
+import desktop_spectator as spectator
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
+MODE = 'mode_multi_abyss'
+
+
+def tile(y=183):
+    image = np.zeros((720,1280,3),np.uint8)
+    image[y-43:y+21,17:90] = 193
+    image[y-24:y-19,42:65] = 78
+    image[y-12:y-6,43:66] = 78
+    image[y+3:y+14,24:80] = 107
+    return image
+
+
+def frame(y=183):
+    return NS(image=tile(y),rows=Mock(return_value=[NS(text='返回战场',score=.89)]),
+              text=Mock(return_value='42'))
+
+
+@unittest.skipUnless(np is not None,'Requires numpy for same-frame pixel tests')
+class SpectatorTests(unittest.TestCase):
+    def test_no_ocr_for_plain_frames_and_no_cross_frame_reuse(self):
+        f=frame()
+        for value in (0,155,255):
+            f.image.fill(value)
+            self.assertFalse(spectator.is_spectator(f))
+        f.rows.assert_not_called()
+        for y in (183,352,427):
+            f.image=tile(y)
+            with self.assertRaisesRegex(RuntimeError,'返回战场'):
+                spectator.require_own(f)
+        self.assertEqual(f.rows.call_count,3)
+        f.rows.assert_called_with('Screen.Mode',roi=[5,110,107,402],only_rec=False,expected='^返回战场$')
+        f.image.fill(0)
+        self.assertFalse(spectator.is_spectator(f))
+        self.assertEqual(f.rows.call_count,3)
+
+    def test_only_exact_visible_label_vetoes(self):
+        f=frame()
+        for text,score in [('回到战场',1),('返回战场外',1),('返回战场',.84),('返回战场',float('nan'))]:
+            f.rows.return_value=[NS(text=text,score=score)]
+            self.assertFalse(spectator.is_spectator(f))
+        f.rows.return_value=[NS(text='返回战场',score=.85)]
+        self.assertTrue(spectator.is_spectator(f))
+
+    def test_probe_never_returns_ready_or_foreign_units(self):
+        f=frame()
+        reader=NS(read_mode=Mock(return_value=dict(modeId=MODE)),resolve_stage=Mock())
+        snap=dict(screen='preparation',round=5,canReady=True)
+        modules={'desktop_training':NS(read_frame=lambda f:None,TRAINING='training'),
+                 'harness.screen.state':NS(screen_snapshot=lambda _:snap),
+                 'harness.screen.read':NS(screen_integer=Mock())}
+        with patch.dict(sys.modules,modules):
+            result=desktop_probe.inspect_frame(f,reader)
+            self.assertFalse(result['ready'])
+            self.assertEqual(result['owned'],[])
+            self.assertEqual(result['scene'],'spectator')
+            self.assertIn('返回战场',result['message'])
+            reader.resolve_stage.assert_not_called()
+            reader.read_mode.return_value=dict(modeId='mode_single_20')
+            snap['screen']='readyWaiting'
+            self.assertNotEqual(desktop_probe.inspect_frame(f,reader)['scene'],'spectator')
+            f.rows.assert_called_once()
+
+    def test_both_ready_reads_and_panel_close_veto_before_clock(self):
+        f=frame()
+        flow=NS(Frame=lambda _,im:im,integer=int)
+        with patch.dict(sys.modules,{'harness.core.modes':NS(MODE_BY_LABEL={'终极模拟':MODE})}):
+            for previous in (None,50):
+                with self.assertRaisesRegex(RuntimeError,'观战'):
+                    recovery._joint_ready_clock(flow,f,MODE,0,None,previous)
+            with self.assertRaisesRegex(RuntimeError,'观战'):
+                recovery._close_ready_panel(flow,None,NS(image=f),5,Mock(),None,mode=MODE)
+        f.text.assert_not_called()
+
+    def test_joint_observe_veto_restores_hook_and_passes_through_battle(self):
+        for device,mode in [('pc',MODE),('adb',MODE),('adb','mode_multi_funny')]:
+            f=frame()
+            snap=dict(screen='preparation',round=3,canReady=True)
+            original=Mock(return_value=NS(detail=dict(snapshot=snap)))
+            nav=NS(analyze=original)
+            owner=NS(req=dict(mode='joint',device=device),state=NS(mode_id=mode))
+            session=NS(desktop_wait_owner=owner,_recognizers={'ArkNavigation':NS(active=nav)})
+            def task(*args):
+                nav.analyze(None,NS(image=f,custom_recognition_param='"snapshot"'))
+                return NS(finished=lambda _:True)
+            flow=NS(run_task=task,Frame=lambda _,im:im)
+            recovery._install_ready(flow,Mock())
+            with self.assertRaisesRegex(ValueError,'观战'):
+                flow.run_task(NS(screen_recognizers=session),'Observe.Scene')
+            self.assertIs(nav.analyze,original)
+            snap['screen']='battle'
+            flow.run_task(NS(screen_recognizers=session),'Observe.Scene')
+            session.desktop_wait_owner=None
+            snap['screen']='preparation'
+            flow.run_task(NS(screen_recognizers=session),'Observe.Scene')
+            f.rows.assert_called_once()
+
+    def test_rank_recovery_rejects_before_hand_and_board_read(self):
+        f=frame()
+        reader=NS(read=Mock())
+        live=NS(reader=reader,clock=object())
+        live.read_observation=lambda **kw:live.reader.read(f)
+        modules={'harness.screen.read':NS(integer=int),
+                 'harness.screen.state':NS(screen_snapshot=lambda _:dict(screen='preparation'))}
+        with patch.dict(sys.modules,modules), self.assertRaisesRegex(RuntimeError,'观战'):
+            desktop_hud._capture(live,0,50,3,unsent=False)
+        self.assertIs(live.reader,reader)
+        reader.read.assert_not_called()
+
+
+if __name__=='__main__':
+    unittest.main()

@@ -12,6 +12,7 @@ import re
 from time import perf_counter
 
 from desktop_core_guard import reconnect_conflicts
+import desktop_spectator
 from desktop_rescan_budget import full_budget as _budget
 from ladder_recovery import _PICKER_MISSING
 
@@ -455,6 +456,7 @@ def _ready_window(deadline, floor):
 def _joint_mode(frame, expected):
     """Round numbers and Ready buttons also appear in training and solo games."""
     from harness.core.modes import MODE_BY_LABEL
+    desktop_spectator.require_own(frame)
     # PC's mode label starts left of the mobile crop. The native PC geometry
     # is bound to this frame, including during nested Maa tasks. Pick one
     # reader before OCR. Never try another crop after an unexpected title.
@@ -638,6 +640,8 @@ def _observe_next_prep(flow, task, tasker, entry, override, owner, guard, *, che
                 snapshot = result.detail["snapshot"]
                 # These exits must retain the native reconnect and result routes.
                 ended = snapshot.get("screen") in ("matchCompleted", "matchInterrupted")
+                if link is None and snapshot.get("screen") in desktop_spectator.PANELS:
+                    desktop_spectator.require_own(flow.Frame(context, argv.image))
                 if check_folded and snapshot.get("screen") in ("decisionCollapsed", "preparation"):
                     _check_decision(flow.Frame(context, argv.image), snapshot["screen"])
                 if link is not None and not ended and snapshot.get("screen") != "disconnect":
@@ -685,7 +689,8 @@ def _install_ready(flow, guard):
         if entry == "Observe.Scene":
             owner = getattr(getattr(tasker, "screen_recognizers", None), "desktop_wait_owner", None)
             folded = _standard_adb(owner)
-            if folded or getattr(owner, "_desktop_after_battle", None) is not None:
+            if ((getattr(owner, "req", None) or {}).get("mode") == "joint"
+                    or folded or getattr(owner, "_desktop_after_battle", None) is not None):
                 return _observe_next_prep(flow, task, tasker, entry, override, owner, guard, check_folded=folded)
             return task(tasker, entry, override)
         waiting = entry == "Battle.WaitBattle"
