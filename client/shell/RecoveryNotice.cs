@@ -6,7 +6,7 @@ namespace ArkAuto;
 public partial class Shell
 {
     string runSession="",runMode="",runDevice="";
-    bool stopRequested,updatingStatus;
+    bool stopRequested,updatingStatus,attachmentReported;
     TaskbarItemInfo? handoffBadge;
     (string Text,JsonNode? Round)? pendingSupply;
 
@@ -22,12 +22,24 @@ public partial class Shell
     {
         runSession=ReportText(result,"session");
         runDevice=Device;runMode=mode;
-        stopRequested=false;lastReport="";
+        stopRequested=attachmentReported=false;lastReport="";
         running=!Exited(result);
         if(handoffBadge!=null&&TaskbarItemInfo==handoffBadge)TaskbarItemInfo=null;
         handoffBadge=null;
         pendingSupply=null;
         if(running)ObserveSupplyExit(result);
+    }
+
+    // Before the first worker write the controller can only report an active
+    // process. Once a real report arrived, losing it cancels this run's opt-in.
+    void ObserveAttachment(JsonObject row)
+    {
+        if(!captureAfterSupply||jointPlan!=null)return;
+        var state=ReportText(row,"state");
+        if(!ReportFlag(row,"active")||Unverified(row)||ReportText(row,"session")!=runSession||
+           (state==""?attachmentReported:!CurrentRun(row)||state is not ("starting" or "running" or "error")))
+            captureAfterSupply=false;
+        if(state!="")attachmentReported=true;
     }
 
     // Status identifies the worker. History also checks the request directory.
@@ -229,7 +241,8 @@ public partial class Shell
         }
         pendingSupply=null;
         var wasRunning=running;
-        bool allowSample=wasRunning&&jointPlan!=null&&captureAfterSupply&&supply&&!stopping&&!stopRequested&&!preview&&runMode=="joint"&&
+        bool allowSample=wasRunning&&(jointPlan!=null||ReportText(status,"start")=="attach")&&
+            captureAfterSupply&&supply&&!stopping&&!stopRequested&&!preview&&!Replay&&runMode=="joint"&&
             runDevice=="adb"&&Device=="adb"&&port=="16384"&&CurrentRun(status)&&notice.Label=="请接手";
         captureAfterSupply=false;
         poll.Stop();running=stopping=awaitingJoint=false;

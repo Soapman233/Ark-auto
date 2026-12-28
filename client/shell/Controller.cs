@@ -77,8 +77,7 @@ internal sealed partial class Controller
             .All(file=>File.Exists(Path.Combine(root,"tools",file))))return false;
         try {
             using var model=File.OpenRead(Path.Combine(root,"client/data/lab/model.json"));
-            return Convert.ToHexStringLower(SHA256.HashData(model))==
-                "660098d2e99ea7e6b8d47e2542a8cdfe8fbdad0ea7a40651d03bfeb6406b6e17";
+            return Convert.ToHexStringLower(SHA256.HashData(model))==SupplyHandoff.Squad10Hash;
         }catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){return false;}
     }
     internal string Squad10Issue(string style,JsonObject? match)
@@ -215,7 +214,7 @@ internal sealed partial class Controller
                 if(smoke||probing||launching||worker!=null)throw new Exception("当前无法启动新的接管。");
                 launching=true;
                 try {
-                    if(action=="start")return Launch(p,Style(Get("style")));
+                    if(action=="start")return await Launch(p,Style(Get("style")));
                     if(!Equipped)throw new Exception("请先连接本地引擎。");
                     if(action=="lesson")
                         return StartWorker(p,LessonRequest(p,verified,Environment.TickCount64-seen));
@@ -267,8 +266,53 @@ internal sealed partial class Controller
         if(line==null)throw new Exception((await errors).Trim().Split('\n').LastOrDefault() is string s && s.Length>0?s:"设备检测没有返回结果。");
         return JsonNode.Parse(line)!.AsObject();
     }
-    JsonObject Launch(JsonObject p,JsonObject style) =>
-        StartWorker(p,SessionRequest(p,style,verified,Environment.TickCount64-seen));
+    internal static bool CanCaptureSupply(JsonObject? live)=>
+        live!=null&&SupplyHandoff.StandardPreparation(live)&&
+        live["ok"] is JsonValue ok&&ok.TryGetValue<bool>(out var valid)&&valid&&
+        live["ready"] is JsonValue ready&&ready.TryGetValue<bool>(out var prepared)&&prepared&&
+        live["source"]?.ToString()=="adb"&&live["scene"]?.ToString()=="preparation"&&
+        (!live.ContainsKey("replay")||live["replay"] is JsonValue replay&&replay.TryGetValue<bool>(out var saved)&&!saved)&&
+        live["guidance"]==null&&!live.ContainsKey("unverified");
+
+    bool KnownPreparation(JsonObject? live)=>CanCaptureSupply(live)&&
+        pool["bands"] is JsonObject bands&&bands.ContainsKey(live!["commander"]!.GetValue<string>());
+
+    internal bool CanOfferCapture(JsonObject? live)=>Equipped&&!probing&&!launching&&worker==null&&
+        Environment.TickCount64-seen is >=0 and <=90000&&KnownPreparation(live)&&JsonNode.DeepEquals(live,verified);
+
+    static bool MatchesCaptureContext(JsonObject p,JsonObject live)=>
+        p["captureContext"] is JsonObject {Count:4} context&&
+        new[]{"modeId","stageId","commander","round"}.All(key=>JsonNode.DeepEquals(context[key],live[key]));
+
+    async Task<JsonObject> Launch(JsonObject p,JsonObject style)
+    {
+        if(p["captureAfterSupply"]?.GetValue<bool>()!=true)
+            return StartWorker(p,SessionRequest(p,style,verified,Environment.TickCount64-seen));
+
+        // Consent belongs to the preparation screen shown in the dialog. Read
+        // again after confirmation, before unlocking or saving a request.
+        p=p.DeepClone().AsObject();
+        var shown=verified;
+        try {
+            CheckCaptureRequest(p,style,shown,Environment.TickCount64-seen);
+            var current=await Probe(["--device","adb","--token",JointToken]);
+            if(verified!=shown||current["device"]!=null&&current["device"]!.ToString()!="adb"||
+               current["token"]!=null&&current["token"]!.ToString()!=JointToken)
+                throw new InvalidOperationException("整备复核已取消或设备已变化，未启动接管。");
+            current["device"]="adb";
+            current["token"]=JointToken;
+            return StartWorker(p,SessionRequest(p,style,current,Environment.TickCount64-seen));
+        } finally { verified=null; }
+    }
+
+    void CheckCaptureRequest(JsonObject p,JsonObject style,JsonObject? live,long age)
+    {
+        if(age is <0 or >90000||!KnownPreparation(live)||!MatchesCaptureContext(p,live!)||
+           p["device"]?.ToString()!="adb"||p["token"]?.ToString()!=JointToken||p["mode"]?.ToString()!="joint"||
+           p["style"]?.ToString()!=style["id"]?.ToString()||p["confirm"]?.GetValue<bool>()!=true||
+           p["replay"]?.GetValue<bool>()==true||p["guidance"]!=null||p.ContainsKey("start"))
+            throw new InvalidOperationException("未核实本局标准联合整备页，未启动接管。请重新读取并确认。");
+    }
     internal static bool ReverseAvailable(JsonObject? match) =>
         match?["mode"]?.ToString()=="solo" && match["device"]?.ToString() is ("adb" or "pc") &&
         Regex.IsMatch(match["modeId"]?.ToString()??"", @"\Amode_single_(1[0-9]|20)\z") &&
@@ -277,6 +321,7 @@ internal sealed partial class Controller
         match["source"]?.ToString() is not ("history" or "replay" or "image" or "file");
     internal JsonObject SessionRequest(JsonObject p,JsonObject style, JsonObject? verified, long age)
     {
+        if(p["captureAfterSupply"]?.GetValue<bool>()==true)CheckCaptureRequest(p,style,verified,age);
         var device=p["device"]!.GetValue<string>();
         var token=p["token"]!.GetValue<string>();
         string? mode=verified?["mode"]?.ToString();
@@ -400,7 +445,7 @@ internal sealed partial class Controller
             StopPermit.BeforeLaunch(marker,RunDir,approved);
             worker=Process.Start(info)??throw new Exception("控制进程未启动。");
             var started=worker;
-            pendingCapture=SupplyHandoff.Arm(briefing&&p["captureAfterSupply"]?.GetValue<bool>()==true,
+            pendingCapture=SupplyHandoff.Arm(p["captureAfterSupply"]?.GetValue<bool>()==true,
                 req,started.Id,approved);
             started.Exited+=(_,_)=>{
                 if(window.Dispatcher.HasShutdownStarted)return;
@@ -436,6 +481,7 @@ internal sealed partial class Controller
     }
     public void Stop()
     {
+        if(launching)verified=null;
         pendingCapture=null;
         StopSampling();
         StopReview();

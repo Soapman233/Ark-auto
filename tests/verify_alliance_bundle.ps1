@@ -1,9 +1,9 @@
 # Validate the exact single-file release using an isolated offline extraction.
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$name='ArkAuto-Joint071-Alliance13-win-x64'
+$name='ArkAuto-Joint072-Alliance13-win-x64'
 $exe="$root/dist/$name.exe"
-$replaysDir="$root/runs/desktop/assessment071"
+$replaysDir="$root/runs/desktop/assessment072"
 $output="$replaysDir/bundle"
 $null=New-Item -ItemType Directory -Path $output -Force
 $check=New-Item -ItemType Directory -Path "$root/.runtime/verify-alliance-$([guid]::NewGuid().ToString('N'))"
@@ -40,7 +40,7 @@ try {
         $modules.Name -notcontains 'desktop_final_guard.py' -or
         $modules.Name -notcontains 'desktop_reverse.py' -or
         $modules.Name -notcontains 'desktop_tactic_clock.py' -or
-        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.7.1') {throw 'Wrong build or missing recovery module'}
+        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.7.2') {throw 'Wrong build or missing recovery module'}
     foreach ($module in 'control','supply_capture','supply_review','supply_scene','shop_gate','shop_window','shop_field','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
                         'mumu_supply_view','mumu_supply_policy','phase_watch') {
         if ($modules.Name -notcontains "desktop_$module.py") {throw "Missing desktop_$module.py"}
@@ -65,6 +65,7 @@ try {
         'supply_capture','supply_capture --replay','supply_review','supply_review --replay','supply_review --timeline','shop_gate','hand_scan','hand_scan --replay','shop_recovery','shop_guard62',
         'ready_deadline','opening','opening --frames',
         'phase_watch','phase_watch --frames','mumu_supply_view','mumu_supply_view --frames',
+        'supply_attach','supply_attach --replay',
         'mumu_supply_policy','mumu_supply_policy --policy',
         'supply_view','supply_view --frames','supply_confirm','supply_confirm --frames',
         'supply_model','supply_model --policy','supply_clock','supply_audit','supply_native',
@@ -97,6 +98,16 @@ try {
     }
     foreach ($file in 'STOP-PC','STOP-MUMU') {
         if (!(Test-Path -LiteralPath "$dir/.runtime/$file")) {throw "Missing $file"}
+    }
+    $attachFile="$output/supply-attach/bundle.json"
+    if ((Get-Item -LiteralPath $attachFile).LastWriteTimeUtc -lt $startedAt) {throw 'Stale attach replay'}
+    $attach=Get-Content -Encoding utf8 -Raw -LiteralPath $attachFile | ConvertFrom-Json
+    if ($attach.offline -ne $true -or $attach.source -ne 'bundle' -or $attach.deviceInputs -ne 0 -or
+        $attach.verifiedLive -ne $false -or !$attach.simulatedReady -or !$attach.simulatedPage -or
+        $attach.squad10Scored -ne $false -or !$attach.squad10Loaded -or $attach.positivesWithSquad10 -ne 10 -or
+        $attach.cases -ne 43 -or $attach.contract.accepted -ne 20 -or $attach.contract.rejected -ne 23 -or
+        $attach.contract.rejectedMutations -ne 292 -or !$attach.contract.singleUse -or !$attach.contract.consentRequired) {
+        throw 'Invalid cross-process supply handoff evidence'
     }
     $lessonFile="$output/course-worker/native-bundle.json"
     if((Get-Item -LiteralPath $lessonFile).LastWriteTimeUtc -lt $startedAt){throw 'Stale worker lesson evidence'}
@@ -197,7 +208,7 @@ try {
         }
     }
     if ($peers.canClick -ne $false -or $peers.observations.Count -ne 2 -or
-        $peers.confirmedHandoffs -ne 2 -or $peers.partialOcrHandoffs -ne 2 -or
+        $peers.confirmedHandoffs -ne 2 -or $peers.partialOcrHandoffs -ne 2 -or $peers.simulatedAttachHandoffs -ne 2 -or
         @($peers.observations|Where-Object {$_.canClick -ne $false -or $_.turn -ne 'other' -or $_.cards.Count -ne 6}).Count -or
         $peers.rejectedFrames -ne 5 -or $peers.rejectedOcclusions -ne 12 -or $peers.rejectedPolarityConflicts -ne 4 -or
         $masks.frameReport -ne (Get-FileHash $peerFile).Hash -or !$masks.reconstructed -or !$masks.syntheticAvailability -or
@@ -324,6 +335,8 @@ try {
         checks=$tests.Count;mumuOpeningSeconds=$opening.prepSeconds;mumuOpeningVirtualInputs=$opening.virtualInputs.Count
         mumuPhaseCases=@($phase.cases.psobject.Properties).Count
         mumuPeerFrames=$peers.observations.Count;mumuOfflineMasks=$masks.cases.Count;mumuOwnChoiceVerified=$false
+        simulatedAttachCases=$attach.cases;attachRejectedMutations=$attach.contract.rejectedMutations
+        peerFramesWithSimulatedAttach=$peers.simulatedAttachHandoffs
         supplyActualFrames=$flow.actualFrames;supplyReadings=$view.reads.Count;supplyRejections=$view.negatives.Count
         supplySyntheticConfirmations=$confirm.synthetic.Count;supplyPolicyCases=$policy.rows.Count;supplyRackCases=$rack.nativeAccepted
         supplyModelSlot=$flow.modelSlot;supplyVirtualInputs=$flow.virtualInputs;supplyDuplicateInputs=$flow.duplicateInputs

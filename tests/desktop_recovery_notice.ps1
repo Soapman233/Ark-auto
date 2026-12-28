@@ -37,6 +37,64 @@ foreach ($file in $include.Keys) {
     $hashes[$file] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($source)))
 }
 $fixture = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'desktop_recovery_notice.cs.in'))
+# The dialog is simulated. StartClick, polling, FinishRun and the sample UI are the shipping methods.
+$members.Add(@'
+    public static string[] RunAttachTests(){
+        var checks=new List<string>();
+        foreach(var variant in new[]{"confirmed","off","squad","before-first","lost","unverified","missing-active",
+            "changed","failed-poll","other-entry","other-session","stopped","replay","changed-port","failed-start"}){
+            void Check(string what,bool ok){
+                string key="attach/"+variant+"/"+what;
+                if(!ok)throw new Exception(key);
+                checks.Add(key);
+            }
+            var ui=new Shell{Device="adb",target="127.0.0.1:16384",captureAfterSupply=true};
+            ui.live=new JsonObject{["ready"]=true,["mode"]="joint",["modeId"]="mode_multi_funny",
+                ["stageId"]="act3autochess_m01",["commander"]="band_jesica",["round"]=3};
+            ui.duringDialog=()=>{
+                Check("default-off",!ui.captureAfterSupply);
+                ui.captureAfterSupply=variant!="off";
+                ui.squad10=variant=="squad";
+            };
+            if(variant=="unverified")ui.startResult["unverified"]=true;
+            if(variant=="missing-active")ui.startResult.Remove("active");
+            if(variant=="failed-start")ui.failStart=true;
+            ui.StartFixture();
+            var p=ui.startPayload!;
+            Check("consent",Flag(p,"captureAfterSupply")==(variant!="off")&&Flag(p,"squad10")==(variant=="squad"));
+            Check("snapshot",variant=="off"?!p.ContainsKey("captureContext"):
+                p["captureContext"] is JsonObject {Count:4} c&&Val(c,"commander")=="band_jesica"&&
+                Val(c,"round")=="3"&&Val(c,"modeId")=="mode_multi_funny"&&Val(c,"stageId")=="act3autochess_m01");
+            if(variant=="failed-start"){
+                Check("cleared",!ui.captureAfterSupply&&!ui.running&&ui.control.samples==0);
+                continue;
+            }
+            ui.control.permitted=true;
+            if(variant=="before-first")ui.Tick(ui.startResult);
+            if(variant=="failed-poll")ui.Tick(new JsonObject());
+            if(variant=="lost"||variant=="changed"){
+                var active=SupplyRow("running","正在整备",true);
+                if(variant=="changed")active["buildId"]="other";
+                ui.Tick(active);
+                if(variant=="lost"){
+                    Check("observed",ui.captureAfterSupply);
+                    ui.Tick(ui.startResult);
+                }
+            }
+            var row=SupplyRow();
+            row["start"]=variant=="other-entry"?"jointBriefing":"attach";
+            row["attachedRound"]=3;row["equipmentAfterRound"]=8;row["round"]=8;
+            if(variant=="other-session")row["session"]="other";
+            if(variant=="stopped")ui.StartFixture();
+            if(variant=="replay")ui.Replay=true;
+            if(variant=="changed-port")ui.port="16416";
+            ui.Tick(row);ui.Tick(row);
+            bool expected=variant is "confirmed" or "squad" or "before-first";
+            Check("once",ui.control.samples==(expected?1:0)&&!ui.running&&!ui.captureAfterSupply);
+        }
+        return checks.ToArray();
+    }
+'@)
 $code = $fixture.Replace('// INSERT_SHELL_METHODS', ($members -join [Environment]::NewLine))
 $trees = [SyntaxTree[]]@([CSharpSyntaxTree]::ParseText($code))
 $refs = [List[MetadataReference]]::new()
@@ -55,6 +113,7 @@ try {
     }
     $type = [Reflection.Assembly]::Load($buffer.ToArray()).GetType('ArkAuto.Shell')
     $cases = $type.GetMethod('RunTests').Invoke($null,$null)
+    $cases += $type.GetMethod('RunAttachTests').Invoke($null,$null)
 } finally {
     $buffer.Dispose()
 }

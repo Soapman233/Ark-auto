@@ -643,6 +643,10 @@ class DesktopLive(PrepLink):
             # A full round's nominal duration is unsafe on a mid-round attach.
             self._uncertain_attach_round = self.state.round
         super().io_attach_finish()
+        if (self.req.get("mode") == "joint" and self.req.get("modeId") == desktop_briefing.STANDARD
+                and self.req.get("token") == "127.0.0.1:16384" and "start" not in self.req):
+            from desktop_mumu_supply_view import bind_attachment
+            bind_attachment(self)
 
     def start_prep_timer(self, rnd, entered_at, remaining=None):
         if self.clock is not None and remaining is not None:
@@ -715,6 +719,8 @@ class DesktopLive(PrepLink):
 
     def log(self, row):
         if desktop_phase_watch.is_break(row):
+            if row.get("decision") != "stop":
+                self._supply_attached = None
             desktop_phase_watch.interrupt(self, row)
         if row.get("decision") == "match start" and self.req.get("start") == "jointBriefing":
             if not self.state.band_id or self.state.mode_id != desktop_briefing.STANDARD:
@@ -1242,6 +1248,11 @@ def _run_locked(req, directory, locks):
         proof = report.supply_observation
         if (engine_stop and proof is not None and proof.fresh()
                 and report.error == report.supply_stop == proof.message):
+            if proof.attached is not None:
+                from desktop_mumu_supply_view import STAGE
+                report.doc.update(start="attach", attachedRound=proof.attached.first,
+                                  equipmentAfterRound=proof.key[1], commander=proof.attached.band,
+                                  modeId=desktop_briefing.STANDARD, stageId=STAGE)
             report.doc["equipmentStopMs"] = proof.seen_ms
         report.write("error", report.error or "未检测到本局结算，已停止")
         return 2

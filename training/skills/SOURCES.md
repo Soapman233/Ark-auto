@@ -1,6 +1,6 @@
 # 教程与参考资料
 
-共 134 项，含 61 个 B 站视频、71 条分集链接，保留 233 处引用。按 BVID 与分集合并，同集时间点可单独打开。
+共 149 项，含 68 个 B 站视频、86 条分集链接，保留 248 处引用。按 BVID 与分集合并，同集时间点可单独打开。
 
 仅供检索。已审阅表示项目记录了具体核对范围，简介和文字整理不能代替完整录像。仅索引条目留作线索，旧季资料单列。索引不会触发训练或自动操作。
 
@@ -8,11 +8,12 @@
 
 在仓库根目录运行 `python tools/index_tutorial_sources.py` 可更新。
 
-## 已审阅（37）
+## 已审阅（38）
 
 | 资料 | 关联流派 | 证据 | 引用位置 |
 | --- | --- | --- | --- |
 | [二本云迹，12 月 13 日](https://www.bilibili.com/video/BV19RC1z5E89/)<br>BV19RC1z5E89 · P1 | 电表倒转 | 作者简介 | [opening.md L31](../../training/notes/opening.md#L31)<br>[economy.md L29](../../training/notes/economy.md#L29) |
+| [慢本奇迹倒转攻略现在水温的全局参考 · 缪缪霉局折射复苏 致命](https://www.bilibili.com/video/BV1Cx2jzpEuV/)<br>BV1Cx2jzpEuV · P1<br>卑微_の中二骚年 · 2026-12-27 | 电表倒转 | B 站公开稿件及 P1 分集目录核对，未复盘录像。合集简介中作者列出两次失败，分别是第八轮才拿到云迹和全局未拿到。推荐炎、萨尔贡可用时练习。分集与失败局并无逐一对应，作者自报 10 局，目录共 7 集，不推算胜率。 | [2026-12-28.json/entries/0](../../training/skills/daily/2026-12-28.json) |
 | [慢本奇迹，12 月 24 日](https://www.bilibili.com/video/BV1FUSpzkEv4/)<br>BV1FUSpzkEv4 · P1 | 电表倒转 | 作者简介 | [economy.md L30](../../training/notes/economy.md#L30) |
 | [B 站三类倒转，12 月 13 日](https://www.bilibili.com/video/BV1HiC1ztE9g/)<br>BV1HiC1ztE9g · P1 | 电表倒转 | 作者简介 | [economy.md L25](../../training/notes/economy.md#L25) |
 | [清风常入梦 · 灵巧伊比利亚](https://www.bilibili.com/video/BV1QUkvzyEfs/)<br>BV1QUkvzyEfs · P1 | 伊比利亚转奥术 | 核对作者简介 | [styles.json/11/sources/0](../../client/data/styles.json)<br>[卫戍流派资料.md L18](../../docs/卫戍流派资料.md#L18)<br>[轮椅教程与多阵容训练.md L11](../../docs/轮椅教程与多阵容训练.md#L11) |
@@ -50,22 +51,32 @@
 | [TapTap 铃兰炎，页面显示 12/07](https://www.taptap.cn/moment/879158134931719081) | 电表倒转 | 公开规则或图文整理、玩家攻略正文 | [operations.json/sources/tap](../../training/skills/operations.json)<br>[economy.md L26](../../training/notes/economy.md#L26) |
 | [V3_1_1 单人 · 本地模拟](../../training/notes/reverse.md) | 电表倒转 | 本地模拟 | [operations.json/sources/engine](../../training/skills/operations.json) |
 
-## 仅索引（85）
+## 仅索引（99）
 
 | 资料 | 关联流派 | 证据 | 引用位置 |
 | --- | --- | --- | --- |
 | [上期对局剪辑](https://www.bilibili.com/video/BV11CmdzTE5d/)<br>BV11CmdzTE5d · P1 | — | 标题、目录或未核实的引用 | [自动化与训练.md L30](../../docs/自动化与训练.md#L30) |
 | [苏白Seb · 乌萨斯单人 N20](https://www.bilibili.com/video/BV12ZWP6pE7m/)<br>BV12ZWP6pE7m · P1 | 谢乌双核 | 标题、目录或未核实的引用、流派目录 | [styles.json/7/sources/1](../../client/data/styles.json)<br>[攻略清单.md L18](../../docs/攻略清单.md#L18) |
+| [【血狼破军切片】偷玩发现二本倒转的道中，好像比铃兰叙要强一万倍。二本倒转主要是血还厚，一般8回合结束就100奇迹，最爽的还是有佩佩直接敲](https://www.bilibili.com/video/BV13nSEzLEpm/)<br>BV13nSEzLEpm · P1<br>曼波曼波鱼 · 2026-12-26 | 电表倒转、二本叙拉古 | B 站公开稿件及 P1 分集目录核对，未复盘录像。 | [2026-12-28.json/entries/13](../../training/skills/daily/2026-12-28.json) |
 | [单人倒转攻略，12 月 4 日](https://www.bilibili.com/video/BV16DkpzRExD/)<br>BV16DkpzRExD · P1 | 电表倒转 | 标题、目录或未核实的引用、流派目录 | [styles.json/13/sources/0](../../client/data/styles.json)<br>[卫戍流派资料.md L20](../../docs/卫戍流派资料.md#L20)<br>[攻略清单.md L22](../../docs/攻略清单.md#L22)<br>[opening.md L29](../../training/notes/opening.md#L29)<br>[economy.md L32](../../training/notes/economy.md#L32) |
 | [阿巴阿ba阿baa · 6222 维多利亚](https://www.bilibili.com/video/BV17Xk8zqEKD/)<br>BV17Xk8zqEKD · P1 | 维多利亚 6222 | 标题、目录或未核实的引用、流派目录 | [styles.json/10/sources/0](../../client/data/styles.json)<br>[卫戍流派资料.md L17](../../docs/卫戍流派资料.md#L17)<br>[轮椅教程与多阵容训练.md L14](../../docs/轮椅教程与多阵容训练.md#L14) |
 | [第八回合才见云迹的案例](https://www.bilibili.com/video/BV19SSxzBE98/)<br>BV19SSxzBE98 · P1 | 电表倒转 | 标题、目录或未核实的引用 | [opening.md L34](../../training/notes/opening.md#L34) |
+| [【号角鸽切片/舟戍杯】铃兰叙vs复奏叙，绝地翻盘最终拿下，姜还是老的辣！](https://www.bilibili.com/video/BV19oSEzSE1N/)<br>BV19oSEzSE1N · P1<br>要不然睡一觉吧 · 2026-12-27 | 复奏四合院、二本叙拉古 | B 站公开稿件及 P1 分集目录核对，未复盘录像。 | [2026-12-28.json/entries/14](../../training/skills/daily/2026-12-28.json) |
 | [全自动开源 AI 卫戍协议](https://www.bilibili.com/video/BV1APCbzLE2b/)<br>BV1APCbzLE2b · P1 | — | 标题、目录或未核实的引用 | [自动化与训练.md L29](../../docs/自动化与训练.md#L29) |
 | [全自动开源 AI 卫戍协议 · P2](https://www.bilibili.com/video/BV1APCbzLE2b/?p=2)<br>BV1APCbzLE2b · P2 | — | 标题、目录或未核实的引用 | [自动化与训练.md L29](../../docs/自动化与训练.md#L29) |
 | [MAA-Official 的刷角标演示](https://www.bilibili.com/video/BV1Br1czAEGB/)<br>BV1Br1czAEGB · P1 | — | 标题、目录或未核实的引用 | [自动化与训练.md L35](../../docs/自动化与训练.md#L35) |
 | [维多利亚组合](https://www.bilibili.com/video/BV1C5C2zhE7z/)<br>BV1C5C2zhE7z · P1 | 维多利亚 6222 | 标题、目录或未核实的引用 | [攻略清单.md L18](../../docs/攻略清单.md#L18) |
+| [慢本奇迹倒转攻略现在水温的全局参考 · 复奏频次隐匿元素](https://www.bilibili.com/video/BV1Cx2jzpEuV/?p=2)<br>BV1Cx2jzpEuV · P2<br>卑微_の中二骚年 · 2026-12-27 | 电表倒转 | B 站公开稿件及 P2 分集目录核对，未复盘录像。 | [2026-12-28.json/entries/1](../../training/skills/daily/2026-12-28.json) |
+| [慢本奇迹倒转攻略现在水温的全局参考 · 复奏致命隐匿频次](https://www.bilibili.com/video/BV1Cx2jzpEuV/?p=3)<br>BV1Cx2jzpEuV · P3<br>卑微_の中二骚年 · 2026-12-27 | 电表倒转 | B 站公开稿件及 P3 分集目录核对，未复盘录像。 | [2026-12-28.json/entries/2](../../training/skills/daily/2026-12-28.json) |
+| [慢本奇迹倒转攻略现在水温的全局参考 · 缪缪持续致命元素隐匿图](https://www.bilibili.com/video/BV1Cx2jzpEuV/?p=4)<br>BV1Cx2jzpEuV · P4<br>卑微_の中二骚年 · 2026-12-27 | 电表倒转 | B 站公开稿件及 P4 分集目录核对，未复盘录像。 | [2026-12-28.json/entries/3](../../training/skills/daily/2026-12-28.json) |
+| [慢本奇迹倒转攻略现在水温的全局参考 · 复奏复苏折射频次](https://www.bilibili.com/video/BV1Cx2jzpEuV/?p=5)<br>BV1Cx2jzpEuV · P5<br>卑微_の中二骚年 · 2026-12-27 | 电表倒转 | B 站公开稿件及 P5 分集目录核对，未复盘录像。 | [2026-12-28.json/entries/4](../../training/skills/daily/2026-12-28.json) |
+| [慢本奇迹倒转攻略现在水温的全局参考 · 复奏复苏折射元素](https://www.bilibili.com/video/BV1Cx2jzpEuV/?p=6)<br>BV1Cx2jzpEuV · P6<br>卑微_の中二骚年 · 2026-12-27 | 电表倒转 | B 站公开稿件及 P6 分集目录核对，未复盘录像。 | [2026-12-28.json/entries/5](../../training/skills/daily/2026-12-28.json) |
+| [慢本奇迹倒转攻略现在水温的全局参考 · 复奏元素致命复苏](https://www.bilibili.com/video/BV1Cx2jzpEuV/?p=7)<br>BV1Cx2jzpEuV · P7<br>卑微_の中二骚年 · 2026-12-27 | 电表倒转 | B 站公开稿件及 P7 分集目录核对，未复盘录像。 | [2026-12-28.json/entries/6](../../training/skills/daily/2026-12-28.json) |
 | [小鬼卡比 · 规程入门合集](https://www.bilibili.com/video/BV1D2Wp6kEni/)<br>BV1D2Wp6kEni · P1 | 转炎保血 | 标题、目录或未核实的引用、流派目录 | [styles.json/12/sources/1](../../client/data/styles.json)<br>[攻略清单.md L9](../../docs/攻略清单.md#L9) |
 | [小鬼卡比 · 规程入门合集 · P2](https://www.bilibili.com/video/BV1D2Wp6kEni/?p=2)<br>BV1D2Wp6kEni · P2 | — | 标题、目录或未核实的引用 | [攻略清单.md L9](../../docs/攻略清单.md#L9) |
 | [小鬼卡比 · 规程入门合集 · P3](https://www.bilibili.com/video/BV1D2Wp6kEni/?p=3)<br>BV1D2Wp6kEni · P3 | — | 标题、目录或未核实的引用 | [攻略清单.md L9](../../docs/攻略清单.md#L9) |
+| [【卫戍协议：规程】保姆级【入门】攻略合集【明日方舟】 · 核心盟约【雷达图】](https://www.bilibili.com/video/BV1D2Wp6kEni/?p=4)<br>BV1D2Wp6kEni · P4<br>小鬼卡比 · 2026-11-09 | — | B 站公开稿件及 P4 分集目录核对，未复盘录像。补录旧有分集，发布日期为合集首发时间。 | [2026-12-28.json/entries/7](../../training/skills/daily/2026-12-28.json) |
+| [【卫戍协议：规程】保姆级【入门】攻略合集【明日方舟】 · 核心盟约【一图流 】（横屏版）](https://www.bilibili.com/video/BV1D2Wp6kEni/?p=5)<br>BV1D2Wp6kEni · P5<br>小鬼卡比 · 2026-11-09 | — | B 站公开稿件及 P5 分集目录核对，未复盘录像。补录旧有分集，发布日期为合集首发时间。 | [2026-12-28.json/entries/8](../../training/skills/daily/2026-12-28.json) |
 | [白樱iridescent · 坚雷 999 远见](https://www.bilibili.com/video/BV1E1ktzeE45/)<br>BV1E1ktzeE45 · P1 | 坚雷四合院、远见经济 | 标题、目录或未核实的引用、流派目录 | [styles.json/4/sources/1](../../client/data/styles.json)<br>[styles.json/14/sources/1](../../client/data/styles.json)<br>[攻略清单.md L33](../../docs/攻略清单.md#L33) |
 | [禁炎第十三回合起转，12 月 25 日](https://www.bilibili.com/video/BV1E9S3zzENA/)<br>BV1E9S3zzENA · P1 | 电表倒转 | 标题、目录或未核实的引用 | [economy.md L32](../../training/notes/economy.md#L32) |
 | [DeepSeek 是怎么自己打卫戍协议的？](https://www.bilibili.com/video/BV1G9Uhz7Eoy/)<br>BV1G9Uhz7Eoy · P1 | — | 标题、目录或未核实的引用 | [自动化与训练.md L30](../../docs/自动化与训练.md#L30) |
@@ -77,6 +88,7 @@
 | [纯这昵称不够长呢 · 迅捷萨尔贡](https://www.bilibili.com/video/BV1RjCPzFEDM/)<br>BV1RjCPzFEDM · P1 | 迅捷萨尔贡 | 标题、目录或未核实的引用、流派目录 | [styles.json/2/sources/0](../../client/data/styles.json)<br>[卫戍流派资料.md L9](../../docs/卫戍流派资料.md#L9)<br>[轮椅教程与多阵容训练.md L16](../../docs/轮椅教程与多阵容训练.md#L16) |
 | [规程下半 AI 评测与训练环境](https://www.bilibili.com/video/BV1SpmSz4EJT/)<br>BV1SpmSz4EJT · P1 | — | 标题、目录或未核实的引用 | [自动化与训练.md L5](../../docs/自动化与训练.md#L5)<br>[自动化与训练.md L14](../../docs/自动化与训练.md#L14) |
 | [12-17 Zackcui_P 多人实录](https://www.bilibili.com/video/BV1VAmRz2ExX/)<br>BV1VAmRz2ExX · P1 | 电表倒转 | 标题、目录或未核实的引用 | [opening.md L39](../../training/notes/opening.md#L39)<br>[economy.md L28](../../training/notes/economy.md#L28) |
+| [【维云斯切片】不要用四合院思维去玩倒转，要养成倒转思维的习惯。哪些优先级更高玩多了就知道了，有些在四合院思维里是好的东西，但是在倒转里面它不一定好](https://www.bilibili.com/video/BV1X7STzmEPu/)<br>BV1X7STzmEPu · P1<br>曼波曼波鱼 · 2026-12-25 | 复奏四合院、电表倒转 | B 站公开稿件及 P1 分集目录核对，未复盘录像。 | [2026-12-28.json/entries/12](../../training/skills/daily/2026-12-28.json) |
 | [对应 B 站视频，12 月 6 日](https://www.bilibili.com/video/BV1YYCgzkE3j/)<br>BV1YYCgzkE3j · P1 | 电表倒转 | 标题、目录或未核实的引用 | [economy.md L27](../../training/notes/economy.md#L27) |
 | [柠檬味の小小猪 · 迅捷灵巧乌萨斯](https://www.bilibili.com/video/BV1YkULzzEA6/)<br>BV1YkULzzEA6 · P1 | — | 标题、目录或未核实的引用 | [攻略清单.md L18](../../docs/攻略清单.md#L18) |
 | [白樱iridescent · 通用叠层卡与经济卡](https://www.bilibili.com/video/BV1ZBW46eEdW/)<br>BV1ZBW46eEdW · P1 | 帕拉斯助力 | 标题、目录或未核实的引用、流派目录 | [styles.json/9/sources/0](../../client/data/styles.json)<br>[卫戍流派资料.md L16](../../docs/卫戍流派资料.md#L16)<br>[攻略清单.md L10](../../docs/攻略清单.md#L10) |
@@ -92,14 +104,17 @@
 | [2026 年 11 月 9 日的规程教学](https://www.bilibili.com/video/BV1jEWx68EFC/)<br>BV1jEWx68EFC · P1 | 电表倒转 | 标题、目录或未核实的引用 | [economy.md L38](../../training/notes/economy.md#L38) |
 | [12-19 B 站四场阿戈尔解说](https://www.bilibili.com/video/BV1m5U7ziEoh/)<br>BV1m5U7ziEoh · P1 | 电表倒转 | 标题、目录或未核实的引用 | [opening.md L38](../../training/notes/opening.md#L38) |
 | [昆图斯转莱塔尼亚](https://www.bilibili.com/video/BV1ntkdzSEf4/)<br>BV1ntkdzSEf4 · P1 | 伊比利亚转奥术、莱塔尼亚精灵 | 标题、目录或未核实的引用、流派目录 | [styles.json/11/sources/1](../../client/data/styles.json)<br>[轮椅教程与多阵容训练.md L12](../../docs/轮椅教程与多阵容训练.md#L12) |
+| [【血狼/卫戍】空弦道中打钱更爽了？血狼分析卫戍新版本改动！打钱四合院套路愈发强大！](https://www.bilibili.com/video/BV1oeSHzAE2f/)<br>BV1oeSHzAE2f · P1<br>枕默老师 · 2026-12-24 | 复奏四合院、远见经济 | B 站公开稿件及 P1 分集目录核对，未复盘录像。 | [2026-12-28.json/entries/11](../../training/skills/daily/2026-12-28.json) |
 | [不可为空白556 · 杰西卡莱塔尼亚](https://www.bilibili.com/video/BV1q2Wk65E51/)<br>BV1q2Wk65E51 · P1 | 帕拉斯助力、莱塔尼亚精灵 | 标题、目录或未核实的引用、流派目录 | [styles.json/3/sources/1](../../client/data/styles.json)<br>[styles.json/9/sources/1](../../client/data/styles.json)<br>[攻略清单.md L28](../../docs/攻略清单.md#L28) |
 | [小鬼卡比 · 核心盟约一图流](https://www.bilibili.com/video/BV1qUWJ6yEVE/)<br>BV1qUWJ6yEVE · P1 | — | 标题、目录或未核实的引用 | [攻略清单.md L27](../../docs/攻略清单.md#L27) |
 | [精准叙拉古运营思路](https://www.bilibili.com/video/BV1qkW66uEfB/)<br>BV1qkW66uEfB · P1 | 精准叙拉古 | 标题、目录或未核实的引用、流派目录 | [styles.json/8/sources/0](../../client/data/styles.json)<br>[卫戍流派资料.md L15](../../docs/卫戍流派资料.md#L15) |
 | [晴空丶clear · 远见经济体系](https://www.bilibili.com/video/BV1rbkyzJE8K/)<br>BV1rbkyzJE8K · P1 | 远见经济 | 标题、目录或未核实的引用、流派目录 | [styles.json/4/sources/0](../../client/data/styles.json)<br>[卫戍流派资料.md L11](../../docs/卫戍流派资料.md#L11)<br>[攻略清单.md L23](../../docs/攻略清单.md#L23) |
 | [528 叙拉古](https://www.bilibili.com/video/BV1rvkqzAEWY/)<br>BV1rvkqzAEWY · P1 | — | 标题、目录或未核实的引用 | [攻略清单.md L17](../../docs/攻略清单.md#L17) |
 | [白樱iridescent · 二本叙拉古](https://www.bilibili.com/video/BV1sTkmzwEgA/)<br>BV1sTkmzwEgA · P1 | 二本叙拉古、二本谢叙 | 标题、目录或未核实的引用、流派目录 | [styles.json/1/sources/1](../../client/data/styles.json)<br>[styles.json/5/sources/0](../../client/data/styles.json)<br>[卫戍流派资料.md L12](../../docs/卫戍流派资料.md#L12)<br>[攻略清单.md L3](../../docs/攻略清单.md#L3)<br>[攻略清单.md L16](../../docs/攻略清单.md#L16) |
+| [【明日方舟】卫戍协议个人纪录之终极萨谢精灵迅](https://www.bilibili.com/video/BV1uR2jzYEEC/)<br>BV1uR2jzYEEC · P1<br>CaIeido · 2026-12-27 | 谢拉格低本、精准叙拉古、迅捷萨尔贡 | B 站公开稿件及 P1 分集目录核对，未复盘录像。 | [2026-12-28.json/entries/9](../../training/skills/daily/2026-12-28.json) |
 | [小章鱼君z · 莱塔尼亚运营](https://www.bilibili.com/video/BV1vsCMzgEFA/)<br>BV1vsCMzgEFA · P1 | 莱塔尼亚精灵 | 标题、目录或未核实的引用、流派目录 | [styles.json/3/sources/0](../../client/data/styles.json)<br>[卫戍流派资料.md L10](../../docs/卫戍流派资料.md#L10)<br>[轮椅教程与多阵容训练.md L13](../../docs/轮椅教程与多阵容训练.md#L13) |
 | [西蜀子云的镀层工具演示](https://www.bilibili.com/video/BV1zMWZ6xED1/)<br>BV1zMWZ6xED1 · P1 | — | 标题、目录或未核实的引用 | [自动化与训练.md L36](../../docs/自动化与训练.md#L36) |
+| [【血狼破军】更新后四合院质变提升！14回合可以叠远见打钱了！](https://www.bilibili.com/video/BV1ziSxz7EmC/)<br>BV1ziSxz7EmC · P1<br>AIIR艾瑞 · 2026-12-24 | 复奏四合院、远见经济 | B 站公开稿件及 P1 分集目录核对，未复盘录像。第 14 轮收益仅为标题主张。 | [2026-12-28.json/entries/10](../../training/skills/daily/2026-12-28.json) |
 | [小工具手册](https://docs.maa.plus/zh-cn/manual/introduction/tools.html)<br>[小工具手册](https://docs.maa.plus/zh-cn/manual/introduction/tools.html#卫戍协议) | — | 标题、目录或未核实的引用 | [自动化与训练.md L35](../../docs/自动化与训练.md#L35) |
 | [MaaAutoReverse](https://github.com/Ancientea/MaaAutoReverse) | — | 标题、目录或未核实的引用 | [自动化与训练.md L31](../../docs/自动化与训练.md#L31) |
 | [AlphaArk v0.3.1 报告](https://github.com/Archettto/alpha-ark)<br>[AlphaArk 测试条件](https://github.com/Archettto/alpha-ark#结果) · [AlphaArk v0.3.1 报告](https://github.com/Archettto/alpha-ark#结果) · [AlphaArk 的站位生成器](https://github.com/Archettto/alpha-ark#模型输入与训练用开关) · [AlphaArk 代码](https://github.com/Archettto/alpha-ark#许可证) | — | 标题、目录或未核实的引用 | [自动化与训练.md L13](../../docs/自动化与训练.md#L13)<br>[自动化与训练.md L18](../../docs/自动化与训练.md#L18)<br>[自动化与训练.md L20](../../docs/自动化与训练.md#L20)<br>[自动化与训练.md L42](../../docs/自动化与训练.md#L42) |

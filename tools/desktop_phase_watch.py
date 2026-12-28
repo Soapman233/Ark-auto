@@ -4,6 +4,7 @@ Call immediately after Live.io_snapshot, before Live.Battle can advance
 state.round. This probe can observe only. It never submits or retries Ready.
 """
 from math import isfinite
+from threading import get_ident
 from time import perf_counter
 
 MODE = "mode_multi_funny"
@@ -114,16 +115,96 @@ def _identity(owner):
     return s.game, s.round, rnd, attempt, verified
 
 
+_SCENE = "Screen.Scene"
+_BOND = "Screen.BondPanel"
+_DETAIL = "Screen.OperatorDetailsVisible"
+
+
+def _bind_probe(frame, rnd):
+    """Only a new worker Frame, before screen_snapshot has run any recognizer."""
+    import desktop_shop_gate as gate
+    try:
+        hook = frame.node._ladder_hook
+        image = frame.image
+        if (type(rnd) is not int or not 2 <= rnd <= 14 or frame.results
+                or hasattr(frame, "_ladder_vision") or image.shape != (720, 1280, 3)
+                or image.dtype.name != "uint8" or not image.flags.c_contiguous):
+            return None
+        profile = gate.active(frame.context)
+        if profile:
+            return frame.context, image, frame.results, get_ident(), hook.cache(frame), profile
+    except gate.ERRORS:
+        pass
+    return None
+
+
+def _probe_obstruction(frame, binding, witnesses):
+    """Skip two verified misses inside the clone. Leave the original Frame intact."""
+    import desktop_shop_gate as gate
+    import ladder_vision
+    if not binding or not witnesses:
+        return frame.hit(gate.O)
+    ctx, image, results, tid, memo, profile = binding
+    scene, bond, detail = witnesses
+
+    def validate():
+        if (get_ident() != tid or frame.context is not ctx or frame.image is not image
+                or frame.results is not results or getattr(frame, "_ladder_vision", None) is not memo
+                or not memo.matches(frame) or results.get(_SCENE) is not scene
+                or results.get(_BOND) is not bond or results.get(_DETAIL) is not detail):
+            raise RuntimeError(UNKNOWN)
+
+    def reduced():
+        if (gate.O in results or scene.name != _SCENE or not ladder_vision._prep_labels(scene, _SCENE)
+                or gate.children(scene)[0] is not bond
+                or bond.hit is not False or not gate.complete(bond, _BOND, profile)
+                or detail.hit is not False or not gate.complete(detail, _DETAIL, profile)):
+            return None
+        first = scene.raw_detail[0]
+        if (first["name"] != _BOND or first["reco_id"] != bond.reco_id
+                or first["algorithm"] != str(bond.algorithm) or first["box"] is not None):
+            return None
+        # active() pins all 22 native definitions, including the whole Or.
+        heads = profile[gate.O]["recognition"]["param"]["any_of"]
+        if heads[:-1] != gate.PREFIX:
+            return None
+        clone = ctx.clone()
+        if clone is ctx or gate.active(clone) != profile:
+            return None
+        tail = [n for n in heads[:-1] if n not in (_BOND, _DETAIL)]
+        plan = [*tail, dict(recognition="And", all_of=[gate.E, gate.C])]
+        result = clone.run_recognition(gate.O, image, {gate.O: dict(any_of=plan)})
+        if result is not None and result.hit is True:
+            return True
+        proof = {**profile, gate.O: {"recognition": {"type": "Or", "param": {"any_of": [*tail, heads[-1]]}}}}
+        if (result is not None and result.hit is False and gate.complete(result, gate.O, proof)
+                and gate.O not in results and gate.active(ctx) == profile):
+            return False
+        return None
+
+    validate()
+    try:
+        blocked = reduced()
+    except gate.ERRORS:
+        blocked = None
+    validate()
+    return frame.hit(gate.O) if blocked is None else blocked
+
+
 def _read(frame, rnd):
     from harness.screen.read import integer
     from harness.screen.state import screen_snapshot
     from desktop_recovery import _check_decision, _joint_mode
 
+    binding = _bind_probe(frame, rnd)
     snap = screen_snapshot(frame)
+    witnesses = None
+    if binding and snap.get("screen") == "preparation" and snap.get("canReady") is True:
+        witnesses = tuple(frame.results.get(name) for name in (_SCENE, _BOND, _DETAIL))
     _check_decision(frame, snap.get("screen"))
     if (type(snap.get("round")) is not int or snap["round"] != rnd
-            or any(frame.hit(n) for n in ("Recovery.Notice", "Result.EndPanel",
-                                            "Scene.Obstruction", "Battle.ReadyPrompt"))):
+            or frame.hit("Recovery.Notice") or frame.hit("Result.EndPanel")
+            or _probe_obstruction(frame, binding, witnesses) or frame.hit("Battle.ReadyPrompt")):
         raise RuntimeError(UNKNOWN)
     _joint_mode(frame, MODE)
     scene = snap["screen"]

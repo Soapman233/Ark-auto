@@ -19,13 +19,13 @@
     "limit": "坚雷四合院"
   },
   "counts": {
-    "total": 134,
-    "videos": 61,
-    "episodes": 71,
-    "references": 233,
+    "total": 149,
+    "videos": 68,
+    "episodes": 86,
+    "references": 248,
     "review": {
-      "已审阅": 37,
-      "仅索引": 85,
+      "已审阅": 38,
+      "仅索引": 99,
       "旧季隔离": 12
     }
   },
@@ -64,6 +64,43 @@
           ],
           "review": "已审阅",
           "evidence": "作者简介"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
+      "title": "慢本奇迹倒转攻略现在水温的全局参考 · 缪缪霉局折射复苏 致命",
+      "url": "https://www.bilibili.com/video/BV1Cx2jzpEuV/",
+      "bvid": "BV1Cx2jzpEuV",
+      "part": 1,
+      "styleIds": [
+        "meter"
+      ],
+      "review": "已审阅",
+      "evidence": [
+        "B 站公开稿件及 P1 分集目录核对，未复盘录像。合集简介中作者列出两次失败，分别是第八轮才拿到云迹和全局未拿到。推荐炎、萨尔贡可用时练习。分集与失败局并无逐一对应，作者自报 10 局，目录共 7 集，不推算胜率。"
+      ],
+      "references": [
+        {
+          "file": "training/skills/daily/2026-12-28.json",
+          "pointer": "/entries/0",
+          "date": "2026-12-28",
+          "status": "partial",
+          "title": "慢本奇迹倒转攻略现在水温的全局参考 · 缪缪霉局折射复苏 致命",
+          "url": "https://www.bilibili.com/video/BV1Cx2jzpEuV/",
+          "author": "卑微_の中二骚年",
+          "published": "2026-12-27",
+          "season": "规程·序列Ⅰ（按日期归类）",
+          "mode": "慢本奇迹倒转，模式及难度未明",
+          "styleIds": [
+            "meter"
+          ],
+          "skillIds": [
+            "miracle",
+            "stabilize"
+          ],
+          "review": "已审阅",
+          "evidence": "B 站公开稿件及 P1 分集目录核对，未复盘录像。合集简介中作者列出两次失败，分别是第八轮才拿到云迹和全局未拿到。推荐炎、萨尔贡可用时练习。分集与失败局并无逐一对应，作者自报 10 局，目录共 7 集，不推算胜率。"
         }
       ],
       "canDriveActions": false
@@ -1565,6 +1602,42 @@
       "canDriveActions": false
     },
     {
+      "title": "【血狼破军切片】偷玩发现二本倒转的道中，好像比铃兰叙要强一万倍。二本倒转主要是血还厚，一般8回合结束就100奇迹，最爽的还是有佩佩直接敲",
+      "url": "https://www.bilibili.com/video/BV13nSEzLEpm/",
+      "bvid": "BV13nSEzLEpm",
+      "part": 1,
+      "styleIds": [
+        "meter",
+        "siracusa"
+      ],
+      "review": "仅索引",
+      "evidence": [
+        "B 站公开稿件及 P1 分集目录核对，未复盘录像。"
+      ],
+      "references": [
+        {
+          "file": "training/skills/daily/2026-12-28.json",
+          "pointer": "/entries/13",
+          "date": "2026-12-28",
+          "status": "partial",
+          "title": "【血狼破军切片】偷玩发现二本倒转的道中，好像比铃兰叙要强一万倍。二本倒转主要是血还厚，一般8回合结束就100奇迹，最爽的还是有佩佩直接敲",
+          "url": "https://www.bilibili.com/video/BV13nSEzLEpm/",
+          "author": "曼波曼波鱼",
+          "published": "2026-12-26",
+          "season": "规程·序列Ⅰ（按日期归类）",
+          "mode": "二本倒转，模式未明",
+          "styleIds": [
+            "meter",
+            "siracusa"
+          ],
+          "skillIds": [],
+          "review": "仅索引",
+          "evidence": "B 站公开稿件及 P1 分集目录核对，未复盘录像。"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
       "title": "单人倒转攻略，12 月 4 日",
       "url": "https://www.bilibili.com/video/BV16DkpzRExD/",
       "bvid": "BV16DkpzRExD",
@@ -1714,6 +1787,42 @@
       "canDriveActions": false
     },
     {
+      "title": "【号角鸽切片/舟戍杯】铃兰叙vs复奏叙，绝地翻盘最终拿下，姜还是老的辣！",
+      "url": "https://www.bilibili.com/video/BV19oSEzSE1N/",
+      "bvid": "BV19oSEzSE1N",
+      "part": 1,
+      "styleIds": [
+        "court",
+        "siracusa"
+      ],
+      "review": "仅索引",
+      "evidence": [
+        "B 站公开稿件及 P1 分集目录核对，未复盘录像。"
+      ],
+      "references": [
+        {
+          "file": "training/skills/daily/2026-12-28.json",
+          "pointer": "/entries/14",
+          "date": "2026-12-28",
+          "status": "partial",
+          "title": "【号角鸽切片/舟戍杯】铃兰叙vs复奏叙，绝地翻盘最终拿下，姜还是老的辣！",
+          "url": "https://www.bilibili.com/video/BV19oSEzSE1N/",
+          "author": "要不然睡一觉吧",
+          "published": "2026-12-27",
+          "season": "规程·序列Ⅰ（按日期归类）",
+          "mode": "舟戍杯切片，规则与难度未核实",
+          "styleIds": [
+            "siracusa",
+            "court"
+          ],
+          "skillIds": [],
+          "review": "仅索引",
+          "evidence": "B 站公开稿件及 P1 分集目录核对，未复盘录像。"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
       "title": "全自动开源 AI 卫戍协议",
       "url": "https://www.bilibili.com/video/BV1APCbzLE2b/",
       "bvid": "BV1APCbzLE2b",
@@ -1810,6 +1919,210 @@
       "canDriveActions": false
     },
     {
+      "title": "慢本奇迹倒转攻略现在水温的全局参考 · 复奏频次隐匿元素",
+      "url": "https://www.bilibili.com/video/BV1Cx2jzpEuV/?p=2",
+      "bvid": "BV1Cx2jzpEuV",
+      "part": 2,
+      "styleIds": [
+        "meter"
+      ],
+      "review": "仅索引",
+      "evidence": [
+        "B 站公开稿件及 P2 分集目录核对，未复盘录像。"
+      ],
+      "references": [
+        {
+          "file": "training/skills/daily/2026-12-28.json",
+          "pointer": "/entries/1",
+          "date": "2026-12-28",
+          "status": "partial",
+          "title": "慢本奇迹倒转攻略现在水温的全局参考 · 复奏频次隐匿元素",
+          "url": "https://www.bilibili.com/video/BV1Cx2jzpEuV/?p=2",
+          "author": "卑微_の中二骚年",
+          "published": "2026-12-27",
+          "season": "规程·序列Ⅰ（按日期归类）",
+          "mode": "慢本奇迹倒转，模式及难度未明",
+          "styleIds": [
+            "meter"
+          ],
+          "skillIds": [],
+          "review": "仅索引",
+          "evidence": "B 站公开稿件及 P2 分集目录核对，未复盘录像。"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
+      "title": "慢本奇迹倒转攻略现在水温的全局参考 · 复奏致命隐匿频次",
+      "url": "https://www.bilibili.com/video/BV1Cx2jzpEuV/?p=3",
+      "bvid": "BV1Cx2jzpEuV",
+      "part": 3,
+      "styleIds": [
+        "meter"
+      ],
+      "review": "仅索引",
+      "evidence": [
+        "B 站公开稿件及 P3 分集目录核对，未复盘录像。"
+      ],
+      "references": [
+        {
+          "file": "training/skills/daily/2026-12-28.json",
+          "pointer": "/entries/2",
+          "date": "2026-12-28",
+          "status": "partial",
+          "title": "慢本奇迹倒转攻略现在水温的全局参考 · 复奏致命隐匿频次",
+          "url": "https://www.bilibili.com/video/BV1Cx2jzpEuV/?p=3",
+          "author": "卑微_の中二骚年",
+          "published": "2026-12-27",
+          "season": "规程·序列Ⅰ（按日期归类）",
+          "mode": "慢本奇迹倒转，模式及难度未明",
+          "styleIds": [
+            "meter"
+          ],
+          "skillIds": [],
+          "review": "仅索引",
+          "evidence": "B 站公开稿件及 P3 分集目录核对，未复盘录像。"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
+      "title": "慢本奇迹倒转攻略现在水温的全局参考 · 缪缪持续致命元素隐匿图",
+      "url": "https://www.bilibili.com/video/BV1Cx2jzpEuV/?p=4",
+      "bvid": "BV1Cx2jzpEuV",
+      "part": 4,
+      "styleIds": [
+        "meter"
+      ],
+      "review": "仅索引",
+      "evidence": [
+        "B 站公开稿件及 P4 分集目录核对，未复盘录像。"
+      ],
+      "references": [
+        {
+          "file": "training/skills/daily/2026-12-28.json",
+          "pointer": "/entries/3",
+          "date": "2026-12-28",
+          "status": "partial",
+          "title": "慢本奇迹倒转攻略现在水温的全局参考 · 缪缪持续致命元素隐匿图",
+          "url": "https://www.bilibili.com/video/BV1Cx2jzpEuV/?p=4",
+          "author": "卑微_の中二骚年",
+          "published": "2026-12-27",
+          "season": "规程·序列Ⅰ（按日期归类）",
+          "mode": "慢本奇迹倒转，模式及难度未明",
+          "styleIds": [
+            "meter"
+          ],
+          "skillIds": [],
+          "review": "仅索引",
+          "evidence": "B 站公开稿件及 P4 分集目录核对，未复盘录像。"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
+      "title": "慢本奇迹倒转攻略现在水温的全局参考 · 复奏复苏折射频次",
+      "url": "https://www.bilibili.com/video/BV1Cx2jzpEuV/?p=5",
+      "bvid": "BV1Cx2jzpEuV",
+      "part": 5,
+      "styleIds": [
+        "meter"
+      ],
+      "review": "仅索引",
+      "evidence": [
+        "B 站公开稿件及 P5 分集目录核对，未复盘录像。"
+      ],
+      "references": [
+        {
+          "file": "training/skills/daily/2026-12-28.json",
+          "pointer": "/entries/4",
+          "date": "2026-12-28",
+          "status": "partial",
+          "title": "慢本奇迹倒转攻略现在水温的全局参考 · 复奏复苏折射频次",
+          "url": "https://www.bilibili.com/video/BV1Cx2jzpEuV/?p=5",
+          "author": "卑微_の中二骚年",
+          "published": "2026-12-27",
+          "season": "规程·序列Ⅰ（按日期归类）",
+          "mode": "慢本奇迹倒转，模式及难度未明",
+          "styleIds": [
+            "meter"
+          ],
+          "skillIds": [],
+          "review": "仅索引",
+          "evidence": "B 站公开稿件及 P5 分集目录核对，未复盘录像。"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
+      "title": "慢本奇迹倒转攻略现在水温的全局参考 · 复奏复苏折射元素",
+      "url": "https://www.bilibili.com/video/BV1Cx2jzpEuV/?p=6",
+      "bvid": "BV1Cx2jzpEuV",
+      "part": 6,
+      "styleIds": [
+        "meter"
+      ],
+      "review": "仅索引",
+      "evidence": [
+        "B 站公开稿件及 P6 分集目录核对，未复盘录像。"
+      ],
+      "references": [
+        {
+          "file": "training/skills/daily/2026-12-28.json",
+          "pointer": "/entries/5",
+          "date": "2026-12-28",
+          "status": "partial",
+          "title": "慢本奇迹倒转攻略现在水温的全局参考 · 复奏复苏折射元素",
+          "url": "https://www.bilibili.com/video/BV1Cx2jzpEuV/?p=6",
+          "author": "卑微_の中二骚年",
+          "published": "2026-12-27",
+          "season": "规程·序列Ⅰ（按日期归类）",
+          "mode": "慢本奇迹倒转，模式及难度未明",
+          "styleIds": [
+            "meter"
+          ],
+          "skillIds": [],
+          "review": "仅索引",
+          "evidence": "B 站公开稿件及 P6 分集目录核对，未复盘录像。"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
+      "title": "慢本奇迹倒转攻略现在水温的全局参考 · 复奏元素致命复苏",
+      "url": "https://www.bilibili.com/video/BV1Cx2jzpEuV/?p=7",
+      "bvid": "BV1Cx2jzpEuV",
+      "part": 7,
+      "styleIds": [
+        "meter"
+      ],
+      "review": "仅索引",
+      "evidence": [
+        "B 站公开稿件及 P7 分集目录核对，未复盘录像。"
+      ],
+      "references": [
+        {
+          "file": "training/skills/daily/2026-12-28.json",
+          "pointer": "/entries/6",
+          "date": "2026-12-28",
+          "status": "partial",
+          "title": "慢本奇迹倒转攻略现在水温的全局参考 · 复奏元素致命复苏",
+          "url": "https://www.bilibili.com/video/BV1Cx2jzpEuV/?p=7",
+          "author": "卑微_の中二骚年",
+          "published": "2026-12-27",
+          "season": "规程·序列Ⅰ（按日期归类）",
+          "mode": "慢本奇迹倒转，模式及难度未明",
+          "styleIds": [
+            "meter"
+          ],
+          "skillIds": [],
+          "review": "仅索引",
+          "evidence": "B 站公开稿件及 P7 分集目录核对，未复盘录像。"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
       "title": "小鬼卡比 · 规程入门合集",
       "url": "https://www.bilibili.com/video/BV1D2Wp6kEni/",
       "bvid": "BV1D2Wp6kEni",
@@ -1888,6 +2201,66 @@
           "styleIds": [],
           "review": "仅索引",
           "evidence": "标题、目录或未核实的引用"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
+      "title": "【卫戍协议：规程】保姆级【入门】攻略合集【明日方舟】 · 核心盟约【雷达图】",
+      "url": "https://www.bilibili.com/video/BV1D2Wp6kEni/?p=4",
+      "bvid": "BV1D2Wp6kEni",
+      "part": 4,
+      "styleIds": [],
+      "review": "仅索引",
+      "evidence": [
+        "B 站公开稿件及 P4 分集目录核对，未复盘录像。补录旧有分集，发布日期为合集首发时间。"
+      ],
+      "references": [
+        {
+          "file": "training/skills/daily/2026-12-28.json",
+          "pointer": "/entries/7",
+          "date": "2026-12-28",
+          "status": "partial",
+          "title": "【卫戍协议：规程】保姆级【入门】攻略合集【明日方舟】 · 核心盟约【雷达图】",
+          "url": "https://www.bilibili.com/video/BV1D2Wp6kEni/?p=4",
+          "author": "小鬼卡比",
+          "published": "2026-11-09",
+          "season": "规程·序列Ⅰ（按日期归类）",
+          "mode": "规程入门合集，模式未限定",
+          "styleIds": [],
+          "skillIds": [],
+          "review": "仅索引",
+          "evidence": "B 站公开稿件及 P4 分集目录核对，未复盘录像。补录旧有分集，发布日期为合集首发时间。"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
+      "title": "【卫戍协议：规程】保姆级【入门】攻略合集【明日方舟】 · 核心盟约【一图流 】（横屏版）",
+      "url": "https://www.bilibili.com/video/BV1D2Wp6kEni/?p=5",
+      "bvid": "BV1D2Wp6kEni",
+      "part": 5,
+      "styleIds": [],
+      "review": "仅索引",
+      "evidence": [
+        "B 站公开稿件及 P5 分集目录核对，未复盘录像。补录旧有分集，发布日期为合集首发时间。"
+      ],
+      "references": [
+        {
+          "file": "training/skills/daily/2026-12-28.json",
+          "pointer": "/entries/8",
+          "date": "2026-12-28",
+          "status": "partial",
+          "title": "【卫戍协议：规程】保姆级【入门】攻略合集【明日方舟】 · 核心盟约【一图流 】（横屏版）",
+          "url": "https://www.bilibili.com/video/BV1D2Wp6kEni/?p=5",
+          "author": "小鬼卡比",
+          "published": "2026-11-09",
+          "season": "规程·序列Ⅰ（按日期归类）",
+          "mode": "规程入门合集，模式未限定",
+          "styleIds": [],
+          "skillIds": [],
+          "review": "仅索引",
+          "evidence": "B 站公开稿件及 P5 分集目录核对，未复盘录像。补录旧有分集，发布日期为合集首发时间。"
         }
       ],
       "canDriveActions": false
@@ -2260,6 +2633,42 @@
           ],
           "review": "仅索引",
           "evidence": "标题、目录或未核实的引用"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
+      "title": "【维云斯切片】不要用四合院思维去玩倒转，要养成倒转思维的习惯。哪些优先级更高玩多了就知道了，有些在四合院思维里是好的东西，但是在倒转里面它不一定好",
+      "url": "https://www.bilibili.com/video/BV1X7STzmEPu/",
+      "bvid": "BV1X7STzmEPu",
+      "part": 1,
+      "styleIds": [
+        "court",
+        "meter"
+      ],
+      "review": "仅索引",
+      "evidence": [
+        "B 站公开稿件及 P1 分集目录核对，未复盘录像。"
+      ],
+      "references": [
+        {
+          "file": "training/skills/daily/2026-12-28.json",
+          "pointer": "/entries/12",
+          "date": "2026-12-28",
+          "status": "partial",
+          "title": "【维云斯切片】不要用四合院思维去玩倒转，要养成倒转思维的习惯。哪些优先级更高玩多了就知道了，有些在四合院思维里是好的东西，但是在倒转里面它不一定好",
+          "url": "https://www.bilibili.com/video/BV1X7STzmEPu/",
+          "author": "曼波曼波鱼",
+          "published": "2026-12-25",
+          "season": "规程·序列Ⅰ（按日期归类）",
+          "mode": "倒转与四合院，模式未明",
+          "styleIds": [
+            "meter",
+            "court"
+          ],
+          "skillIds": [],
+          "review": "仅索引",
+          "evidence": "B 站公开稿件及 P1 分集目录核对，未复盘录像。"
         }
       ],
       "canDriveActions": false
@@ -2787,6 +3196,42 @@
       "canDriveActions": false
     },
     {
+      "title": "【血狼/卫戍】空弦道中打钱更爽了？血狼分析卫戍新版本改动！打钱四合院套路愈发强大！",
+      "url": "https://www.bilibili.com/video/BV1oeSHzAE2f/",
+      "bvid": "BV1oeSHzAE2f",
+      "part": 1,
+      "styleIds": [
+        "court",
+        "vision"
+      ],
+      "review": "仅索引",
+      "evidence": [
+        "B 站公开稿件及 P1 分集目录核对，未复盘录像。"
+      ],
+      "references": [
+        {
+          "file": "training/skills/daily/2026-12-28.json",
+          "pointer": "/entries/11",
+          "date": "2026-12-28",
+          "status": "partial",
+          "title": "【血狼/卫戍】空弦道中打钱更爽了？血狼分析卫戍新版本改动！打钱四合院套路愈发强大！",
+          "url": "https://www.bilibili.com/video/BV1oeSHzAE2f/",
+          "author": "枕默老师",
+          "published": "2026-12-24",
+          "season": "规程·序列Ⅰ（按日期归类）",
+          "mode": "空弦与四合院，模式未明",
+          "styleIds": [
+            "vision",
+            "court"
+          ],
+          "skillIds": [],
+          "review": "仅索引",
+          "evidence": "B 站公开稿件及 P1 分集目录核对，未复盘录像。"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
       "title": "不可为空白556 · 杰西卡莱塔尼亚",
       "url": "https://www.bilibili.com/video/BV1q2Wk65E51/",
       "bvid": "BV1q2Wk65E51",
@@ -3044,6 +3489,44 @@
       "canDriveActions": false
     },
     {
+      "title": "【明日方舟】卫戍协议个人纪录之终极萨谢精灵迅",
+      "url": "https://www.bilibili.com/video/BV1uR2jzYEEC/",
+      "bvid": "BV1uR2jzYEEC",
+      "part": 1,
+      "styleIds": [
+        "kjerag",
+        "precision",
+        "sargon"
+      ],
+      "review": "仅索引",
+      "evidence": [
+        "B 站公开稿件及 P1 分集目录核对，未复盘录像。"
+      ],
+      "references": [
+        {
+          "file": "training/skills/daily/2026-12-28.json",
+          "pointer": "/entries/9",
+          "date": "2026-12-28",
+          "status": "partial",
+          "title": "【明日方舟】卫戍协议个人纪录之终极萨谢精灵迅",
+          "url": "https://www.bilibili.com/video/BV1uR2jzYEEC/",
+          "author": "CaIeido",
+          "published": "2026-12-27",
+          "season": "规程·序列Ⅰ（按日期归类）",
+          "mode": "终极模拟（标题），席位未核实",
+          "styleIds": [
+            "sargon",
+            "kjerag",
+            "precision"
+          ],
+          "skillIds": [],
+          "review": "仅索引",
+          "evidence": "B 站公开稿件及 P1 分集目录核对，未复盘录像。"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
       "title": "小章鱼君z · 莱塔尼亚运营",
       "url": "https://www.bilibili.com/video/BV1vsCMzgEFA/",
       "bvid": "BV1vsCMzgEFA",
@@ -3112,6 +3595,42 @@
           "styleIds": [],
           "review": "仅索引",
           "evidence": "标题、目录或未核实的引用"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
+      "title": "【血狼破军】更新后四合院质变提升！14回合可以叠远见打钱了！",
+      "url": "https://www.bilibili.com/video/BV1ziSxz7EmC/",
+      "bvid": "BV1ziSxz7EmC",
+      "part": 1,
+      "styleIds": [
+        "court",
+        "vision"
+      ],
+      "review": "仅索引",
+      "evidence": [
+        "B 站公开稿件及 P1 分集目录核对，未复盘录像。第 14 轮收益仅为标题主张。"
+      ],
+      "references": [
+        {
+          "file": "training/skills/daily/2026-12-28.json",
+          "pointer": "/entries/10",
+          "date": "2026-12-28",
+          "status": "partial",
+          "title": "【血狼破军】更新后四合院质变提升！14回合可以叠远见打钱了！",
+          "url": "https://www.bilibili.com/video/BV1ziSxz7EmC/",
+          "author": "AIIR艾瑞",
+          "published": "2026-12-24",
+          "season": "规程·序列Ⅰ（按日期归类）",
+          "mode": "四合院与远见，模式未明",
+          "styleIds": [
+            "vision",
+            "court"
+          ],
+          "skillIds": [],
+          "review": "仅索引",
+          "evidence": "B 站公开稿件及 P1 分集目录核对，未复盘录像。第 14 轮收益仅为标题主张。"
         }
       ],
       "canDriveActions": false

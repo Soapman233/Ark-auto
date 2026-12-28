@@ -87,7 +87,21 @@ public partial class Shell
         panel.Children.Add(Label("用于复核干员和朝向。仅保存到本地运行记录，最多 384 张、8 MiB，可手动删除。",12,false,"Muted",5));
     }
     string? Confirm(bool unlock){
-        allowPivot=preferReward=boardEvidence=squad10=alliance13=reverse=false;
+        captureAfterSupply=allowPivot=preferReward=boardEvidence=squad10=alliance13=reverse=false;
+        var observed=live;
+        bool CanOfferSample(){
+            if(closing||!Equipped||Replay||Guided||Device!="adb"||target!=Controller.JointToken||
+               port!="16384"||observed==null||!ReferenceEquals(observed,live)||
+               observed["locks"] is not JsonObject locks||db["locks"] is not JsonObject shown||
+               locks["adb"] is not JsonValue flag||!flag.TryGetValue<bool>(out var stopped)||stopped!=unlock||
+               !locks.ContainsKey("adbVersion")||!shown.ContainsKey("adbVersion")||
+               !JsonNode.DeepEquals(locks["adb"],shown["adb"])||
+               !JsonNode.DeepEquals(locks["adbVersion"],shown["adbVersion"]))return false;
+            if(stopped?string.IsNullOrWhiteSpace(ReportText(locks,"adbVersion")):locks["adbVersion"]!=null)return false;
+            foreach(var key in new[]{"modeId","stageId","commander","round"})
+                if(!JsonNode.DeepEquals(info[key],observed[key]))return false;
+            return control.CanOfferCapture(observed);
+        }
         var panel=new StackPanel();var dialog=Dialog("确认单局接管",panel,448);
         panel.Children.Add(Label($"{DeviceText}  ·  {Strategy.ModeName(info)}  ·  第 {info["round"]} 回合",16,true));
         panel.Children.Add(Label("本局流派",13,false,"Muted",14));
@@ -106,7 +120,7 @@ public partial class Shell
         }
         choices.SelectionChanged+=(_,_)=>Select();Select();
         panel.Children.Add(choices);panel.Children.Add(why);
-        CheckBox? model=null,flip=null;
+        CheckBox? model=null,flip=null,sample=null;
         if(Val(live,"mode")=="solo"){
             var free=new CheckBox{Name="PreferReward",Content="免费招募时优先选流派核心（试验）",Margin=new Thickness(0,12,0,0),
                 ToolTip="仅影响独立模拟的免费干员选择，保留原有验证和回执。不会额外花费资金。"};
@@ -143,6 +157,14 @@ public partial class Shell
                 panel.Children.Add(Label("终极模拟 · 复奏。第 2 回合起记录首次不同的经济选择，查看运行记录可见评分。实际操作仍由 AlphaArk 负责。",12,false,"Muted",5));
             }else model=SquadOption(panel,choices,()=>result??"");
             BoardEvidenceOption(panel);
+            if(CanOfferSample()){
+                var capture=new CheckBox{Name="CaptureAfterSupply",IsChecked=false,Margin=new Thickness(0,10,0,0),
+                    Content="仅本局补给交接后自动只读采样"};
+                sample=capture;
+                panel.Children.Add(capture);
+                panel.Children.Add(Label("当前仅第 3、9 轮可能出现补给。退出接管后最多采样 45 秒、90 张或 128 MB。截图可能含昵称和弹窗，仅存本机。可随时停止，不会自动续局。",12,false,"Muted",4));
+                choices.SelectionChanged+=(_,_)=>capture.IsChecked=false;
+            }
         }
         panel.Children.Add(Label(Device=="pc"?"授权后请在 10 秒内切回游戏。接管期间占用鼠标，切出游戏会停止。":
             "请保持明日方舟官服在模拟器前台。可随时停止，助手不会放弃本局。",13,false,"Text",12));
@@ -152,6 +174,14 @@ public partial class Shell
         if(unlock)panel.Children.Add(Label("将临时解除此设备的停止标记，结束后恢复。",12,false,"Warning",6));
         Actions(dialog,panel,unlock?"解除停止并接管":"接管本局",()=>result!=null);
         if(dialog.ShowDialog()!=true)return null;
+        if(sample is {IsChecked:true,IsEnabled:true}){
+            if(!CanOfferSample()){
+                live=null;
+                Log("本局信息已变化或过期，未启动接管和采样。请重新读取本局。","warn");
+                return null;
+            }
+            captureAfterSupply=true;
+        }
         reverse=flip is {IsEnabled:true,IsChecked:true};
         squad10=model is {Name:"Squad10",IsEnabled:true,IsChecked:true};
         alliance13=model is {Name:"Alliance13",IsEnabled:true,IsChecked:true};

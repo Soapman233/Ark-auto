@@ -50,6 +50,7 @@ jobs:
         shell: pwsh
         run: |
           .\tests\desktop_recovery_notice.ps1
+          .\tests\desktop_capture_launch.ps1
           .\tests\desktop_supply_handoff.ps1
           .\tests\desktop_supply_pipe.ps1
       - name: Build the desktop shell and verify the read-only library

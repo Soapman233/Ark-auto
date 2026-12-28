@@ -190,7 +190,235 @@ class PhaseWatch(unittest.TestCase):
             live.start_prep_timer.assert_not_called()
 
 
-def frames():
+class SameFrameObstruction(unittest.TestCase):
+    """Synthetic recognition records. Keep the real completeness and HUD checks."""
+
+    def setUp(self):
+        import desktop_shop_gate as gate
+        self.gate = gate
+
+        def leaf(name, text=None, kind="OCR"):
+            best = dict(text=text, score=1.) if text else None
+            matches = [best] if best else []
+            return NS(name=name, algorithm=kind, reco_id=1, hit=bool(best), box=(1,2,3,4) if best else None,
+                      filtered_results=matches, best_result=best,
+                      raw_detail={"all": matches, "filtered": matches, "best": best})
+
+        def branch(name, kind, hit, *items):
+            raw = [dict(name=c.name, algorithm=c.algorithm, reco_id=c.reco_id,
+                        box=list(c.box) if c.box else None) for c in items]
+            return NS(name=name, algorithm=kind, reco_id=2, hit=hit, box=(1,2,3,4) if hit else None,
+                      best_result=NS(sub_results=list(items)), raw_detail=raw)
+
+        def node(kind="OCR", **kw):
+            return {"recognition": {"type":kind, "param":kw}}
+
+        self.tail = [n for n in gate.PREFIX if n not in (watch._BOND, watch._DETAIL)]
+        panel = ["Screen.OperatorDetails", "HandSale.Button", "Withdraw.Icon"]
+        self.profile = {k:node() for k in self.tail + panel + [gate.E, gate.C]}
+        self.profile[watch._BOND] = node("TemplateMatch")
+        self.profile[watch._DETAIL] = node("Or", any_of=panel)
+        self.profile[gate.O] = node("Or", any_of=[*gate.PREFIX,node("And", all_of=[gate.E,gate.C])])
+        self.bond = leaf(watch._BOND, kind="TemplateMatch")
+        self.detail = branch(watch._DETAIL, "Or", False, *map(leaf,panel))
+        ready = branch("Or", "Or", True, leaf("Prep.ReadyText","准备就绪"))
+        hud = branch("Screen.PrepHud", "And", True, leaf("Rest.Text","休息一下"), ready)
+        self.scene = branch(watch._SCENE, "Or", True, self.bond, hud)
+        self.witnesses = self.scene, self.bond, self.detail
+        self.result = branch(gate.O,"Or",False,*map(leaf,self.tail),branch("And","And",False,leaf(gate.E)))
+        self.recognize = Mock(return_value=self.result)
+        self.ctx = NS(clone=Mock(return_value=NS(run_recognition=self.recognize)))
+        self.memo = NS(matches=Mock(return_value=True))
+        self.hook = NS(cache=Mock(return_value=self.memo))
+        self.frame = NS(context=self.ctx, node=NS(_ladder_hook=self.hook), results={}, hit=Mock(return_value=True),
+                        image=NS(shape=(720,1280,3), dtype=NS(name="uint8"), flags=NS(c_contiguous=True)))
+        active = patch.object(gate,"active",return_value=self.profile)
+        self.active = active.start()
+        self.addCleanup(active.stop)
+
+    def bind(self):
+        self.binding = watch._bind_probe(self.frame,4)
+        self.assertIsNotNone(self.binding)
+        self.frame._ladder_vision = self.memo
+        self.frame.results.update({item.name:item for item in self.witnesses})
+
+    def read(self):
+        return watch._probe_obstruction(self.frame,self.binding,self.witnesses)
+
+    def test_complete_negative_uses_only_the_remaining_native_checks(self):
+        self.bind()
+        self.assertFalse(self.read())
+        gate = self.gate
+        tail = [*self.tail, dict(recognition="And", all_of=[gate.E,gate.C])]
+        self.recognize.assert_called_once_with(gate.O,self.frame.image,{gate.O:dict(any_of=tail)})
+        self.frame.hit.assert_not_called()
+        self.assertNotIn(gate.O,self.frame.results)
+
+    def test_any_positive_blocks_without_another_attempt(self):
+        self.bind()
+        self.result.hit = True
+        self.frame.hit.return_value = False
+        self.assertTrue(self.read())
+        self.frame.hit.assert_not_called()
+
+    def test_nonfresh_or_unverified_frame_uses_native(self):
+        for rnd in (True, 1, 4.0, 15):
+            self.assertIsNone(watch._bind_probe(self.frame, rnd))
+        for field, value in (("results", {"old":object()}), ("node", None), ("image",None)):
+            with patch.object(self.frame,field,value):
+                self.assertIsNone(watch._bind_probe(self.frame,4))
+        self.active.return_value = None
+        self.assertIsNone(watch._bind_probe(self.frame,4))
+        self.hook.cache.assert_not_called()
+        self.assertTrue(watch._probe_obstruction(self.frame,None,None))
+        self.frame.hit.assert_called_once_with(self.gate.O)
+
+    def test_partial_misses_or_reordered_scene_never_skip_nodes(self):
+        self.bind()
+        for obj, attr, value in (
+                (self.scene,"name","recognition/Or/alternate"), (self.scene,"raw_detail",[]),
+                (self.scene,"hit",False), (self.bond,"hit",True), (self.bond,"reco_id",22),
+                (self.bond,"raw_detail",{}), (self.detail,"hit",True), (self.detail,"raw_detail",[]),
+                (self.ctx.clone,"return_value",self.ctx), (self.ctx.clone,"side_effect",RuntimeError())):
+            with self.subTest(attr=attr), patch.object(obj,attr,value):
+                self.assertTrue(self.read())
+                self.frame.hit.assert_called_once_with(self.gate.O)
+                self.frame.hit.reset_mock()
+                self.recognize.assert_not_called()
+
+    def test_incomplete_clone_or_changed_profile_rechecks_native(self):
+        self.bind()
+        for scenario in ("stale", "unverified", "incomplete", "empty", "error"):
+            with self.subTest(scenario=scenario):
+                self.active.side_effect = {"stale":[self.profile,None],"unverified":[None]}.get(scenario)
+                self.recognize.side_effect = RuntimeError() if scenario == "error" else None
+                self.recognize.return_value = None if scenario == "empty" else self.result
+                raw = [] if scenario == "incomplete" else self.result.raw_detail
+                with patch.object(self.result,"raw_detail",raw):
+                    self.assertTrue(self.read())
+                    self.frame.hit.assert_called_once_with(self.gate.O)
+                    self.frame.hit.reset_mock()
+
+    def test_changed_binding_or_replaced_witness_aborts(self):
+        self.bind()
+        for field, value in (("results",dict(self.frame.results)), ("context",object()),
+                             ("image",object()), ("_ladder_vision",object())):
+            with patch.object(self.frame,field,value), self.assertRaisesRegex(RuntimeError,watch.UNKNOWN):
+                self.read()
+        for witness in self.witnesses:
+            with patch.dict(self.frame.results,{witness.name:NS(**vars(witness))}), \
+                 self.assertRaisesRegex(RuntimeError,watch.UNKNOWN):
+                self.read()
+        self.recognize.assert_not_called()
+        self.memo.matches.side_effect = [True,False]
+        with self.assertRaisesRegex(RuntimeError,watch.UNKNOWN):
+            self.read()
+        self.recognize.assert_called_once()
+        self.frame.hit.assert_not_called()
+
+
+def compare_reads(tasker, ctl, hook, output):
+    """Keep the chosen package's runtime, input frames and recognizers, swap only the reader."""
+    from hashlib import sha256
+    import importlib.util
+    from time import process_time
+    import desktop_shop_gate as gate
+    import ladder_vision
+    from harness.screen import state
+
+    def digest(path):
+        return sha256(path.read_bytes()).hexdigest()
+
+    assert APP != ROOT and Path(sys.executable).samefile(KIT / "runtime/python.exe")
+    current = ROOT / "tools/desktop_phase_watch.py"
+    spec = importlib.util.spec_from_file_location("current_watch", current)
+    candidate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(candidate)
+    hashes = {"A": digest(Path(watch.__file__)), "B": digest(current)}
+    assert hashes["A"] != hashes["B"], "Use an earlier desktop package as ARK_DESKTOP_REPLAY_ROOT"
+    for name in ("desktop_shop_gate", "ladder_vision", "desktop_recovery"):
+        path = Path("tools") / (name + ".py")
+        hashes[name] = digest(APP/path)
+        assert hashes[name] == digest(ROOT/path)
+    samples = {"r4c": 4, "clear": 10, "r9late": 10, "mid3": 3, "r4mid": 5, "game5": 6, "9go": 9}
+    images = {k: digest(ROOT/".runtime/trial10"/f"joint034-{k}.png") for k in samples}
+    live = NS(tasker=tasker)
+    rows = []
+
+    def one(label, tag, rnd, step):
+        module = watch if label == "A" else candidate
+        read = module._read
+        snapshot = state.screen_snapshot
+        trace = dict(hits=[], texts=[])
+        row = dict(label=label, tag=tag, step=step, round=rnd, trace=trace)
+
+        def capture(frame):
+            result = snapshot(frame)
+            trace["snapshot"] = dict(result)
+            row["scene"] = getattr(frame.results.get("Screen.Scene"), "name", None)
+            return result
+
+        def measured(frame, number):
+            original_hit, original_text = frame.hit, frame.text
+
+            def hit(name, **opts):
+                value = original_hit(name, **opts)
+                trace["hits"].append([name, value])
+                return value
+
+            def text(name, **opts):
+                value = original_text(name, **opts)
+                trace["texts"].append([name, value])
+                return value
+
+            def check(*args):
+                value = obstruction(*args)
+                if gate.O not in frame.results:
+                    row["reduced"] = True
+                    trace["hits"].append([gate.O, value])
+                return value
+
+            frame.hit, frame.text = hit, text
+            obstruction = getattr(module, "_probe_obstruction", None)
+            if obstruction:
+                module._probe_obstruction = check
+            start, cpu = perf_counter(), process_time()
+            try:
+                return read(frame, number)
+            finally:
+                row.update(wallMs=round((perf_counter()-start)*1000, 3),
+                           cpuMs=round((process_time()-cpu)*1000, 3))
+                if obstruction:
+                    module._probe_obstruction = obstruction
+
+        ctl.queue, ctl.captures = [tag], []
+        with patch.object(module, "_read", measured), patch.object(state, "screen_snapshot", capture):
+            try:
+                trace["result"] = module._fresh(live, rnd)
+            except RuntimeError as exc:
+                trace["rejected"] = str(exc)
+        assert ctl.inputs == 0 and ctl.captures == [tag] and "wallMs" in row
+        rows.append(row)
+        return row
+
+    for step, order in enumerate(("AB", "BA")):
+        for tag, rnd in samples.items():
+            pair = {}
+            for label in order:
+                hook.scenes = ladder_vision._SceneMisses()
+                pair[label] = [one(label, tag, rnd, step)]
+                if tag == "r4c":
+                    pair[label].append(one(label, tag, rnd, step))
+            for idx, (a, b) in enumerate(zip(pair["A"], pair["B"])):
+                assert a["trace"] == b["trace"], (a, b)
+                expected = tag in ("r4c", "clear", "r9late", "mid3") and idx == 0
+                assert bool(b.get("reduced")) == expected, b
+    data = dict(offline=True, verifiedLive=False, deviceInputs=0, virtualInputs=ctl.inputs,
+                package=APP.name, sourceSha256=hashes, frameSha256=images, rows=rows)
+    (output/"comparison.json").write_text(json.dumps(data, ensure_ascii=False, indent=2)+"\n", encoding="utf8")
+
+
+def frames(compare=False):
     if not __debug__:
         raise RuntimeError("Run without -O")
     output = Path(os.environ.get("ARK_EVIDENCE_OUTPUT", ROOT/"runs/desktop/assessment059")).resolve()/"mumu-phase"
@@ -219,6 +447,8 @@ def frames():
 
     assert Path(watch.__file__).resolve().is_relative_to(APP)
     samples = ("r3end", "r4b", "r4c", "r4mid", "mid3")
+    if compare:
+        samples += ("clear", "r9late", "game5", "9go")
     images = {k:decode_frame(ROOT/".runtime/trial10"/f"joint034-{k}.png") for k in samples}
     slots, gd = read_json(KIT/"calib/slots.json"), load().for_mode(MODE)
 
@@ -234,13 +464,14 @@ def frames():
             self.inputs += 1
             return False
 
-        touch_down = touch_up = click
+        click_key = press_key = swipe = touch_down = touch_move = touch_up = click
+        key_down = key_up = scroll = relative_move = start_app = stop_app = input_text = shell = click
 
     Tasker.set_stdout_level(LoggingLevelEnum.Off)
     Tasker.set_log_dir("")
     Tasker.set_save_draw(False)
     Tasker.set_save_on_error(False)
-    ladder_vision.install()
+    hook = ladder_vision.install()
     desktop_recovery.install(lambda:None)
     resource = Resource()
     assert resource.use_cpu() and resource.post_bundle(KIT/"resource").wait().succeeded
@@ -273,13 +504,25 @@ def frames():
         live._ready_attempt = (7,rnd)
         live._desktop_verified_ready = (7,MODE,rnd)
         ctl.queue, ctl.captures = list(sequence), []
+        reads = []
+        original = watch._read
+
+        def record(frame, number):
+            result = original(frame, number)
+            scene = frame.results.get("Screen.Scene")
+            reads.append(dict(frame=ctl.captures[-1], round=number, result=result,
+                              fullScene=getattr(scene,"name",None)=="Screen.Scene",
+                              fullObstruction="Scene.Obstruction" in frame.results))
+            return result
+
         # The historical control predates both waiting and pre-mutation checks.
         with patch.object(watch, "before_phase", wraps=None if previous else watch.before_phase), \
+             patch.object(watch, "_read", record), \
              patch.object(watch, "verify_waiting", wraps=None if previous else watch.verify_waiting) as probe:
             assert live_bridge.dispatch(live,"Live.Step",live.facts) == "Live.Yield"
             probe.assert_called_once_with(live)
         assert ctl.inputs == 0
-        row = cases[name] = dict(before=rnd, after=live.state.round, captures=ctl.captures,
+        row = cases[name] = dict(before=rnd, after=live.state.round, captures=ctl.captures, reads=reads,
                                  snapshot=live._observation, waitCalls=live.io_battle.call_count)
         if live.state._deadline is not None:
             row["budgetSec"] = round(live.state._deadline - perf_counter(),3)
@@ -305,7 +548,12 @@ def frames():
     target = output/("source.json" if APP==ROOT else "bundle.json")
     target.write_text(json.dumps(summary,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
     print(target, "6 cases", cases["next"])
+    if compare:
+        compare_reads(tasker, ctl, hook, output)
 
 
 if __name__ == "__main__":
-    frames() if sys.argv[1:]==["--frames"] else unittest.main()
+    if sys.argv[1:] in (["--frames"], ["--compare"]):
+        frames(compare=sys.argv[1:] == ["--compare"])
+    else:
+        unittest.main()

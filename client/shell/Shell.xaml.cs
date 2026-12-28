@@ -323,6 +323,7 @@ public partial class Shell : Window
             }
             return;
         }
+        captureAfterSupply=false;
         if(Replay){Reset();return;}
         if(CanLesson){await StartLesson();return;}
         if(Guided){await ReadMatch();return;}
@@ -336,16 +337,27 @@ public partial class Shell : Window
         if(block!=""){Log(block,"warn");return;}
         var unlock=Flag(db["locks"],Device);
         var stopVersion=Val(db["locks"],Device+"Version");
+        // Bind consent to the four values displayed before entering the modal loop.
+        var captureContext=new JsonObject();
+        foreach(var key in new[]{"modeId","stageId","commander","round"})
+            captureContext[key]=live[key]?.DeepClone();
         var style=Confirm(unlock);
-        if(style==null||closing)return;
+        if(style==null||closing||live==null){captureAfterSupply=false;return;}
         busy=true;Buttons();
         try{
             var mode=Val(live,"mode");
-            var result=(await Call("start",new JsonObject{["device"]=Device,["token"]=target,["mode"]=mode,
+            var options=new JsonObject{["device"]=Device,["token"]=target,["mode"]=mode,
                 ["style"]=style,["confirm"]=true,["unlock"]=unlock,["stopVersion"]=stopVersion,["allowPivot"]=allowPivot,["preferReward"]=preferReward,
-                ["reverse"]=reverse,["boardEvidence"]=boardEvidence,["squad10"]=squad10,["alliance13"]=alliance13}))!.AsObject();
+                ["reverse"]=reverse,["boardEvidence"]=boardEvidence,["squad10"]=squad10,["alliance13"]=alliance13};
+            if(captureAfterSupply){
+                options["captureAfterSupply"]=true;
+                options["captureContext"]=captureContext;
+            }
+            var result=(await Call("start",options))!.AsObject();
             TrackRun(result,mode);
+            ObserveAttachment(result);
             Log("本局选择 "+Val(ReportStyle(style),"name")+"。");
+            if(captureAfterSupply)Log("仅本局允许补给交接采样。轮到自己时请手动完成补给，助手不会自动续局。");
             if(squad10)Log("已请求 squad-10。实际评分和采纳情况见本局记录。");
             if(alliance13)Log("已开启 13 流派试评，建议仅写入运行记录。");
             if(reverse)Log("本局已请求自动搭阵与电表倒转。买卖核实后计入运行记录。");
@@ -354,7 +366,7 @@ public partial class Shell : Window
             if(Unverified(result)||!ReportFlag(result,"active"))ShowHandoff("待核对","未确认控制进程状态，请勿重复启动。");
             else if(Val(result,"state") is "done" or "error" or "stopped" or "interrupted" or "unknown")LampState("等待退出");
             else LampState("接管中",true);
-        }catch(Exception ex){ShowHandoff("启动中断",ex.Message+" 请先检查任务状态，勿重复启动。");}
+        }catch(Exception ex){captureAfterSupply=false;ShowHandoff("启动中断",ex.Message+" 请先检查任务状态，勿重复启动。");}
         finally{live=null;busy=false;Buttons();}
     }
     static string ReverseMetrics(JsonNode s) {
@@ -385,6 +397,7 @@ public partial class Shell : Window
                 await FinishRun(s);
                 return;
             }
+            ObserveAttachment(s);
             if(!lessonActive&&!CanShowProgress(s))throw new InvalidDataException("控制进程仍在运行，无法核实本次回执。");
             var message=Words([s["round"]!=null?"第 "+Val(s,"round")+" 回合":"",Val(s,"message")]);
             bool pending=active&&Val(s,"state") is ("starting" or "running" or "");
@@ -400,6 +413,7 @@ public partial class Shell : Window
             LampState(stopRequested?"正在停止":pending?"接管中":"等待退出",pending&&!stopRequested);
             RenderRunDetails(s,true);
         }catch(Exception ex){
+            if(jointPlan==null)captureAfterSupply=false;
             if(lastReport!=ex.Message){
                 lastReport=ex.Message;
                 awaitingJoint=false;Buttons();

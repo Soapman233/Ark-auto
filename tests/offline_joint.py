@@ -24,7 +24,8 @@ SUITES = {
     "supply_route": ["SupplyRouteTests"],
     "hand_scan": ["ScopedHandScanTests"],
     "shop_guard62": ["ShopGuard62"],
-    "mumu_supply_view": ["SupplyTests"],
+    "mumu_supply_view": ["SupplyTests", "HandoffEvidenceTests", "AttachedObservationTests"],
+    "supply_attach": ["AttachmentTests"],
     "mumu_supply_policy": ["Policy"],
     "phase_watch": ["PhaseWatch"],
     "draft_round.DraftHandoff": [
@@ -70,6 +71,10 @@ SUITES = {
     ],
     "briefing": ["BriefingTests"],
     "joint_audit.AuditTests": [
+        "test_standard_prewarm_rejects_attached_round_or_preceding_prep",
+        "test_standard_prewarm_distinguishes_squad_request_and_execution",
+        "test_standard_prewarm_terminal_residue_is_not_a_settlement",
+        "test_standard_prewarm_conflicts_are_versioned_and_reach_session_flags",
         "test_069_briefing_wait_and_sampling_are_not_gameplay",
         "test_unrecognized_desktop_version_cannot_bypass_audit",
         "test_069_ready_requires_one_native_submission",
@@ -137,7 +142,7 @@ def main():
               "test_ark_standard_fit.StandardFit"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 345)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 363)
 
 
 if __name__ == "__main__":

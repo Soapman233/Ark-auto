@@ -415,6 +415,63 @@ class AuditTests(unittest.TestCase):
         self.assertFalse(_ready_origin(request, status, dict(screen="privateRoom")))
         self.assertFalse(_ready_origin(request, status, {}))
 
+    def test_standard_prewarm_rejects_attached_round_or_preceding_prep(self):
+        from desktop_joint_audit import _briefing_conflict
+        opening = dict(decision="match start", t=START, screen="briefing")
+        prep = dict(decision="prep start", t=START, round=1)
+        warning = dict(decision="warning", t=START, round=3, screen="preparation")
+        recovery = dict(decision="prep recovery", round=1)
+        self.assertFalse(_briefing_conflict({}, opening, [warning, opening, prep, recovery], []))
+        self.assertTrue(_briefing_conflict({}, opening, [prep, opening], []))
+        attached = dict(mode="mode_multi_funny", band="band_bonus", stage="map", shopLevel=1)
+        for residue in (dict(round=3), dict(result=attached), dict(round=3, result=attached)):
+            bad = dict(opening, **residue)
+            self.assertTrue(_briefing_conflict({}, bad, [bad, prep], []))
+        for status in (dict(attachedRound=3), dict(equipmentAfterRound=8)):
+            self.assertTrue(_briefing_conflict(status, opening, [opening], []))
+
+    def test_standard_prewarm_distinguishes_squad_request_and_execution(self):
+        from desktop_joint_audit import _briefing_conflict
+        opening = dict(decision="match start")
+        idle = dict(squad10Requested=True, squad10Enabled=False, squad10Scored=0,
+                    squad10Changed=0, squad10Last=None)
+        self.assertFalse(_briefing_conflict(idle, opening, [opening], []))
+        for status in (dict(squad10Enabled=True), dict(squad10Scored=1), dict(squad10Changed=1),
+                       dict(squad10Last=dict(plan="squad-10", accepted=False))):
+            self.assertTrue(_briefing_conflict(status, opening, [opening], []))
+        for changed in (False, True):
+            decision = dict(decision="prep", alphaArk=dict(squad10=dict(plan="squad-10", accepted=changed)))
+            self.assertTrue(_briefing_conflict({}, opening, [opening, decision], []))
+            self.assertTrue(_briefing_conflict({}, opening, [opening], [decision]))
+
+    def test_standard_prewarm_terminal_residue_is_not_a_settlement(self):
+        from desktop_joint_audit import _terminal_stop
+        done = dict(state="done")
+        for residue in (dict(equipmentStopMs=int(START*1000)), dict(equipmentStopMs=int((START-3600)*1000)),
+                        dict(recoveredAt=datetime.fromtimestamp(START, ZONE).isoformat()),
+                        dict(message="已按请求停止。"), dict(message="控制进程已退出，未收到结算回执。")):
+            self.assertTrue(_terminal_stop(dict(done, **residue)))
+            self.assertFalse(_terminal_stop(dict(state="running", **residue)))
+        for value in (None, True, "", "unknown", 0, 10**400):
+            self.assertFalse(_terminal_stop(dict(done, equipmentStopMs=value, recoveredAt=value)))
+
+    def test_standard_prewarm_conflicts_are_versioned_and_reach_session_flags(self):
+        s = self.example(device="adb")
+        s.req.update(modeId="", commander="", ownerPid=12, ownerCreatedUtcFileTime=123)
+        s.status.update(modeId="mode_multi_funny", waitingBriefing=False)
+        s.rows[0].update(screen="briefing")
+        s.rows[0]["action"]["mode"] = "mode_multi_funny"
+        for row in s.rows:
+            if "state" in row:
+                row["state"]["config"]["modeId"] = "mode_multi_funny"
+        s.status.update(squad10Enabled=True, equipmentStopMs=int(START*1000))
+        self.assertTrue(s.run()["accepted"])
+        s.req["clientVersion"] = s.status["clientVersion"] = "0.7.1"
+        self.assertTrue({"readyOrigin", "interruption"}.issubset(s.run()["flags"]))
+        s.status.update(squad10Enabled=False, equipmentStopMs=None)
+        s.req.update(equipmentStopMs=int(START*1000))
+        self.assertFalse({"readyOrigin", "interruption"}.intersection(s.run()["flags"]))
+
     def test_unrecognized_desktop_version_cannot_bypass_audit(self):
         session = self.example("version")
         for version in ("v0.6.9-rc.1", "v0.6.²", "vv0.6.9", "0.6.9.1", "0.6.1000000"):

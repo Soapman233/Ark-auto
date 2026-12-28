@@ -9,29 +9,54 @@ namespace ArkAuto;
 // It is never restored from request.json, preferences, screenshots or the history list.
 internal sealed class SupplyHandoff
 {
+    internal const string Squad10Hash="660098d2e99ea7e6b8d47e2542a8cdfe8fbdad0ea7a40651d03bfeb6406b6e17";
     internal readonly string Session;
     readonly string version,build;
     readonly int pid;
     readonly string? markerVersion;
+    readonly string? commander,style;
+    readonly int attachedRound;
+    readonly bool squad10;
     long observed;
     bool consumed;
 
     static bool Is<T>(JsonObject row,string key,T value) where T:notnull =>
         row[key] is JsonValue node&&node.TryGetValue<T>(out var actual)&&value.Equals(actual);
 
-    SupplyHandoff(string session,string client,string buildId,int worker,string? marker)
-        =>(Session,version,build,pid,markerVersion)=(session,client,buildId,worker,marker);
+    SupplyHandoff(string session,string client,string buildId,int worker,string? marker,JsonObject request)
+    {
+        (Session,version,build,pid,markerVersion)=(session,client,buildId,worker,marker);
+        if(request.ContainsKey("start"))return;
+        commander=request["commander"]!.GetValue<string>();
+        style=request["style"]!.GetValue<string>();
+        attachedRound=request["round"]!.GetValue<int>();
+        squad10=Is(request,"squad10",true);
+    }
+
+    internal static bool StandardPreparation(JsonObject row)=>
+        Is(row,"device","adb")&&Is(row,"token","127.0.0.1:16384")&&Is(row,"mode","joint")&&
+        Is(row,"modeId","mode_multi_funny")&&Is(row,"stageId","act3autochess_m01")&&
+        row["round"] is JsonValue r&&r.TryGetValue<int>(out var round)&&round is >=1 and <=8&&
+        row["commander"] is JsonValue c&&c.TryGetValue<string>(out var band)&&
+        Regex.IsMatch(band,@"\Aband_[a-z0-9_]+\z");
+
+    static bool AttachRequest(JsonObject request)=>
+        !request.ContainsKey("start")&&StandardPreparation(request)&&
+        request["style"] is JsonValue s&&s.TryGetValue<string>(out var id)&&!string.IsNullOrWhiteSpace(id)&&
+        (!request.ContainsKey("squad10")||Is(request,"squad10",true)&&id=="leithanien"&&Is(request,"commander","band_jesica"))&&
+        !request.ContainsKey("alliance13")&&!request.ContainsKey("reverse")&&!request.ContainsKey("replay")&&
+        !request.ContainsKey("guidance");
 
     internal static SupplyHandoff? Arm(bool consent,JsonObject request,int pid,string? marker)
     {
-        if(!consent||pid<=0||marker==""||!Is(request,"start","jointBriefing")||
+        if(!consent||pid<=0||marker==""||!(Is(request,"start","jointBriefing")||AttachRequest(request))||
            !Is(request,"device","adb")||!Is(request,"token","127.0.0.1:16384")||!Is(request,"mode","joint")||
            request["session"] is not JsonValue id||!id.TryGetValue<string>(out var session)||
            !Regex.IsMatch(session,@"\A[0-9]{8}-[0-9]{6}-[0-9a-f]{6}\z")||
            request["clientVersion"] is not JsonValue v||!v.TryGetValue<string>(out var client)||
            request["buildId"] is not JsonValue b||!b.TryGetValue<string>(out var build)||
            string.IsNullOrWhiteSpace(client)||string.IsNullOrWhiteSpace(build))return null;
-        return new(session,client,build,pid,marker);
+        return new(session,client,build,pid,marker,request);
     }
 
     // An approved marker is parked during the run and restored before the exit
@@ -52,13 +77,24 @@ internal sealed class SupplyHandoff
     // The observed time is the original equipment stop, not the last status poll.
     bool Fresh(long now)=>observed>0&&now>=observed&&now-observed<=8000;
 
+    bool MatchesStart(JsonObject row)
+    {
+        if(attachedRound==0)return Is(row,"start","jointBriefing")&&Is(row,"waitingBriefing",false);
+        return Is(row,"start","attach")&&!row.ContainsKey("waitingBriefing")&&
+            Is(row,"stageId","act3autochess_m01")&&Is(row,"commander",commander!)&&Is(row,"style",style!)&&
+            Is(row,"attachedRound",attachedRound)&&row["equipmentAfterRound"] is JsonValue r&&
+            r.TryGetValue<int>(out var after)&&after>=attachedRound&&after is 2 or 8&&
+            (squad10?Is(row,"squad10Enabled",true)&&Is(row,"squad10Sha256",Squad10Hash):
+                !row.ContainsKey("squad10Enabled")&&!row.ContainsKey("squad10Sha256"));
+    }
+
     internal bool Take(JsonObject row,long now)
     {
         if(consumed)return false;
         consumed=true;
         if(!Is(row,"session",Session)||!Is(row,"pid",pid)||!Is(row,"active",false)||
            !Is(row,"clientVersion",version)||!Is(row,"buildId",build)||!Is(row,"state","error")||
-           !Is(row,"start","jointBriefing")||!Is(row,"waitingBriefing",false)||!Is(row,"device","adb")||
+           !MatchesStart(row)||!Is(row,"device","adb")||
            !Is(row,"mode","joint")||!Is(row,"modeId","mode_multi_funny")||row.ContainsKey("unverified")||
            row.ContainsKey("stopReason")||row.ContainsKey("outcome")||row.ContainsKey("recoveredAt")||
            !Is(row,"supplyPicks",0)||!Is(row,"supplyHandoffs",0)||

@@ -7,6 +7,32 @@ STORE=ROOT/'training/skills'
 LAB=ROOT/'runs/desktop/assessment056/tutorial-training'
 def get(p):return json.loads(p.read_bytes())
 def checksum(p):return sha256(p.read_bytes()).hexdigest()
+
+def late_cloud_study(note,url):
+    """Only bind the reviewed R8 experiment to its own dated source and replay."""
+    folder=ROOT/'runs/desktop/assessment072/daily/confirm'
+    study=folder/'summary.json'
+    if not study.exists() or checksum(note)!='5cd52cdc934baa50ccfe3e4c24dbe3e2d1c9ab71b23a90bd03eab20c452db494':
+        return '待对照'
+    assert checksum(study)=='9f64778b081c9951c357d0afed944a8a59789698ff8c2de23a133193b44e79b8'
+    result=get(study)
+    check=get(folder/'crosscheck.json')
+    starts=get(folder/'starts.json')
+    assert result['source']==url and result['offline'] and not result['live'] and not result['deviceInputs']
+    assert check['control']==checksum(folder/'control.json') and check['engine']==starts['engine']
+    rows=result['rows']
+    assert len(rows)==check['exact']==len({r['a']['seed'] for r in rows})==384
+    assert [r['a']['seed'] for r in rows]==[s['seed'] for s in starts['seeds']]
+    assert all(r['a']['seed']==r['b']['seed'] and (r['trigger'] or r['a']==r['b']) for r in rows)
+    changes=[r['b']['passed']-r['a']['passed'] for r in rows if r['trigger']]
+    up,down=sum(v>0 for v in changes),sum(v<0 for v in changes)
+    assert (len(changes),up,down)==(37,3,3)
+    assert all(not r[k][f] for r in rows for k in 'ab' for f in ('win','hidden','started','profit'))
+    a,b=(sum(r[k]['passed'] for r in rows)/len(rows) for k in 'ab')
+    return (f"单人 N20 独立同开局 {len(rows)} 对，{len(changes)} 对触发，{up} 对多通过、{down} 对少通过。"
+            f"平均通过 {a:.3f}→{b:.3f} 回合。两组主线通关、隐藏战胜利、倒转启动和收益均为零，成型未测。"
+            "保留基线，未在多人验证。本机存档 runs/desktop/assessment072/daily/confirm/summary.json")
+
 def build():
     ops=get(STORE/'operations.json')
     sources=get(STORE/'sources.json')
@@ -176,6 +202,8 @@ def build():
             if ref['url']==study.get('source') and study['sourceFile']==checksum(p):
                 v=study['summary']
                 status=f"单人 N20 初筛 {v['control']['n']} 个开局。三组平均奇迹峰值分别为 " + '、'.join(str(v[k]['peakMiracle']) for k in ('control','cloud','starHelper'))+'。多人及充能效率待验证'
+            if (e['bvid'],e['part'])==('BV1Cx2jzpEuV',1):
+                status=late_cloud_study(p,ref['url'])
             updated[ref['url']]=dict(date=log['date'],url=ref['url'],title=e['title'],scope=e['mode'],
                 season=e['season'],evidence=e['evidence'],skills=e['skillIds'],when=e['when'],action=e['action'],
                 stop=e['stop'],status=status)

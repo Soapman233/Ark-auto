@@ -36,9 +36,105 @@ public static class HandoffTests
     static SupplyHandoff Ticket(string? marker=null)=>
         SupplyHandoff.Arm(true,Request(),Pid,marker)??throw new Exception("Eligible request rejected");
 
+    // SessionRequest starts at the current preparation screen without a start key.
+    // The worker names this path "attach" only in its receipt.
+    const string SquadHash="660098d2e99ea7e6b8d47e2542a8cdfe8fbdad0ea7a40651d03bfeb6406b6e17";
+    static JsonObject AttachRequest(int round=3,bool squad=false){
+        var req=Request();
+        req.Remove("start");
+        req["stageId"]="act3autochess_m01";req["modeId"]="mode_multi_funny";
+        req["round"]=round;req["commander"]=squad?"band_jesica":"band_siracusa";
+        req["style"]=squad?"leithanien":"sargon";
+        if(squad)req["squad10"]=true;
+        return Parsed(req);
+    }
+    static JsonObject AttachStatus(long time,int round=3,int after=8,bool squad=false){
+        var row=Status(time);
+        row.Remove("waitingBriefing");
+        row["start"]="attach";row["stageId"]="act3autochess_m01";
+        row["attachedRound"]=round;row["equipmentAfterRound"]=after;
+        row["commander"]=squad?"band_jesica":"band_siracusa";
+        row["style"]=squad?"leithanien":"sargon";
+        if(squad){row["squad10Enabled"]=true;row["squad10Sha256"]=SquadHash;}
+        return Parsed(row);
+    }
+    public static int CheckAttached()
+    {
+        const long at=1800000000000L;
+        int checks=0;
+        void Check(bool ok,string label){
+            if(!ok)throw new Exception("Failed attach: "+label);
+            checks++;
+        }
+        SupplyHandoff Permit(int round=3,bool squad=false)=>
+            SupplyHandoff.Arm(true,AttachRequest(round,squad),Pid,null)??throw new Exception("Attach request rejected");
+        void BadRequest(string key,JsonNode? value,bool squad=false){
+            var req=AttachRequest(squad:squad);req[key]=value;
+            Check(SupplyHandoff.Arm(true,Parsed(req),Pid,null)==null,"request "+key+"="+value);
+        }
+        void BadReceipt(string key,JsonNode? value,bool squad=false){
+            var row=AttachStatus(at,squad:squad);row[key]=value;
+            var ticket=Permit(squad:squad);
+            Check(!ticket.Take(Parsed(row),at),"receipt "+key+"="+value);
+            Check(!ticket.Take(AttachStatus(at,squad:squad),at),"consumed after rejecting "+key);
+        }
+        Check(SupplyHandoff.Arm(false,AttachRequest(),Pid,null)==null,"consent");
+        Check(!Ticket().Take(AttachStatus(at),at)&&!Permit().Take(Status(at),at),"crossed entry points");
+        foreach(bool squad in new[]{false,true}){
+            for(int round=1;round<=8;round++)
+            for(int after=0;after<=14;after++){
+                var permit=Permit(round,squad);
+                var receipt=AttachStatus(at,round,after,squad);
+                var eligible=(after==2&&round<=2)||after==8;
+                Check(permit.Take(receipt,at)==eligible,$"schedule {round}->{after}");
+                Check(!permit.Take(receipt,at),$"one use {round}->{after}");
+            }
+            for(int round=9;round<=14;round++)BadRequest("round",round,squad);
+            var peer=AttachStatus(at,1,2,squad);peer["message"]=Peer(1,25);
+            Check(Permit(1,squad).Take(Parsed(peer),at+8000),"later round at deadline");
+            Check(!Permit(1,squad).Take(Parsed(peer),at+8001),"expired");
+            foreach(var field in AttachStatus(at,squad:squad)){
+                var bad=AttachStatus(at,squad:squad);bad.Remove(field.Key);
+                Check(!Permit(squad:squad).Take(Parsed(bad),at),"missing "+field.Key);
+            }
+        }
+        foreach(var field in AttachRequest()){
+            var bad=AttachRequest();bad.Remove(field.Key);
+            Check(SupplyHandoff.Arm(true,Parsed(bad),Pid,null)==null,"missing request "+field.Key);
+        }
+        BadRequest("start","attach");BadRequest("start",null);
+        BadRequest("stageId","act3autochess_m02");BadRequest("modeId","mode_multi_abyss");
+        BadRequest("mode","solo");BadRequest("device","pc");BadRequest("token","127.0.0.1:16385");
+        BadRequest("style"," ");BadRequest("commander"," ");
+        BadRequest("style","sargon",true);BadRequest("commander","band_siracusa",true);
+        BadRequest("squad10","true");
+        foreach(var bad in new JsonNode?[]{0,14,-1,"3",false,null,JsonNode.Parse("3.5")}){
+            BadRequest("round",bad?.DeepClone());
+            BadReceipt("attachedRound",bad?.DeepClone());
+            BadReceipt("equipmentAfterRound",bad?.DeepClone());
+        }
+        BadReceipt("attachedRound",2);BadReceipt("attachedRound",4);
+        BadReceipt("equipmentAfterRound",2);BadReceipt("start","jointBriefing");
+        BadReceipt("waitingBriefing",false);BadReceipt("waitingBriefing",null);
+        BadReceipt("modeId","mode_multi_abyss");BadReceipt("stageId","act3autochess_m02");
+        BadReceipt("style","leithanien");BadReceipt("commander","band_jesica");
+        BadReceipt("session","20261227-152600-12abed");BadReceipt("pid",Pid+1);
+        BadReceipt("device","pc");BadReceipt("mode","solo");
+        BadReceipt("clientVersion","v0.7.1");BadReceipt("buildId","build-b");
+        BadReceipt("active",true);BadReceipt("state","stopped");
+        BadReceipt("stopReason","requested");BadReceipt("unverified",true);
+        BadReceipt("supplyHandoffs",1);BadReceipt("supplyPicks",1);
+        BadReceipt("squad10Enabled",false);BadReceipt("squad10Sha256",SquadHash);
+        BadReceipt("squad10Enabled",false,true);BadReceipt("squad10Enabled","true",true);
+        BadReceipt("squad10Sha256",new string('0',64),true);
+        BadReceipt("squad10Sha256",SquadHash.ToUpperInvariant(),true);
+        BadReceipt("style","sargon",true);BadReceipt("commander","band_siracusa",true);
+        return checks;
+    }
+
     public static int Run(string root)
     {
-        int checks=0;
+        int checks=CheckAttached();
         void Check(bool ok,string name){
             if(!ok)throw new Exception("Failed: "+name);
             checks++;

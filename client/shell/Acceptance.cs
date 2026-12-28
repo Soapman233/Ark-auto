@@ -8,6 +8,17 @@ using System.Text.Json;
 
 namespace ArkAuto;
 
+internal sealed partial class Controller
+{
+    // Only the isolated smoke controller can seed a simulated probe. It cannot launch a worker.
+    internal void SetSmokePreparation(JsonObject? snapshot)
+    {
+        if(!smoke)throw new InvalidOperationException("仅允许在界面验收时使用模拟整备页。");
+        verified=snapshot?.DeepClone().AsObject();
+        seen=Environment.TickCount64;
+    }
+}
+
 public partial class Shell
 {
     // Runs in its own settings/log directory and with all controller calls to devices disabled.
@@ -156,7 +167,62 @@ public partial class Shell
             var dialog=OwnedWindows.OfType<Window>().Single();dialog.DialogResult=true;
         }));
         AcceptModal();Check(ConfirmJoint(false)=="leithanien"&&!squad10,"标准模拟预热不启用专项");
-        int squad10Requests=0,allianceRequests=0,reverseRequests=0;
+        int squad10Requests=0,allianceRequests=0,reverseRequests=0,attachDialogs=0;
+        if(Equipped){
+            var originalLocks=db["locks"]?.DeepClone();
+            void Prepare(int round){
+                Devices.SelectedIndex=0;target=Controller.JointToken;selection="leithanien";
+                var locks=new JsonObject{["adb"]=false,["adbVersion"]=null};
+                db["locks"]=locks.DeepClone();
+                live=new JsonObject{["ok"]=true,["source"]="adb",["device"]="adb",["token"]=target,
+                    ["mode"]="joint",["modeId"]="mode_multi_funny",["stageId"]="act3autochess_m01",
+                    ["commander"]="band_jesica",["scene"]="preparation",["ready"]=true,["round"]=round,["locks"]=locks};
+                control.SetSmokePreparation(live);
+                info=Strategy.Combine(null,live,Environment.TickCount64);
+                RefreshPlan();
+            }
+            void InspectCapture(string action){
+                _=Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(()=>{
+                    var dialog=OwnedWindows.OfType<Window>().Single();
+                    var sampleBox=Elements<CheckBox>(dialog).SingleOrDefault(c=>c.Name=="CaptureAfterSupply");
+                    Check(!captureAfterSupply,"重新确认不沿用整备采样许可");
+                    if(action=="late"){
+                        Check(sampleBox==null,"第 9 轮不提供补给采样");
+                    }else{
+                        Check(sampleBox is {IsChecked:false,IsEnabled:true},"整备采样默认关闭");
+                        Check(PageText(dialog).Any(t=>t.Contains("第 3、9 轮")),"显示标准补给轮次");
+                        sampleBox!.IsChecked=true;
+                        if(action=="switch"){
+                            var list=Elements<ComboBox>(dialog).Single();
+                            var chosen=list.SelectedItem;
+                            list.SelectedItem=list.Items.OfType<ComboBoxItem>().First(c=>c!=chosen);
+                            list.SelectedItem=chosen;
+                            Check(sampleBox.IsChecked==false,"切换再切回流派须重新授权");
+                        }
+                        if(action=="changed")live!["round"]=4;
+                        if(action=="enable")DialogShot(dialog,"attach-supply");
+                    }
+                    attachDialogs++;
+                    dialog.DialogResult=action!="cancel";
+                }));
+            }
+            try{
+                Prepare(3);InspectCapture("enable");
+                Check(Confirm(false)=="leithanien"&&captureAfterSupply&&squad10==control.Squad10Ready,
+                    "手选杰西卡后可同时选择整备采样和可用的 squad-10");
+                InspectCapture("switch");
+                Check(Confirm(false)=="leithanien"&&!captureAfterSupply,"切换后普通接管可用");
+                InspectCapture("cancel");
+                Check(Confirm(false)==null&&!captureAfterSupply,"取消整备授权");
+                InspectCapture("changed");
+                Check(Confirm(false)==null&&!captureAfterSupply,"确认期间轮次变化不启动");
+                Prepare(9);InspectCapture("late");
+                Check(Confirm(false)=="leithanien"&&!captureAfterSupply,"第 9 轮保留普通接管");
+            }finally{
+                control.SetSmokePreparation(null);
+                db["locks"]=originalLocks;selection="auto";Reset();
+            }
+        }
         if(control.AllianceReady){
             Check(control.AllianceRows.Count==13&&control.AllianceRows.OfType<JsonObject>().Select(r=>Val(r,"id"))
                 .ToHashSet().SetEquals(styles.OfType<JsonObject>().Where(s=>Val(s,"status")=="rules").Select(s=>Val(s,"id"))),"13 流派验证报告完整");
@@ -587,7 +653,7 @@ public partial class Shell
         File.WriteAllText(Path.Combine(PreviewDir,"check.json"),JsonSerializer.Serialize(new {
             passed=true,engine=Equipped,styles=styles.Count,offlineStyles=measured.Length,scored,jointScored,jointTaken,jointPairs,jointDetail,native=true,basePrivate,idleProcessorMs,workingSetMiB=proc.WorkingSet64/1048576,
             trialScored,trialTaken,trialPairs,trialDetail,timedScored,timedTaken,timedPairs,timedDetail,
-            squad10Ready=control.Squad10Ready,squad10Requests,allianceReady=control.AllianceReady,allianceRequests,reverseRequests,
+            squad10Ready=control.Squad10Ready,squad10Requests,attachDialogs,allianceReady=control.AllianceReady,allianceRequests,reverseRequests,
             privateMiB=proc.PrivateMemorySize64/1048576,exe=Environment.ProcessPath}));
         Application.Current.Shutdown(0);
     }

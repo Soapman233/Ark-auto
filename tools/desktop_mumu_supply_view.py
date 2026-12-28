@@ -5,7 +5,69 @@ from typing import NamedTuple
 from desktop_tactic_clock import seconds
 
 STANDARD = "mode_multi_funny"
+STAGE = "act3autochess_m01"
 HANDOFF = "道具补给未核实本人回合，未点击，请手动接手选择并确认到账"
+
+
+class _Attachment(NamedTuple):
+    game: int
+    session: str
+    first: int
+    band: str
+    style: str
+    squad: bool
+
+
+def _attached_identity(live):
+    """Only the desktop's ordinary, verified MuMu 0 attach request."""
+    req, st, doc = live.req, live.state, live.report.doc
+    first, band, style = req.get("round"), req.get("commander"), req.get("style")
+    squad = req.get("squad10", False)
+    if ("start" in req or req.get("device") != "adb" or req.get("token") != "127.0.0.1:16384"
+            or req.get("mode") != "joint" or req.get("modeId") != STANDARD or req.get("stageId") != STAGE
+            or any(req.get(k, False) is not False for k in ("replay", "alliance13", "reverse", "allowPivot",
+                                                           "preferReward", "finishLayoutOnly"))
+            or any(k in req for k in ("source", "guidance", "captureAfterSupply"))
+            or type(first) is not int or not 1 <= first <= 8 or type(squad) is not bool
+            or not all(isinstance(v, str) and v.strip() for v in (band, style, req.get("session")))
+            or type(st.game) is not int or st.game < 0 or st.mode_id != STANDARD or st.stage_id != STAGE
+            or st.band_id != band or getattr(live, "_verified_band", None) != band
+            or type(st.round) is not int or not first <= st.round <= 8 or st.reconnecting is not False
+            or st.pending_action is not None or getattr(live,"style",{}).get("id") != style
+            or live.facts.get("start") != "current" or live.facts.get("multi") is not True
+            or live.a.multi is not True or live.guard.pc or live.report.standard_wait
+            or any(doc.get(k) != req[k] for k in ("session", "style", "mode", "device"))
+            or any(k in doc and doc[k] != req[k] for k in ("stageId", "modeId", "commander"))
+            or any(k in doc for k in ("start", "waitingBriefing", "attachedRound", "equipmentAfterRound"))):
+        return None
+    if squad:
+        from desktop_squad import HASH
+        if (band != "band_jesica" or style != "leithanien" or doc.get("squad10Enabled") is not True
+                or doc.get("squad10Sha256") != HASH or getattr(live, "squad10", None) is None):
+            return None
+    elif "squad10Enabled" in doc or "squad10Sha256" in doc or getattr(live, "squad10", None) is not None:
+        return None
+    return _Attachment(st.game, req["session"], first, band, style, squad)
+
+
+def bind_attachment(live):
+    """Call only after native Attach.Finish. This is evidence, never capture consent."""
+    live._supply_attached = None
+    value = _attached_identity(live)
+    if value and live.state.round == value.first and live.facts.get("screen") == "preparation":
+        live._supply_attached = value
+
+
+def _after_ready(live):
+    bound = getattr(live, "_supply_attached", None)
+    if bound is None or bound != _attached_identity(live):
+        return None
+    rnd = live.state.round
+    if (rnd not in (2, 8) or getattr(live, "_ready_attempt", None) != (bound.game, rnd)
+            or getattr(live, "_desktop_verified_ready", None) != (bound.game, STANDARD, rnd)
+            or rnd+1 not in live.gd.mode.get("spRounds", ())):
+        return None
+    return bound
 
 
 class _Observation(NamedTuple):
@@ -13,6 +75,7 @@ class _Observation(NamedTuple):
     message: str
     seen_ms: int
     started: float
+    attached: _Attachment | None = None
 
     def fresh(self):
         return (0 <= perf_counter() - self.started <= 8
@@ -23,7 +86,7 @@ def _identity(live):
     state = live.state
     if (live.a.multi is not True or live.guard.pc or live.req.get("device") != "adb"
             or live.req.get("mode") != "joint" or live.req.get("modeId") not in (None, "", STANDARD)
-            or state.mode_id != STANDARD or state.stage_id != "act3autochess_m01"
+            or state.mode_id != STANDARD or state.stage_id != STAGE
             or live.facts.get("screen") != "equipmentSelection" or live.facts.get("multi") is not True
             or type(state.game) is not int or state.game < 0
             or type(state.round) is not int or not 1 <= state.round < 14 or state.reconnecting is not False
@@ -37,7 +100,16 @@ def take_observation(live, row):
     proof, live._supply_observation = getattr(live, "_supply_observation", None), None
     if (proof is None or row.get("decision") != "stop" or row.get("screen") != "equipmentSelection"
             or row.get("error") != proof.message or "commandId" in row or "action" in row
-            or proof.key != _identity(live) or not live.report.standard_wait):
+            or proof.key != _identity(live) or not proof.fresh()):
+        return None
+    if proof.attached is not None:
+        # Logging the stop invalidates the ready signal. It was checked on
+        # both sides of the diagnostic read, before this final log entry.
+        if (proof.attached is not getattr(live, "_supply_attached", None)
+                or proof.attached != _attached_identity(live)):
+            return None
+        return proof
+    if not live.report.standard_wait:
         return None
     _, _, band, session = proof.key
     doc = live.report.doc
@@ -46,7 +118,7 @@ def take_observation(live, row):
             or doc.get("commander") != band
             or live.req.get("commander") != band or live.req.get("modeId") != STANDARD
             or doc.get("modeId") != STANDARD or doc.get("waitingBriefing") is not False
-            or doc.get("start") != "jointBriefing" or not proof.fresh()):
+            or doc.get("start") != "jointBriefing"):
         return None
     return proof
 
@@ -61,6 +133,7 @@ def handoff(live):
     key = _identity(live)
     if key is None:
         raise RuntimeError(HANDOFF)
+    attached = _after_ready(live)
     # The engine may save a checkpoint and diagnostic image before emitting stop.
     # Time spent on those writes must consume, not renew, the handoff window.
     start = perf_counter()
@@ -93,7 +166,8 @@ def handoff(live):
     if (isinstance(data.get("equipmentOffers"), list) and isinstance(match, dict)
             and match.get("stageId") in (None, live.state.stage_id)
             and (match.get("round") is None or type(match["round"]) is int and match["round"] == key[1])):
-        live._supply_observation = _Observation(key, message, seen_ms, start)
+        if attached is None or attached is _after_ready(live):
+            live._supply_observation = _Observation(key, message, seen_ms, start, attached)
     raise RuntimeError(message)
 
 

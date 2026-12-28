@@ -2156,6 +2156,40 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
                 flags=sorted(errors))
 
 
+def _briefing_conflict(status, opening, rows, worker):
+    """A standard MuMu prewarm cannot inherit an attached game or run squad-10."""
+    result = obj(opening.get("result"))
+    if (positive(opening.get("round")) or {"mode", "band", "stage", "shopLevel"} <= result.keys()
+            or positive(status.get("attachedRound")) or positive(status.get("equipmentAfterRound"))
+            or status.get("squad10Enabled") is True or positive(status.get("squad10Scored"))
+            or positive(status.get("squad10Changed")) or obj(status.get("squad10Last")).get("plan") == "squad-10"):
+        return True
+    # File order disambiguates events sharing one timestamp. A warning that
+    # merely observes the preparation screen is not a preparation action.
+    for row in rows:
+        if row is opening:
+            break
+        if row.get("decision") in ("prep start", "prep", "starting battle", "prep recovery"):
+            return True
+    return any(obj(obj(row.get("alphaArk")).get("squad10")).get("plan") == "squad-10"
+               for row in rows + worker)
+
+
+def _terminal_stop(status):
+    """Equipment handoff and shell recovery both terminate the worker."""
+    if status.get("state") != "done":
+        return False
+    stopped = status.get("equipmentStopMs")
+    if ((type(stopped) is int and 1_500_000_000_000 < stopped < 4_102_444_800_000)
+            or status.get("message") in ("已按请求停止。", "控制进程已退出，未收到结算回执。")):
+        return True
+    recovered = status.get("recoveredAt")
+    try:
+        return isinstance(recovered, str) and datetime.fromisoformat(recovered).tzinfo is not None
+    except ValueError:
+        return False
+
+
 def _ready_origin(req, status, opening):
     """The prewarm must have left its wait and reached a real briefing."""
     owner = req.get("ownerPid")
@@ -2322,6 +2356,11 @@ def audit_session(directory, *, seen_commands=None):
     strict_origin = release >= (0, 6, 9)
     if strict_origin and joint and not _ready_origin(req, status, opening):
         errors.add("readyOrigin")
+    if strict_origin and joint and reject_mumu_supply:
+        if fresh and req.get("start") == "jointBriefing" and _briefing_conflict(status, opening, rows, worker):
+            errors.add("readyOrigin")
+        if _terminal_stop(status):
+            errors.add("interruption")
     if (check_sales and fresh and req.get("start") == "jointBriefing"
             and (strict_opening or mode_id == "mode_multi_funny")):
         style_id = _opening_style(req, status, intro, rows, strict=strict_opening, errors=errors)

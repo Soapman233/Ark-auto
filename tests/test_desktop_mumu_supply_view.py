@@ -171,6 +171,67 @@ class HandoffEvidenceTests(unittest.TestCase):
                 self.assertIsNone(view.take_observation(live, row))
 
 
+def attached(first=1, after=2, **kw):
+    live = session(**kw)
+    del live.req["start"]
+    live.req.update(round=first, stageId=view.STAGE, style="leithanien")
+    live._verified_band = live.state.band_id
+    live.style = dict(id=live.req["style"])
+    live.report.standard_wait = False
+    live.report.doc = {k: live.req[k] for k in ("session", "style", "mode", "device")}
+    live.gd = NS(mode=dict(spRounds=[3, 9]))
+    live.facts.update(screen="preparation", start="current")
+    live.state.round = first
+    view.bind_attachment(live)
+    live.state.round = after
+    live._ready_attempt = (0, after)
+    live._desktop_verified_ready = (0, view.STANDARD, after)
+    live.facts["screen"] = "equipmentSelection"
+    return live
+
+
+class AttachedObservationTests(unittest.TestCase):
+    frame = dict(state=dict(config=dict(modeId=view.STANDARD), match=dict(round=None), equipmentOffers=[]))
+
+    def test_attachment_consumed_once_even_if_stop_log_cleared_ready(self):
+        for first, after in ((1, 2), (2, 2), (3, 8), (8, 8)):
+            live = attached(first, after)
+            with patch.object(fast, "_supply_frame", return_value=self.frame):
+                row = stop(live)
+            live._desktop_verified_ready = None
+            observed = view.take_observation(live, row)
+            self.assertEqual((observed.attached.first, observed.key[1]), (first, after))
+            self.assertIsNone(view.take_observation(live, row))
+
+    def test_no_ready_or_unsupported_schedule_cannot_issue_receipt(self):
+        for rnd, schedule in ((2, []), (8, [3]), (3, [4]), (9, [10]), (1, [2])):
+            live = attached(after=rnd)
+            live.gd.mode["spRounds"] = schedule
+            with patch.object(fast, "_supply_frame", return_value=self.frame):
+                self.assertIsNone(view.take_observation(live, stop(live)))
+        for name in ("_ready_attempt", "_desktop_verified_ready", "_supply_attached"):
+            live = attached()
+            def read(_):
+                setattr(live, name, None)
+                return self.frame
+            with patch.object(fast, "_supply_frame", side_effect=read):
+                self.assertIsNone(view.take_observation(live, stop(live)))
+
+    def test_attachment_changed_between_observation_and_stop(self):
+        for invalidate in (lambda x: x.req.update(token="127.0.0.1:16416"),
+                           lambda x: x.req.update(stageId="different"),
+                           lambda x: x.req.update(captureAfterSupply=True),
+                           lambda x: x.report.doc.update(commander="different"),
+                           lambda x: x.report.doc.update(squad10Enabled=True),
+                           lambda x: x.report.doc.update(session="different"),
+                           lambda x: setattr(x, "_supply_attached", attached()._supply_attached)):
+            live = attached()
+            with patch.object(fast, "_supply_frame", return_value=self.frame):
+                row = stop(live)
+            invalidate(live)
+            self.assertIsNone(view.take_observation(live, row))
+
+
 def frames():
     if not __debug__ or Path(view.__file__).resolve().parent != APP/"tools":
         raise RuntimeError("Run the selected observer with assertions enabled")
@@ -262,6 +323,12 @@ def frames():
         live = session(tasker=tasker, reader=reader)
         row = stop(live)
         assert row["error"].startswith("道具补给由队友决策中") and view.take_observation(live, row).fresh()
+        # The two original images are peer turns. Only the attach/ready context is synthetic.
+        resumed = attached(tasker=tasker, reader=reader)
+        receipt = stop(resumed)
+        assert receipt["error"] == row["error"]
+        assert view.take_observation(resumed, receipt).attached.first == 1
+        assert view.take_observation(resumed, receipt) is None
         confirmed += 1
         observations.append(callback.result)
         times.append(callback.elapsed)
@@ -279,7 +346,7 @@ def frames():
     assert controller.inputs == 0
     report = dict(offline=True, verifiedLive=False, deviceInputs=controller.inputs, canClick=False,
                   observations=observations, observedMs=times, rejectedFrames=len(negatives),
-                  confirmedHandoffs=confirmed, partialOcrHandoffs=partial,
+                  confirmedHandoffs=confirmed, partialOcrHandoffs=partial, simulatedAttachHandoffs=confirmed,
                   rejectedOcclusions=12, rejectedPolarityConflicts=4,
                   sourceHashes={f.name: sha256(f.read_bytes()).hexdigest() for f in sources+negatives})
     out.mkdir(parents=True, exist_ok=True)

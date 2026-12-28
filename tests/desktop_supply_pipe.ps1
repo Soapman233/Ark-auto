@@ -54,16 +54,29 @@ public sealed class SamplePipeFixture(string root,string python)
         var run=RunDir;
         Directory.CreateDirectory(run);
         Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
-        if(scenario is not ("absent" or "transient"))File.WriteAllText(marker,"old");
+        bool attach=scenario.StartsWith("attach-",StringComparison.Ordinal);
+        bool squad=scenario is "attach-squad" or "attach-bad-model";
+        int initial=scenario switch {"attach-first"=>1,"attach-second"=>2,"attach-eighth"=>8,_=>3};
+        int after=scenario switch {"attach-first" or "attach-second" or "attach-old-round"=>2,
+            "attach-wrong-round"=>4,"attach-late"=>9,_=>8};
+        if(scenario is not ("absent" or "transient" or "attach-normal"))File.WriteAllText(marker,"old");
         var request=new JsonObject{["session"]=session,["mode"]="joint",["device"]="adb",
             ["start"]="jointBriefing",["token"]="127.0.0.1:16384",["clientVersion"]="v0.7.0",["buildId"]="test"};
+        if(attach){
+            request.Remove("start");
+            request["modeId"]="mode_multi_funny";request["stageId"]="act3autochess_m01";
+            request["round"]=initial;request["commander"]=squad?"band_jesica":"band_siracusa";
+            request["style"]=squad?"leithanien":"sargon";
+            if(squad)request["squad10"]=true;
+        }
         var original=StopIdentity.Read(marker);
         pendingCapture=SupplyHandoff.Arm(true,request,72,original)??throw new Exception("Bad request");
         var prior=Path.Combine(run,"prior-stop");
         if(original!=null)File.Move(marker,prior);
         worker=new object();
-        bool transient=scenario is "transient" or "transient-restored" or "transient-local";
-        var pulse=scenario=="transient-local"?Path.Combine(run,"STOP"):marker;
+        bool transient=scenario is "transient" or "transient-restored" or "transient-local"
+            or "attach-transient" or "attach-transient-local";
+        var pulse=scenario is "transient-local" or "attach-transient-local"?Path.Combine(run,"STOP"):marker;
         if(transient)File.WriteAllText(pulse,"external");
         Locks();
         if(transient)File.Delete(pulse);
@@ -75,15 +88,27 @@ public sealed class SamplePipeFixture(string root,string python)
         status["active"]=false;status["pid"]=72;status["commander"]="band_bonus";
         status["state"]="error";status["modeId"]="mode_multi_funny";status["waitingBriefing"]=false;
         status["supplyPicks"]=0;status["supplyHandoffs"]=0;
-        status["equipmentStopMs"]=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        status["equipmentStopMs"]=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()-
+            (scenario=="attach-expiry-in-pipe"?6500:0);
         status["message"]="道具补给未核实本人回合，未点击，请手动接手选择并确认到账";
+        if(attach){
+            status.Remove("waitingBriefing");status.Remove("token");status.Remove("squad10");
+            status["start"]="attach";status["commander"]=request["commander"]!.DeepClone();
+            status["attachedRound"]=initial;status["equipmentAfterRound"]=after;
+            status["round"]=after;
+            if(squad){
+                status["squad10Enabled"]=true;
+                status["squad10Sha256"]=scenario=="attach-bad-model"?new string('0',64):SupplyHandoff.Squad10Hash;
+            }
+        }
         var ticket=TakeCapture(status);
-        if(transient){
-            if(ticket!=null||TakeCapture(status)!=null)throw new Exception("Transient stop was forgotten");
+        if(transient||scenario is "attach-old-round" or "attach-bad-model" or "attach-wrong-round" or "attach-late"){
+            if(ticket!=null||TakeCapture(status)!=null||File.Exists(Path.Combine(root,"source-called")))
+                throw new Exception("Rejected handoff reached the source or retained its permit");
             return new JsonObject{["scenario"]=scenario,["sourceOpened"]=false,["firstMs"]=-1,
                 ["elapsedMs"]=0,["rejected"]=true,["beforeStart"]=true}.ToJsonString();
         }
-        if(ticket==null)throw new Exception("Bad fixture");
+        if(ticket==null||TakeCapture(status)!=null)throw new Exception("Bad or reusable permit");
         var timer=Stopwatch.StartNew();
         long first=-1;
         bool rejected=false;
@@ -98,9 +123,18 @@ public sealed class SamplePipeFixture(string root,string python)
             saved=output["saved"]!.GetValue<int>();
             if(output["readOnly"]!.GetValue<bool>()!=true||output["deviceInputs"]!.GetValue<int>()!=0)
                 throw new Exception("Unexpected device activity");
-        }catch(IOException){rejected=true;}
+        }catch(IOException ex){
+            if(scenario=="attach-expiry-in-pipe"&&!ex.Message.Contains("补给回执已过期"))throw;
+            if(scenario=="attach-timeout"&&!ex.Message.Contains("只读采样超时"))throw;
+            rejected=true;
+        }
+        if(scenario is "attach-timeout" or "attach-expiry-in-pipe"){
+            if(!File.Exists(Path.Combine(root,"waiting"))||TakeCapture(status)!=null)
+                throw new Exception("Timed handoff never reached the pipe or restored the permit");
+        }
         bool called=File.Exists(Path.Combine(root,"source-called"));
-        bool expected=scenario is "normal" or "absent" or "manual";
+        bool expected=scenario is "normal" or "absent" or "manual" or "attach-normal" or "attach-squad"
+            or "attach-first" or "attach-second" or "attach-eighth";
         if(called!=expected||rejected==expected||probing||supplyDone!=null||unconfirmedSupply!=null||
            expected&&(saved!=1||first<0)||!expected&&first>=0)
             throw new Exception($"Unexpected handoff {scenario}: {called} {rejected} {saved} {first}");
@@ -133,6 +167,10 @@ class Fake:
 original=cap.emit
 def emit(row):
     if row.get('awaitingPermit'):
+        if scenario in ('attach-timeout','attach-expiry-in-pipe'):
+            import time
+            (root/'waiting').touch()
+            time.sleep(5.6 if scenario=='attach-timeout' else 1.7)
         if scenario=='changed':
             (root/'.runtime/STOP-MUMU').write_bytes(b'new')
         if scenario=='stopped':
@@ -175,7 +213,11 @@ try {
         $fixtureType=[Reflection.Assembly]::Load($buffer.ToArray()).GetType('ArkAuto.SamplePipeFixture')
     } finally {$buffer.Dispose()}
     $events=foreach ($scenario in 'normal','manual','absent','changed','stopped','foreign','stale','unexpected',
-                                  'transient','transient-restored','transient-local'){
+                                  'transient','transient-restored','transient-local',
+                                  'attach-normal','attach-squad','attach-transient','attach-transient-local',
+                                  'attach-old-round','attach-bad-model','attach-first','attach-second',
+                                  'attach-eighth','attach-wrong-round','attach-late',
+                                  'attach-expiry-in-pipe','attach-timeout'){
         $case=Join-Path $dir.FullName $scenario
         $null=New-Item -ItemType Directory -Path "$case/tools" -Force
         Copy-Item -LiteralPath "$root/tools/desktop_supply_capture.py" -Destination "$case/tools/synthetic_capture.py"
