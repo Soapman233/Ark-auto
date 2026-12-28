@@ -53,7 +53,7 @@ internal static class Program
                 "tools/desktop_joint.py","tools/desktop_briefing.py","tools/desktop_terrain.py","tools/desktop_roster.py",
                 "tools/desktop_facing.py","tools/desktop_read_timing.py","tools/desktop_board_evidence.py",
                 "tools/desktop_shop_recovery.py","tools/desktop_rescan_budget.py","tools/desktop_shop_audit.py",
-                "tools/desktop_move_guard.py","tools/desktop_move_audit.py","tools/desktop_deployment_recovery.py","tools/desktop_first_field.py","tools/desktop_bench.py",
+                "tools/desktop_move_guard.py","tools/desktop_drag_geometry.py","tools/desktop_move_audit.py","tools/desktop_deployment_recovery.py","tools/desktop_first_field.py","tools/desktop_bench.py",
                 "tools/desktop_bench_review.py","tools/desktop_lesson_economy.py",
                 "tools/desktop_squad.py","tools/desktop_squad.mjs","tools/desktop_squad_rules.mjs",
                 "tools/desktop_alliance.py","tools/desktop_alliance.mjs",

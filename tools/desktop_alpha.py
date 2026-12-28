@@ -1,6 +1,7 @@
 """Per-game selection of the desktop AlphaArk economy checkpoint."""
 from contextlib import ExitStack, contextmanager
 from hashlib import sha256
+from math import isfinite
 from pathlib import Path
 import re
 from threading import Lock
@@ -87,6 +88,21 @@ def bind(live, kit, model, report):
         path = _assets(stack, kit, model, DIGESTS)
         session = object()
         active = True
+        write_failed = False
+
+        def confirm():
+            nonlocal write_failed
+            if report.doc["alphaModelLoaded"]:
+                return
+            try:
+                report.write(report.doc["state"], report.doc["message"], model=title,
+                             alphaModel=model, alphaModelSha256=HASHES[model], alphaModelLoaded=True)
+            except Exception:
+                # Report.write updates the memory copy before the file swap.
+                # Do not let a later error report turn a failed write into success.
+                write_failed = True
+                pending(report, model)
+                raise
 
         class Policy(AlphaPolicy):
             def predict(self, sc, st, phase, **kwargs):
@@ -94,24 +110,43 @@ def bind(live, kit, model, report):
                 # A reused sidecar must never attest to a different checkpoint.
                 owner = getattr(sc, "_desktop_alpha_session", None)
                 calls = len(sc.ms.get("alphaArk", ()))
-                if (not active or self.checkpoint != path or owner is not None and owner is not session
+                if (not active or write_failed or self.checkpoint != path or owner is not None and owner is not session
                         or owner is None and calls):
                     raise ValueError("AlphaArk 推理进程或模型与本局不一致")
                 sc._desktop_alpha_session = session
                 result = super().predict(sc, st, phase, **kwargs)
-                if result.get("ok") is not True or len(sc.ms.get("alphaArk", ())) != calls + 1:
+                if (not isinstance(result, dict) or result.get("ok") is not True
+                        or len(sc.ms.get("alphaArk", ())) != calls + 1):
                     raise ValueError("AlphaArk 推理回执缺失")
-                if not report.doc["alphaModelLoaded"]:
-                    report.doc.update(model=title, alphaModel=model, alphaModelSha256=HASHES[model],
-                                      alphaModelLoaded=True)
+                value = result.get("value")
+                if type(value) not in (int, float) or not isfinite(value):
+                    raise ValueError("AlphaArk 评分无效")
+                if phase == "diy":
+                    # Opening bond choices consume a value, never an action.
+                    confirm()
+                else:
+                    # A telemetry subscriber is optional. Its presence must
+                    # not decide whether a missing probability is accepted.
+                    count, probability = result.get("count"), result.get("probability")
+                    if (type(count) is not int or count < 1 or not isinstance(result.get("action"), dict)
+                            or type(probability) not in (int, float) or not 0 <= probability <= 1):
+                        raise ValueError("AlphaArk 候选数量、动作或概率无效")
                 return result
 
         def factory(requested):
             if not active or requested != path:
                 raise ValueError("本局配置与选定的 AlphaArk 模型不一致")
-            # desktop_economy checks exact adapter identity before rolling
-            # back prediction counters. Only relabel this instance's probe.
+            # desktop_economy checks exact adapter identity. Wrap only this
+            # instance and wait for the native decoder to produce a command.
             backend = AlphaBackend(Policy(path))
+            decide = backend.decide
+
+            def checked_decide(*args, **kwargs):
+                prediction = decide(*args, **kwargs)
+                confirm()
+                return prediction
+
+            backend.decide = checked_decide
             probe = backend.probe_info
             backend.probe_info = lambda: dict(probe(), backend="Archettto/alpha-ark-" + model.removeprefix("econ-"))
             return backend

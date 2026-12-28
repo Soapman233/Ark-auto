@@ -1727,7 +1727,7 @@ def _scan_evidence(rows, device, mode, required):
     return True
 
 
-def _clock_evidence(rows, ready_start, before, errors, require_budget, limit):
+def _clock_evidence(rows, ready_start, before, errors, require_budget, limit, *, strict_move_clock=False):
     """The deadline can shrink with a HUD update, never move later within a round.
 
     timeLeftSec is measured before input, t after input. Each action therefore
@@ -1778,8 +1778,20 @@ def _clock_evidence(rows, ready_start, before, errors, require_budget, limit):
         if not _is_ready(row) and not recovery and epoch(row.get("t")):
             if ready_start is not None and row["t"] > ready_start + .05:
                 errors.add("receiptOrder")
-            limit = row["t"] + left
-            latest = min(latest, limit) if latest is not None else limit
+            end = row["t"] + left
+            proof = obj(row.get("moveProof"))
+            after, cost = proof.get("afterHudSec"), proof.get("postflightMs")
+            if obj(row.get("command")).get("name") in ("move", "g.move") and positive(after):
+                # The worker anchors the HUD at callback entry. Receipt time
+                # minus recognition time is a conservative upper bound.
+                # Older workers recorded only the displayed whole second.
+                if strict_move_clock and (not number(cost) or cost < 0):
+                    errors.add("clockMismatch")
+                else:
+                    cap = after - cost / 1000 if strict_move_clock else after + 1
+                    last = min(last, cap)
+                    end = min(end, row["t"] + cap)
+            latest = min(latest, end) if latest is not None else end
     if ready_start is not None and latest is not None and ready_start + before > latest + .1:
         errors.add("clockMismatch")
 
@@ -1952,7 +1964,8 @@ def _prep_intervals(rows, ready_start):
 
 def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures=(), require_candidates=False,
            require_identity=False, style_id=None, native_ready=None, strict_ready=False, strict_shop=False,
-           strict_timeline=False, check_click_window=False, check_origin=False, require_verified_at=False):
+           strict_timeline=False, check_click_window=False, check_origin=False, require_verified_at=False,
+           strict_move_clock=False):
     errors = set()
     rows = [r for r in records if r.get("round") == rnd]
     if not _facing_evidence(rows):
@@ -2086,7 +2099,7 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
         errors.add("recoveryBoard")
     original = timing.get("initialBeforeSec") if strict_ready else None
     _clock_evidence(rows, ready_start, original if number(original) else before,
-                    errors, require_proof, prep_limit(mode, rnd))
+                    errors, require_proof, prep_limit(mode, rnd), strict_move_clock=strict_move_clock)
     # A re-scan/re-decision is an input to Ready, never an event after it.
     # The only recovery logged after 'starting battle' is its own Ready receipt.
     for i, event in enumerate(rows):
@@ -2502,7 +2515,8 @@ def audit_session(directory, *, seen_commands=None):
         from desktop_move_audit import move_audit
         move_flags, verified_moves = move_audit(rows, root / "maa", status.get("pid"), zone, device,
                                                 require_hud=release >= (0, 5, 1),
-                                                require_source=release >= (0, 5, 2))
+                                                require_source=release >= (0, 5, 2),
+                                                require_repeat=release >= (0, 7, 5))
         gestures.update(verified_moves)
         for found in move_flags.values():
             errors.update(found)
@@ -2519,7 +2533,8 @@ def audit_session(directory, *, seen_commands=None):
                      require_identity=release >= (0, 4, 8), style_id=style_id, native_ready=native_ready,
                      strict_ready=release >= (0, 6, 1), strict_shop=release >= (0, 6, 2),
                      strict_timeline=strict_timeline, check_click_window=release >= (0, 6, 3),
-                     check_origin=strict_origin, require_verified_at=release >= (0, 7, 1))
+                     check_origin=strict_origin, require_verified_at=release >= (0, 7, 1),
+                     strict_move_clock=release >= (0, 7, 5))
               for n in sorted(set(ordered))]
     if timeline is not None:
         if check_sales:

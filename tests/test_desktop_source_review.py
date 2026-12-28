@@ -213,7 +213,10 @@ def frames(app,ctrl,resources,model,logs):
         if case!="scripted":
             assert error and not events and not proof["guarded"]
             assert app.track.hand[8].id==OPERATOR and app.track.deployed_chess_count()==7
-            assert len(trail)==(1 if case=="short" else 2) and all(v and v["hint"] for v in trail)
+            if case=="rewind":
+                # The rising HUD aborts the read before the second source lookup.
+                assert "回退" in error
+            assert len(trail)==(1 if case in ("short","rewind") else 2) and all(v and v["hint"] for v in trail)
         else:
             assert error is None and proof["sourceCheck"]=="reviewed" and proof["gesture"]
             assert proof["observedAfterCount"]==8 and proof["targetId"]==OPERATOR

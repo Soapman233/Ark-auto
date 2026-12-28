@@ -60,6 +60,111 @@ class Selection(unittest.TestCase):
 
 @unittest.skipUnless(PYTHON.is_file(), "Requires the portable desktop engine")
 class Adapter(unittest.TestCase):
+    def test_first_prediction_persists_only_after_decode_and_before_return(self):
+        from desktop_worker import Report
+        from harness.core.errors import Stop
+        from harness.adapters.alpha import AlphaBackend
+
+        for model in (OLD, NEW):
+            module = SimpleNamespace(checkpoint_backend=None)
+            with self.subTest(model=model), TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                report = Report(folder, request(model))
+                report.write("running", "offline")
+                status = folder/"status.json"
+                response = dict(ok=True, action={"kind":"unknown"}, count=1, probability=1., value=0.)
+                sc = SimpleNamespace(ms={"alphaArk":[]})
+
+                def reply(*args, **kwargs):
+                    sc.ms["alphaArk"].append(1.)
+                    return response
+
+                sc.request = reply
+                with alpha.bind(module, KIT, model, report), patch.object(report,"write",wraps=report.write) as write:
+                    backend = module.checkpoint_backend(KIT/"models/alpha-ark"/model)
+                    self.assertIs(type(backend), AlphaBackend)
+                    def decide():
+                        return backend.decide({"match":{"round":1},"self":{}}, "prep", sc=sc,
+                                              state=SimpleNamespace(game=0), ctx=SimpleNamespace(actions=0,freezes=0))
+
+                    with self.assertRaises(Stop):
+                        decide()
+                    for value in (True, None, float("nan"), float("inf")):
+                        response["value"] = value
+                        with self.assertRaises(ValueError):
+                            backend.policy.predict(sc, {}, "diy")
+                    write.assert_not_called()
+                    self.assertFalse(report.doc["alphaModelLoaded"])
+                    self.assertFalse(json.loads(status.read_bytes())["alphaModelLoaded"])
+                    response.update(action={"kind":"refresh"}, value=0.)
+                    if model == OLD:
+                        backend.policy.predict(sc, {}, "diy")
+                    else:
+                        self.assertEqual(decide().command, {"name":"refresh"})
+                    receipt = json.loads(status.read_bytes())
+                    self.assertTrue(receipt["alphaModelLoaded"])
+                    self.assertEqual(receipt["alphaModelSha256"],alpha.HASHES[model])
+                    self.assertEqual(receipt["state"], "running")
+                    decide()
+                    write.assert_called_once()
+
+    def test_failed_status_commit_does_not_return_or_retry_the_action(self):
+        from desktop_worker import Report
+        module = SimpleNamespace(checkpoint_backend=None)
+        with TemporaryDirectory() as tmp:
+            report = Report(Path(tmp), request(NEW))
+            report.write("running", "offline")
+            sc = SimpleNamespace(ms={"alphaArk":[]})
+
+            def reply(*args, **kwargs):
+                sc.ms["alphaArk"].append(.5)
+                return dict(ok=True, action={"kind":"refresh"}, count=1, probability=1., value=.2)
+
+            sc.request = reply
+            with alpha.bind(module, KIT, NEW, report):
+                backend = module.checkpoint_backend(KIT/"models/alpha-ark"/NEW)
+                def dispatch():
+                    return backend.decide({"match":{"round":1},"self":{}}, "prep", sc=sc,
+                                          state=SimpleNamespace(game=0), ctx=SimpleNamespace(actions=0,freezes=0))
+                with patch.object(Path,"replace",side_effect=OSError), self.assertRaises(OSError):
+                    dispatch()
+                with self.assertRaises(ValueError):
+                    dispatch()
+                self.assertEqual(sc.ms["alphaArk"], [.5])
+                report.write("error", "offline")
+                self.assertFalse(json.loads((Path(tmp)/"status.json").read_bytes())["alphaModelLoaded"])
+
+    def test_malformed_economy_responses_never_reach_decision(self):
+        from desktop_worker import Report
+        module = SimpleNamespace(checkpoint_backend=None)
+        with TemporaryDirectory() as tmp:
+            report = Report(Path(tmp), request(NEW))
+            report.write("running", "offline")
+            sc = SimpleNamespace(ms={"alphaArk":[]})
+
+            def reply(*args, **kwargs):
+                sc.ms["alphaArk"].append(1.)
+                return response
+
+            sc.request = reply
+            with alpha.bind(module, KIT, NEW, report):
+                backend = module.checkpoint_backend(KIT/"models/alpha-ark"/NEW)
+                for field, bad in (("probability", [None, False, 1.1, -.1, float("nan")]),
+                                   ("value", [True, float("inf")]), ("count", [0, False, 1.2]),
+                                   ("action", [None, []])):
+                    for value in ["missing", *bad]:
+                        response = dict(ok=True, action={"kind":"refresh"}, count=1, probability=1., value=.2)
+                        if value == "missing":
+                            response.pop(field)
+                        else:
+                            response[field] = value
+                        for telemetry in (None, {}):
+                            with self.subTest(field=field,value=value,telemetry=telemetry), self.assertRaises(ValueError):
+                                backend.decide({"match":{"round":1},"self":{}}, "prep", sc=sc, telemetry=telemetry,
+                                               state=SimpleNamespace(game=0), ctx=SimpleNamespace(actions=0,freezes=0))
+                self.assertEqual(backend.counts["refreshes"],0)
+                self.assertFalse(report.doc["alphaModelLoaded"])
+
     def test_private_config_and_real_live_factory(self):
         original = (KIT/"config.yaml").read_bytes()
         for name in (NEW, OLD):

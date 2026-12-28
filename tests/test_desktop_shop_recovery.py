@@ -68,6 +68,7 @@ def fixture(case, session, seconds=54, deployed=7):
     app.reward_slot = slots[idx]
     app.offer = offers["rewardOffer"]["slots"][idx]
     app.action, app.row = 41+idx, dict(round=7, action="reward", decision="recruitment reward", command=app.command)
+    app.row.update(actionId=app.action, commandId=f"{app.action:032x}")
     return app
 
 

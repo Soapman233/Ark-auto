@@ -1093,6 +1093,32 @@ def prepare_config(req, directory, adb, *, renderer=None):
     return path
 
 
+def _guard_withdrawal(recognition, guard):
+    """Validate the native, name-matched icon before Maa can click it."""
+    from desktop_move_audit import valid_withdraw_box
+    button = recognition.button
+
+    def checked(self, frame):
+        if getattr(self, "_withdraw_blocked", False):
+            return None
+        box = button(self, frame)
+        if box is None:
+            return None
+        try:
+            if not valid_withdraw_box(box):
+                raise RuntimeError("撤回图标尺寸或位置异常，未点击")
+            guard.check()
+        except RuntimeError as exc:
+            # Maa may retry recognition during the timeout. A veto is final
+            # for this selection, even if focus subsequently returns.
+            self.reason = str(exc)
+            self._withdraw_blocked = True
+            return None
+        return box
+
+    recognition.button = checked
+
+
 def install_checks(guard):
     """Install after ArkHarness config is loaded and before creating a session."""
     import desktop_funds
@@ -1190,6 +1216,8 @@ def launch(req, report, guard):
     install_field_budget(2)
     install_perf(req, KIT)
     if req["mode"] == "joint":
+        from harness.screen.withdraw import WithdrawRecognition
+        _guard_withdrawal(WithdrawRecognition, guard)
         import desktop_rank
         from desktop_candidates import DesktopSidecar
         live.Sidecar = DesktopSidecar

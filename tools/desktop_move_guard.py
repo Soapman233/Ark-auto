@@ -180,6 +180,8 @@ def _geometry(live, p, options, deploy):
             or options["Board.ChooseFacing"] != dict(deploy.facing_override(p["dir"]), next=[])
             or options["Board.PlacementWithoutSwipe"]["enabled"] is not False):
         raise RuntimeError("部署手势与阵容指令不一致")
+    from desktop_drag_geometry import validate
+    validate(live, p, options, deploy)
 
 
 def _tile(live, image, p):
@@ -201,7 +203,7 @@ def _tile(live, image, p):
     return None
 
 
-def _read(live, frame, p, before, *, allow_hint=False, missed=None):
+def _read(live, frame, p, before, *, allow_hint=False, missed=None, hud=None):
     from harness.screen.read import integer
     from desktop_recovery import _joint_mode
     from desktop_bench import source_slot
@@ -228,6 +230,9 @@ def _read(live, frame, p, before, *, allow_hint=False, missed=None):
     if (not 0 < seconds <= live.gd.mode["rounds"][str(rnd)]["prepTime"]
             or not before and seconds > p["beforeHudSec"]):
         raise RuntimeError("部署画面的整备倒计时已过期或回退")
+    if hud is not None:
+        # A missed hand or tile must not let a later poll buy back time.
+        hud(seconds)
     remaining = integer(frame.text("Screen.DeployCollapsed", min_score=.75))
     if remaining != p["cap"] - p["count"] - (0 if before else 1):
         return None
@@ -261,6 +266,7 @@ class _Preflight:
         self.first = None
         self.started = None
         self.deadline = None
+        self.first_hud_at = self.last_hud = None
         self.game = getattr(live.state, "game", None)
         self.row = getattr(live,"row",None) or {}
         self.command = getattr(live,"command",None)
@@ -269,6 +275,40 @@ class _Preflight:
 
     def missed(self,reason,seconds):
         self.miss = (reason,seconds)
+
+    def hud(self, start, seconds):
+        if self.last_hud is not None and seconds > self.last_hud:
+            raise RuntimeError("部署画面的整备倒计时已过期或回退")
+        if self.first_hud_at is None:
+            self.first_hud_at = start
+        self.last_hud = seconds
+        local = self.live.prep_deadline()
+        if type(local) not in (int,float) or not isfinite(local):
+            raise RuntimeError("部署时无法核实整备时限")
+        end = min(start + seconds, local)
+        self.deadline = end if self.deadline is None else min(self.deadline, end)
+
+    def commit_clock(self):
+        # Back on the synchronous caller, not in Maa recognition. BoardNext
+        # reuses the shop view and will not read another HUD before deciding.
+        live, p = self.live, self.p
+        live.guard.check()
+        state, rnd = live.state, p["round"]
+        current = live.prep_deadline()
+        if (state.game != self.game or state.round != rnd or state.clock_round != rnd
+                or state.prep_round != rnd or state.stage_id != p["stage"] or state.reconnecting
+                or _mode(live) != p["modeId"] or live.row is not self.row or live.command is not self.command
+                or live.row.get("commandId") != self.command_id or live.row.get("moveProof") is not p
+                or type(current) not in (int,float) or not isfinite(current)
+                or self.first_hud_at is None or self.last_hud != p["afterHudSec"]):
+            raise RuntimeError("部署后回合或整备计时状态已变化")
+        if self.deadline < current:
+            # Retain elapsed recognition and submission time, even if the
+            # deadline has passed. The completed gesture still needs a receipt.
+            live.start_prep_timer(rnd, self.first_hud_at, self.deadline-self.first_hud_at)
+            updated = live.prep_deadline()
+            if type(updated) not in (int,float) or not isfinite(updated) or updated > self.deadline:
+                raise RuntimeError("部署后未能收紧整备倒计时")
 
     def unsent(self,job,rejected,pc):
         live,p = self.live,self.p
@@ -299,17 +339,11 @@ class _Preflight:
         del p["noInput"]
         return None
 
-    def observe(self, frame, start):
+    def _remaining(self, obs, start):
         live, p = self.live, self.p
-        self.miss = None
-        obs = _read(live, frame, p, True, allow_hint=self.enabled, missed=self.missed)
-        if not obs:
-            if self.first is not None:
-                raise _ReviewStopped("第二帧未能确认同一棋盘和手牌，未拖动")
-            return None
         seconds = obs["seconds"]
         try:
-            left = _time(live, p, start, seconds)
+            return _time(live, p, start, seconds, ceiling=self.deadline)
         except _WindowClosed as exc:
             # Even a native source read can arrive too late after folding the
             # shop. Only a fully checked first read, never a weak follow-up.
@@ -321,6 +355,18 @@ class _Preflight:
                 self.missed("source_budget",seconds)
                 raise _ReviewStopped(str(exc)) from exc
             raise
+
+    def observe(self, frame, start):
+        live, p = self.live, self.p
+        self.miss = None
+        obs = _read(live, frame, p, True, allow_hint=self.enabled, missed=self.missed,
+                    hud=lambda seconds: self.hud(start, seconds))
+        if not obs:
+            if self.first is not None:
+                raise _ReviewStopped("第二帧未能确认同一棋盘和手牌，未拖动")
+            return None
+        seconds = obs["seconds"]
+        left = self._remaining(obs, start)
         if self.first is not None or obs["hint"] is not None:
             fresh = _request(live, during=True)
             if (self.game is None or live.state.game != self.game or not fresh
@@ -337,7 +383,8 @@ class _Preflight:
                     self.missed("source_budget",seconds)
                     raise _ReviewStopped("剩余时间不足以复核手牌，未拖动")
                 self.first, self.started = current, start
-                self.deadline = min(start + seconds, live.prep_deadline())
+                self.deadline = min(self.deadline if self.deadline is not None else start + seconds,
+                                    live.prep_deadline())
                 self.missed("source_unresolved",seconds)
                 return None
             gap = start - self.started
@@ -355,14 +402,15 @@ class _Preflight:
                         and (a["slotHash"]==b["slotHash"] or a["frameHash"]==b["frameHash"])):
                     self.missed("source_duplicate",seconds)
                 raise _ReviewStopped("两次手牌复核不一致或画面过期，未拖动")
+        live.guard.check()
+        left = self._remaining(obs, start)
+        if self.first is not None:
             limit = live.row["reserveSec"] if p["count"] else 5
-            left = min(left, round(self.deadline - perf_counter(), 3))
             if left <= limit or perf_counter()-self.started > 2:
                 self.missed("source_budget",seconds)
                 raise _ReviewStopped("复核手牌后部署时间不足，未拖动")
             if not native:
                 p["sourceReview"] = dict(first=self.first, second=current, gapMs=round(gap*1000,2))
-        live.guard.check()
         p.update(guarded=True, observedRound=obs["round"], beforeSec=left,
                  sourceCheck="reviewed" if "sourceReview" in p else "native",
                  beforeModeId=obs["modeId"], beforeHudSec=seconds,
@@ -386,13 +434,15 @@ def _gesture(job, p, pc, recognition_data):
                              if "dragRound" in v] == [p["round"]]
 
 
-def _time(live, p, started, seconds):
+def _time(live, p, started, seconds, *, ceiling=None):
     deadline = live.prep_deadline()
     now = perf_counter()
     reserve = live.row.get("reserveSec")
     if (type(deadline) not in (int,float) or not isfinite(deadline) or type(reserve) not in (int,float)
             or not isfinite(reserve) or reserve <= 0 or now < started):
         raise RuntimeError("部署前无法核实剩余时间")
+    if ceiling is not None:
+        deadline = min(deadline, ceiling)
     available = min(deadline-now, seconds-(now-started))
     if available <= (reserve if p["count"] else 5):
         raise _WindowClosed("折叠商店后部署时间不足")
@@ -431,10 +481,11 @@ def _run(task, tasker, entry, options, live, p):
             start = perf_counter()
             live.guard.check()
             before = kind == BEFORE
-            if before and p["guarded"] or not before and not p["gesture"]:
+            if before and p["guarded"] or not before and (not p["gesture"] or "afterRound" in p):
                 raise RuntimeError("部署核验顺序错误")
             frame = native.Frame(context,argv.image)
-            obs = preflight.observe(frame,start) if before else _read(live, frame,p,False)
+            obs = preflight.observe(frame,start) if before else _read(
+                live, frame, p, False, hud=lambda seconds: preflight.hud(start, seconds))
             if not obs:
                 return None  # Read-only polling, bounded by the parent node.
             if before:
@@ -481,6 +532,7 @@ def _run(task, tasker, entry, options, live, p):
             raise rejected
         if not post.finished(AFTER_NODE) or p.get("observedAfterCount") != p["count"]+1:
             raise RuntimeError("已发送手势，未核实同回合手牌移出、目标干员及场上人数")
+        preflight.commit_clock()
         return job
     finally:
         nav.analyze = analyze

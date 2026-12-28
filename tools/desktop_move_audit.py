@@ -24,7 +24,8 @@ _BAD = (KeyError, TypeError, IndexError, AttributeError, ValueError, OverflowErr
 _DIRECTIONS = ("UP", "RIGHT", "DOWN", "LEFT")
 _NAMES = {"Board.Deploy", "Board.Begin", "Board.PickHand", "Board.NudgeHand",
           "Board.LiftHand", "Board.MoveToTile", "Board.ReleaseTarget", "Board.ChooseFacing",
-          "Board.CancelMove", "Board.PlacementWithoutSwipe", "Board.DesktopAfter", "Withdraw.Board", "Withdraw.Pick",
+          "Board.CancelMove", "Board.CancelDrag", "Board.PlacementWithoutSwipe", "Board.DesktopAfter",
+          "Withdraw.Board", "Withdraw.Pick",
           "Withdraw.Click", "Prep.Move", "Battle.ClickReady"}
 
 
@@ -299,6 +300,11 @@ def _follow_up(row, following, move):
                and proof["modeId"] == row["state"]["config"]["modeId"])
         return
     after = following["state"]["self"]
+    # A matching first entry must not hide a second copy on another tile,
+    # another unit at the destination, or the same UID still in the hand.
+    occupied = [_tile(v) for v in after["board"]]
+    uids = [_number(v["uid"], 1) for v in after["board"] + after.get("hand", []) if v is not None]
+    _check(len(set(occupied)) == len(occupied) and len(set(uids)) == len(uids))
     change = 0 if move.swap or move.op == "move" else (1 if move.op == "deploy" else -1)
     _check(_number(after["deployCount"]) == _number(before["deployCount"]) + change)
     if move.op == "bench":
@@ -307,12 +313,10 @@ def _follow_up(row, following, move):
     else:
         target = next(p for p in after["board"] if _tile(p) == _tile(rec))
         _check(target["dir"] == rec["facing"])
-        if move.op == "deploy" and "hand" in after:
-            _check(not any(p and p["uid"] == piece["uid"] for p in after["hand"]))
     _check(_number(target["uid"], 1) == piece["uid"] and target["id"] == piece["id"])
 
 
-def _native(folder, pid, zone, *, navigation=False):
+def _native(folder, pid, zone, *, navigation=False, require_repeat=False):
     _number(pid, 1)
     _check(zone is not None)
     marker = f"[Px{pid}]".encode()
@@ -323,11 +327,20 @@ def _native(folder, pid, zone, *, navigation=False):
             for line in stream:
                 if marker not in line or b"::run_action]" not in line or b"[result=" not in line:
                     continue
-                detail = json.loads(line.split(b"[result=", 1)[1].rstrip()[:-1])
+                header, body = line.split(b"[result=", 1)
+                # A process marker in a result or a message is not the log PID.
+                if not header.split(b"]", 2)[-1].startswith(marker):
+                    continue
+                detail = json.loads(body.rstrip()[:-1])
                 name = detail["name"]
                 if (name not in _NAMES and not name.startswith(("Motion.", "Layout.DeploySequence."))
                         and not (navigation and name.startswith("Scene."))):
                     continue
+                repeats = re.findall(rb"\[data\.repeat=([^\]]*)\]", header)
+                indices = re.findall(rb"\[i=([^\]]*)\]", header)
+                if ((require_repeat or repeats) and repeats != [b"1"]
+                        or indices and indices != [b"0"]):
+                    detail["_invalidIteration"] = True
                 at = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone)
                 events.append((at.timestamp(), detail))
     return sorted(events, key=lambda item: item[0])
@@ -336,6 +349,14 @@ def _native(folder, pid, zone, *, navigation=False):
 def _point(value):
     _check(isinstance(value, list) and len(value) == 2)
     return [_number(v) for v in value]
+
+
+def valid_withdraw_box(box):
+    """Withdraw.Icon template and search ROI in the bundled 1280x720 pipeline."""
+    if not isinstance(box, (tuple, list)) or len(box) != 4 or any(type(v) is not int for v in box):
+        return False
+    x, y, w, h = box
+    return (w, h) == (43, 56) and 360 <= x <= 1140 - w and 140 <= y <= 580 - h
 
 
 def _unsent_trace(events, proof, device, now):
@@ -361,7 +382,28 @@ def _unsent_trace(events, proof, device, now):
     _check(0 < ended-started <= 15 and ended < ready <= now+.002 and next(seq,None) is None)
 
 
-def _trace(events, moves, direct, device, now):
+def _delivery(events, seen, require_ids):
+    """Maa allocates parent IDs before children but logs parents last."""
+    previous = 0
+    for _, event in events:
+        if event["name"] == "Battle.ClickReady":
+            continue  # Separate Ready task, audited with its own native records.
+        _check(not event.get("_invalidIteration"))
+        if require_ids or "action_id" in event:
+            aid = _number(event["action_id"], 1)
+            _check(aid not in seen)
+            seen.add(aid)
+            if event["action"] in ("TouchDown", "TouchMove", "TouchUp", "Swipe", "Click"):
+                _check(aid > previous)
+                previous = aid
+        detail = _obj(event.get("detail"))
+        if event["action"] in ("TouchDown", "TouchMove", "TouchUp", "Swipe", "Click"):
+            _check(_number(detail.get("contact", 0)) == 0 and detail.get("only_hover", False) is False)
+        if event["action"] in ("TouchDown", "TouchMove"):
+            _check(detail.get("auto_up", False) is False)
+
+
+def _trace(events, moves, direct, device, now, *, proof=None):
     _check(device in ("pc", "adb"))
     seq = iter(events)
 
@@ -372,6 +414,7 @@ def _trace(events, moves, direct, device, now):
             _check(_point(event["detail"]["point"]) == point)
         return at, event
 
+    sequence = None
     for i, motion in enumerate(moves):
         begin, _ = take("Motion.Send", "DoNothing")
         if motion.swap:
@@ -380,14 +423,17 @@ def _trace(events, moves, direct, device, now):
             take("Withdraw.Board", "DoNothing")
             take("Withdraw.Pick", "Click", motion.source)
             _, click = take("Withdraw.Click", "Click")
-            x, y, w, h = map(_number, click["box"])
+            _check(valid_withdraw_box(click["box"]))
+            x, y, w, h = click["box"]
             a, b = _point(click["detail"]["point"])
+            # Withdraw.Icon has a fixed search area on the 1280x720 frame.
+            # Withdraw.Pick uses a separate calibrated target, not this box.
             _check(x <= a < x + w and y <= b < y + h)
             end, _ = take("Motion.Withdraw", "Custom")
         else:
             take("Board.Deploy", "DoNothing")
-            take("Board.Begin", "DoNothing")
-            take("Board.PickHand", "TouchDown", motion.source)
+            opened, _ = take("Board.Begin", "DoNothing")
+            picked, _ = take("Board.PickHand", "TouchDown", motion.source)
             x, y = motion.source
             lift = [x, y-80]
             if device == "pc":
@@ -403,20 +449,28 @@ def _trace(events, moves, direct, device, now):
             if motion.facing is None:
                 take("Board.PlacementWithoutSwipe", "DoNothing")
             else:
-                _, swipe = take("Board.ChooseFacing", "Swipe")
+                faced, swipe = take("Board.ChooseFacing", "Swipe")
                 a, b = _point(swipe["detail"]["begin"])
                 dx, dy = {"UP": (0, -182), "DOWN": (0, 235 if device == "pc" else 205),
                           "LEFT": (-182, 0), "RIGHT": (182, 0)}[motion.facing]
                 _check(swipe["box"] == [a, b, 1, 1] and swipe["detail"]["end"] == [[a+dx, b+dy]]
                        and max(abs(a-motion.target[0]), abs(b-motion.target[1])) <= 35)
             if motion.postcheck:
-                take("Board.DesktopAfter", "DoNothing")
+                checked, _ = take("Board.DesktopAfter", "DoNothing")
+                if proof is not None:
+                    # Both successful recognizer callbacks are inside these
+                    # intervals. Native completion timestamps have ms precision.
+                    _check(motion.facing is not None and
+                           proof["preflightMs"] <= (picked - opened) * 1000 + 2 and
+                           proof["postflightMs"] <= (checked - faced) * 1000 + 2)
             end, _ = take("Motion.Shift" if motion.op == "move" else "Motion.Deploy", "Custom")
         _check(0 < end - begin <= 15 and end <= now + .002)
         if not direct:
             _, step = next(seq)
-            _check(re.fullmatch(rf"Layout\.DeploySequence\.[0-9]+\.{i}", step["name"])
+            group = re.fullmatch(rf"Layout\.DeploySequence\.([1-9][0-9]*)\.{i}", step["name"])
+            _check(group and (sequence is None or group[1] == sequence)
                    and step["success"] is True and step["action"] == "Custom")
+            sequence = group[1]
     if direct:
         done, _ = take("Prep.Move", "Custom")
         _check(abs(now - done) <= .1)
@@ -426,7 +480,8 @@ def _trace(events, moves, direct, device, now):
     _check(next(seq, None) is None)
 
 
-def move_audit(rows, folder, pid, zone, device, *, require_proof=True, require_hud=False, require_source=False):
+def move_audit(rows, folder, pid, zone, device, *, require_proof=True, require_hud=False, require_source=False,
+               require_repeat=False):
     """Return per-round error sets and counts of verified direct moves.
 
     Layout inputs are checked separately and never increase the gameplay count.
@@ -437,10 +492,11 @@ def move_audit(rows, folder, pid, zone, device, *, require_proof=True, require_h
     flags, counts = defaultdict(set), Counter()
     try:
         navigation = any(_obj(r.get("result")).get("reason")=="deployment_not_sent" for r in rows)
-        events = _native(Path(folder), pid, zone, navigation=navigation)
+        events = _native(Path(folder), pid, zone, navigation=navigation, require_repeat=require_repeat)
     except _BAD:
         events = []
     cursor = rnd = 0
+    seen_actions = set()
     previous = None
     for i, row in enumerate(rows):
         now, decision = row.get("t"), row.get("decision")
@@ -493,6 +549,7 @@ def move_audit(rows, folder, pid, zone, device, *, require_proof=True, require_h
                 if direct or layout or not _deployment_fallback(row):
                     flags[rnd].add("moveProof")
                 else:
+                    _delivery(trace, seen_actions, require_source)
                     _unsent_trace(trace,result["moveProof"],device,now)
             except _BAD:
                 flags[rnd].add("moveNative")
@@ -522,7 +579,8 @@ def move_audit(rows, folder, pid, zone, device, *, require_proof=True, require_h
             flags[rnd].add("moveReceipt")
             continue
         try:
-            _trace(trace, moves, direct, device, now)
+            _delivery(trace, seen_actions, require_source)
+            _trace(trace, moves, direct, device, now, proof=row.get("moveProof") if require_source else None)
         except _BAD:
             flags[rnd].add("moveNative")
             continue

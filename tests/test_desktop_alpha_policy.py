@@ -198,7 +198,10 @@ def evaluate(model, catalog, sessions, stack):
     assert sha256(path.read_bytes()).hexdigest() == HASH[model]
     assert sha256(path.with_name(model + ".json").read_bytes()).hexdigest() == META
     original = live.checkpoint_backend
-    report = NS(doc={})
+    from desktop_worker import Report
+    report = Report(Path(stack.enter_context(TemporaryDirectory(dir=OUT))),
+                    dict(fields(model), session="policy", mode="joint", device="adb"))
+    report.write("running", "offline")
     test, _, _ = sample()
     with alpha.bind(live, KIT, model, report):
         factory = live.checkpoint_backend

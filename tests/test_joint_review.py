@@ -154,6 +154,10 @@ class JointReview(unittest.TestCase):
         with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
             self.check_current_review("v0.7.4")
 
+    def test_075_current_series(self):
+        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
+            self.check_current_review("v0.7.5")
+
     def check_alpha_session(self, root, version, build):
         import desktop_alpha as models
         path = root / NAMES[1]

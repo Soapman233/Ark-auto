@@ -16,7 +16,7 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 APP = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", ROOT)).resolve()
 KIT = APP / ".runtime/ark-full/ArkHarness"
-OUT = Path(os.environ.get("ARK_REPLAY_OUTPUT", ROOT / "runs/desktop/assessment074/integration")).resolve()
+OUT = Path(os.environ.get("ARK_REPLAY_OUTPUT", ROOT / "runs/desktop/assessment075/integration")).resolve()
 sys.path[:0] = [str(APP / "tools"), str(KIT)]
 import desktop_alpha as alpha
 import desktop_worker as worker
@@ -42,7 +42,7 @@ def configurations(inputs):
     engines = {}
     observed = set()
     for row in inputs:
-        req = dict(row, token="offline", clientVersion="v0.7.4")
+        req = dict(row, token="offline", clientVersion="v0.7.5")
         assert req["mode"] in ("solo", "joint") and req["device"] in ("adb", "pc")
         assert req["start"] in ("attach", "jointBriefing")
         model = alpha.select(req)
@@ -68,33 +68,42 @@ def configurations(inputs):
 
 def predict(model, path, samples):
     from harness import live
+    records = []
+    with TemporaryDirectory(dir=OUT) as folder:
+        report = worker.Report(Path(folder), dict(session="offline", mode="solo", device="adb",
+                               alphaModel=model, alphaModelSha256=alpha.HASHES[model]))
+        report.write("running", "offline")
+        with alpha.bind(live, KIT, model, report):
+            replay_states(live, path, samples, records)
+        saved = json.loads((Path(folder)/"status.json").read_bytes())
+        assert saved == report.doc and saved["alphaModelLoaded"] is True and saved["alphaModel"] == model
+        assert saved["alphaModelSha256"] == alpha.HASHES[model]
+    return records
+
+
+def replay_states(live, path, samples, records):
     from harness.adapters.alpha import decode
     from harness.catalog import NEWSIM_VERSION
     from harness.sidecar import Sidecar
-    report = SimpleNamespace(doc={})
-    records = []
-    with alpha.bind(live, KIT, model, report):
-        backend = live.checkpoint_backend(path)
+    from contextlib import closing
+    with closing(live.checkpoint_backend(path)) as backend:
         sc = Sidecar(str(KIT / "engines/newsim-lifted"), version=NEWSIM_VERSION, **backend.engine_options)
         try:
-            for _, _, state in samples:
-                result = backend.policy.predict(
-                    sc, state, "econ", stats=dict(steps=0, buys=0, sells=0, refreshes=0),
-                    frozen=bool(state["self"]["shop"]["frozen"]), fielded=[], benched=[])
+            for index, (_, _, state) in enumerate(samples):
+                ctx = SimpleNamespace(actions=0, freezes=bool(state["self"]["shop"]["frozen"]))
+                prediction = backend.decide(state, "prep", ctx=ctx, sc=sc, state=SimpleNamespace(game=index))
+                result = prediction.row["alphaArk"]
                 assert result["ok"] is True and result["count"] > 0
                 assert math.isfinite(result["value"]) and 0 <= result["probability"] <= 1
                 _, command = decode(result["action"], state["self"])
+                assert prediction.command == command
                 records.append((command, result["value"]))
             assert len(sc.ms["alphaArk"]) == len(samples)
         finally:
-            backend.close()
             sc.close()
             sc.p.wait(timeout=8)
             sc.p.stdin.close()
             sc.p.stdout.close()
-    assert report.doc["alphaModelLoaded"] is True and report.doc["alphaModel"] == model
-    assert report.doc["alphaModelSha256"] == alpha.HASHES[model]
-    return records
 
 
 def main():
