@@ -203,7 +203,7 @@ public partial class Shell : Window
         changing=false;
         Caption.Text="—   "+(Replay?"历史回放":Device=="pc"?"官方 PC":"MuMu  "+port)+"    ·    "+
             (!Equipped?"未连接引擎":Val(info,"mode")=="training"?"入门引导":
-                control.Squad10Ready?"AlphaArk 0.3.0 · squad-10 可选":"AlphaArk 0.3.0");
+                control.Squad10Ready?"默认 AlphaArk 0.3.2 · squad-10 可选":"默认 AlphaArk 0.3.2");
         Launch.Content=Device=="pc"?"鹰角启动器":"启动 MuMu";
         var ban=Values(info["disabled"]).Select(k=>Val(pool["bonds"],k)).ToArray();
         var loan=Values(info["borrowed"]).Select(k=>Val(pool["bonds"],k)).ToArray();
@@ -347,6 +347,7 @@ public partial class Shell : Window
         try{
             var mode=Val(live,"mode");
             var options=new JsonObject{["device"]=Device,["token"]=target,["mode"]=mode,
+                ["alphaModel"]=alphaModel,["alphaModelSha256"]=AlphaModel.Hash(alphaModel),
                 ["style"]=style,["confirm"]=true,["unlock"]=unlock,["stopVersion"]=stopVersion,["allowPivot"]=allowPivot,["preferReward"]=preferReward,
                 ["reverse"]=reverse,["boardEvidence"]=boardEvidence,["squad10"]=squad10,["alliance13"]=alliance13};
             if(captureAfterSupply){
@@ -356,7 +357,7 @@ public partial class Shell : Window
             var result=(await Call("start",options))!.AsObject();
             TrackRun(result,mode);
             ObserveAttachment(result);
-            Log("本局选择 "+Val(ReportStyle(style),"name")+"。");
+            Log("已请求 "+AlphaModel.Name(alphaModel)+"，本局选择 "+Val(ReportStyle(style),"name")+"。");
             if(captureAfterSupply)Log("仅本局允许补给交接采样。轮到自己时请手动完成补给，助手不会自动续局。");
             if(squad10)Log("已请求 squad-10。实际评分和采纳情况见本局记录。");
             if(alliance13)Log("已开启 13 流派试评，建议仅写入运行记录。");

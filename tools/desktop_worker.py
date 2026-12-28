@@ -23,6 +23,7 @@ RUNS = ROOT / "runs" / "desktop"
 STYLES = ROOT / "client" / "data" / "styles.json"
 sys.path.insert(0, str(TOOLS))  # The portable Python uses a restricted ._pth.
 import desktop_policy as policy
+import desktop_alpha
 import desktop_briefing
 import desktop_control
 import desktop_phase_watch
@@ -105,8 +106,16 @@ class Report:
         self.protected_ids = set()
         self.doc = dict(session=req["session"], style=req.get("style"), device=req.get("device"),
                         clientVersion=req.get("clientVersion"), buildId=req.get("buildId"),
-                        mode=req.get("mode"), pid=os.getpid(), model="AlphaArk 0.3.0",
+                        mode=req.get("mode"), pid=os.getpid(),
                         round=None, inferMs=None, actions=0, biases=0, rewardBiases=0)
+        if req.get("mode") == "training" or req.get("start") == "trainingLesson":
+            self.doc["model"] = "入门引导"
+        else:
+            self.doc.update(model="AlphaArk 待加载", alphaModelLoaded=False)
+            # Keep an error report available for malformed requests. launch()
+            # performs mandatory validation before any device initialization.
+            with contextlib.suppress(ValueError):
+                desktop_alpha.pending(self, desktop_alpha.select(req))
         if req.get("mode") == "joint":
             self.doc["readyEvidence"] = "same-round-v1"
             self.doc["candidateChanges"] = 0
@@ -1061,7 +1070,10 @@ class DesktopLive(PrepLink):
 
 def prepare_config(req, directory, adb, *, renderer=None):
     import yaml
+    model = desktop_alpha.select(req)
     cfg = yaml.safe_load((KIT / "config.yaml").read_text(encoding="utf-8-sig"))
+    if model is not None:
+        cfg["live"]["policy"] = cfg["paths"]["fallback_policy"] = "models/alpha-ark/" + model
     if req["device"] == "pc":
         cfg["device"].update(controller="win32", win32_input="seize", win32_ipc=False, ocr_provider="default")
     else:
@@ -1071,7 +1083,7 @@ def prepare_config(req, directory, adb, *, renderer=None):
     cfg["live"].update(mode="auto", multi=req["mode"] == "joint", games=1, loop=False,
                        restart=False, use_mumu=req["device"]=="adb" and renderer is not None,
                        commander=None, bond=None, overrides=False,
-                       save_battle_layout=False, backend="local", policy="models/alpha-ark/econ-v0.3.0",
+                       save_battle_layout=False, backend="local",
                        recognition_overlay=False, observe_record=False)
     for key in ("hud", "doctor", "recording"):
         cfg[key]["enabled"] = False
@@ -1113,7 +1125,8 @@ def install_checks(guard):
 
 def launch(req, report, guard):
     reverse = desktop_reverse.requested(req)
-    lesson = req.get("mode") == "training" or req.get("start") == "trainingLesson"
+    model = desktop_alpha.select(req)
+    lesson = model is None
     specialist = None
     if lesson:
         if req.get("squad10") or req.get("alliance13"):
@@ -1159,7 +1172,7 @@ def launch(req, report, guard):
     if lesson:
         report.write("starting", "正在加载入门协议识别", model="入门引导")
         return desktop_course.start(KIT, req, report, guard, adb, enhanced)
-    report.write("starting", "正在加载 AlphaArk 和画面识别")
+    report.write("starting", "正在加载 " + desktop_alpha.label(model) + " 和画面识别")
     from harness import live
     from harness.core.modes import MULTI_MODES
     from desktop_fastview import FastView, joint_hand_scan
@@ -1205,7 +1218,8 @@ def launch(req, report, guard):
         if req["mode"]=="joint":
             from desktop_text import joint_observations
             samples=joint_observations()
-        with samples, joint_hand_scan(req["mode"]=="joint" and not guard.pc) as fast_hand:
+        with desktop_alpha.bind(live, KIT, model, report), samples, \
+                joint_hand_scan(req["mode"]=="joint" and not guard.pc) as fast_hand:
             report.doc["fastHandScan"] = fast_hand
             live.main(live_type=Session, launch=options, stop_event=guard.event)
     finally:

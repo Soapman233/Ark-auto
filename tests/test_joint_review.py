@@ -150,6 +150,36 @@ class JointReview(unittest.TestCase):
         with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
             self.check_current_review("v0.7.3")
 
+    def test_074_selection_and_prediction_agree_across_the_series(self):
+        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
+            self.check_current_review("v0.7.4")
+
+    def check_alpha_session(self, root, version, build):
+        import desktop_alpha as models
+        path = root / NAMES[1]
+        req, status = (json.loads((path / name).read_bytes()) for name in ("request.json", "status.json"))
+        previous = "econ-v0.3.0"
+        other = dict(alphaModel=previous, alphaModelSha256=models.HASHES[previous])
+
+        def check(request, report):
+            (path / "request.json").write_text(json.dumps(request), encoding="utf8")
+            (path / "status.json").write_text(json.dumps(report), encoding="utf8")
+            return progress.assess(root, version, build, check_entry=True)
+
+        for change in (dict(alphaModelLoaded=False), dict(alphaModelLoaded=1),
+                       dict(alphaModelSha256="0"*64), dict(model=models.label(previous)), other):
+            bad = check(req, dict(status, **change))
+            self.assertFalse(bad["reviewCandidate"])
+            self.assertIn("alphaModelMismatch", bad["failures"][0]["flags"])
+        for change in (dict(alphaModel=["econ-v0.3.2"]), dict(alphaModelSha256=None), other):
+            bad = check(dict(req, **change), status)
+            self.assertIn("alphaModelMismatch", bad["failures"][0]["flags"])
+        mixed = check(dict(req, **other), dict(status, **other, model=models.label(previous)))
+        self.assertEqual(mixed["failures"], [])
+        self.assertEqual(mixed["current"], 1)
+        self.assertFalse(mixed["reviewCandidate"])
+        self.assertTrue(check(req, status)["reviewCandidate"])
+
     def check_handoff_status(self, root, version, build):
         path = root/NAMES[1]/"status.json"
         status = json.loads(path.read_bytes())
@@ -208,10 +238,16 @@ class JointReview(unittest.TestCase):
                                style="leithanien", clientVersion=version, buildId=build, session=name, ownerPid=1234,
                                ownerCreatedUtcFileTime=134270000000000001,
                                allowPivot=False, preferReward=False, boardEvidence=False)
+                if release >= (0, 7, 4):
+                    import desktop_alpha as models
+                    request.update(alphaModel=models.DEFAULT, alphaModelSha256=models.HASHES[models.DEFAULT])
                 (folder/"request.json").write_text(json.dumps(request), encoding="utf8")
                 status = json.loads((folder/"status.json").read_bytes())
                 status.update(clientVersion=version, buildId=build, modeId=fixture.MULTI, supplyPicks=0,
                               supplyHandoffs=0, minReadyMarginSec=2.5)
+                if release >= (0, 7, 4):
+                    status.update(alphaModel=request["alphaModel"], alphaModelSha256=request["alphaModelSha256"],
+                                  alphaModelLoaded=True, model=models.label(models.DEFAULT))
                 if release >= (0, 6, 7):
                     status.update(style=request["style"],requestedStyle=request["style"],styleFallbackReason=None)
                 (folder/"status.json").write_text(json.dumps(status), encoding="utf8")
@@ -244,6 +280,8 @@ class JointReview(unittest.TestCase):
             clean = progress.assess(root, version, build, check_entry=True)
             self.assertTrue(clean["reviewCandidate"], clean)
             self.assertEqual(clean["readySummary"]["leastMargin"]["marginSec"], 2.5)
+            if release >= (0, 7, 4):
+                return self.check_alpha_session(root, version, build)
             if release >= (0, 7, 3):
                 self.check_handoff_status(root, version, build)
                 return self.check_verified_at(root, version, build)

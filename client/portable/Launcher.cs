@@ -33,7 +33,7 @@ internal static class Launcher
                name == ".runtime/ark-full/ArkHarness/config.yaml" ||
                name == ".runtime/ark-full/ArkHarness/runtime/python.exe" ||
                name == ".runtime/ark-full/ArkHarness/runtime/node.exe" ||
-               name == ".runtime/ark-full/ArkHarness/models/alpha-ark/econ-v0.3.0";
+               name.StartsWith(".runtime/ark-full/ArkHarness/models/alpha-ark/econ-v", StringComparison.Ordinal);
     }
 
     static bool Valid(string path, bool full)

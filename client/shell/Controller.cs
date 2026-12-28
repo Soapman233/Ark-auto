@@ -19,7 +19,7 @@ internal sealed partial class Controller
     long seen;
     Process? worker;
     SupplyHandoff? pendingCapture;
-    string? session, lockFile;
+    string? session, lockFile, requestedAlpha;
     bool stopping, probing, launching, briefing;
     internal bool CatalogOnly { get; }
     internal static bool HasPool(string root)=>File.Exists(Path.Combine(root,"client/data/pool.json"));
@@ -120,7 +120,7 @@ internal sealed partial class Controller
         File.Move(temp,path,true);
     }
     JsonObject Style(string id)=>styles.SingleOrDefault(s=>s?["id"]?.ToString()==id)?.AsObject()??throw new Exception("未找到所选流派。");
-    string Marker(string device)=>Recovery.Marker(root,device);
+    string Marker(string device)=>Recovery.Marker(smoke?runs:root,device);
     JsonObject Locks()
     {
         var locks=StopPermit.Snapshot(Marker);
@@ -344,6 +344,7 @@ internal sealed partial class Controller
                 throw new InvalidOperationException("自动搭阵与倒转仅支持独立模拟 N10–N20。请关闭免费招募改选和自动转阵。");
             req["reverse"]=true;
         }
+        AlphaModel.Bind(p,req);
         BindSquad10(p,req,verified);
         if(p["alliance13"]?.GetValue<bool>()==true){
             if(req["squad10"]!=null||!AllianceAvailable(verified)||!AllianceFiles()||
@@ -401,15 +402,19 @@ internal sealed partial class Controller
         if(!Strategy.StandardChoices(pool,styles).Any(s=>s["id"]!.ToString()==style["id"]!.ToString()))
             throw new InvalidOperationException("请选择已实装的流派。");
         // A future briefing has no verified map, commander or round yet.
-        return new JsonObject {["device"]="adb",["token"]=JointToken,["mode"]="joint",["start"]="jointBriefing",
+        var req=new JsonObject {["device"]="adb",["token"]=JointToken,["mode"]="joint",["start"]="jointBriefing",
             ["style"]=style["id"]!.DeepClone(),["clientVersion"]=Program.Version,["buildId"]=Program.BuildId(Program.FindRoot()),
             ["ownerPid"]=Environment.ProcessId,["allowPivot"]=false,["preferReward"]=false,
             ["boardEvidence"]=p["boardEvidence"]?.GetValue<bool>()==true};
+        AlphaModel.Bind(p,req);
+        return req;
     }
     JsonObject StartWorker(JsonObject p,JsonObject req)
     {
         pendingCapture=null;
         if(smoke||!Equipped)throw new InvalidOperationException("当前无法启动接管。");
+        var alpha=req["alphaModel"]?.GetValue<string>();
+        if(alpha!=null)AlphaModel.Verify(root,alpha);
         // Shared by normal, training and prewarmed starts. Do this before
         // consuming an unlock or creating a session, including on UAC paths.
         try {
@@ -427,6 +432,7 @@ internal sealed partial class Controller
         var marker=Marker(device);
         var approved=StopPermit.Approved(marker,p);
         session=DateTime.Now.ToString("yyyyMMdd-HHmmss-")+Guid.NewGuid().ToString("N")[..6];
+        requestedAlpha=alpha;
         req["session"]=session;
         var file=Path.Combine(RunDir,"request.json");
         Save(file,req);
@@ -520,6 +526,12 @@ internal sealed partial class Controller
             }
             worker.Dispose();worker=null;
         }
+        if(requestedAlpha!=null&&status["state"]!=null&&!AlphaModel.MatchesReport(status,requestedAlpha)){
+            // A launch error can precede the first worker report. Never use
+            // that error as permission to sample or match.
+            pendingCapture=null;
+            if(status["state"]?.ToString()!="error"||status.ContainsKey("alphaModel"))status["unverified"]=true;
+        }
         status["session"]=session;
         status["active"]=worker!=null;
         status["locks"]=Locks();
@@ -543,6 +555,9 @@ internal sealed partial class Controller
             var record=Read(Path.Combine(dir,"status.json")) as JsonObject??new();
             if(req["session"]?.ToString()!=Path.GetFileName(dir))continue;
             record=Recovery.CheckHistory(record,req,Path.GetFileName(dir));
+            if(req["alphaModel"] is JsonValue modelId&&modelId.TryGetValue<string>(out var requested)&&
+               (!AlphaModel.Matches(req,requested)||!AlphaModel.MatchesReport(record,requested))&&
+               (record["state"]?.ToString()=="done"||record.ContainsKey("alphaModel")))record["unverified"]=true;
             foreach(var k in new[]{"session","mode","device","clientVersion","buildId","start"})record[k]=req[k]?.DeepClone();
             if(req["squad10"] is JsonValue model&&model.TryGetValue<bool>(out var enabled)&&enabled)
                 record["squad10Requested"]=true;

@@ -241,7 +241,7 @@ public partial class Shell
            CurrentRun(s)&&DateTimeOffset.TryParseExact(ReportText(s,"updatedAt"),"yyyy-MM-dd'T'HH:mm:sszzz",
                System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.None,out var stamp))
             last=$"上次回执 {stamp:HH:mm:ss} · 正在战斗\n若画面长时间不变，请先停止接管，确认退出后再操作。";
-        CoreLine.Text=Words([last,ReverseMetrics(s),Val(s,"squad10Summary"),Val(s,"alliance13Summary"),SessionMetrics(s),Val(s,"styleSummary"),preferReward?"免费招募改选 "+(s["rewardBiases"]??0):""],"\n");
+        CoreLine.Text=Words([last,AlphaModel.Summary(s),ReverseMetrics(s),Val(s,"squad10Summary"),Val(s,"alliance13Summary"),SessionMetrics(s),Val(s,"styleSummary"),preferReward?"免费招募改选 "+(s["rewardBiases"]??0):""],"\n");
     }
 
     async Task FinishRun(JsonObject status)

@@ -17,6 +17,7 @@ public partial class Shell
         var panel=new StackPanel();
         var dialog=Dialog("等待联合开局",panel,446);
         panel.Children.Add(Label("MuMu 0 号机  ·  标准模拟  ·  实验功能",16,true));
+        var previous=ModelChoice(panel);
         panel.Children.Add(Label("尚未通过多人整局验收。测试中曾因连续未操作被判中断，重复发生可能禁用模拟。暂不建议公开匹配。",13,true,"Warning",10));
         panel.Children.Add(Label("1. 保持明日方舟在模拟器前台，点击下方按钮预热。",13,false,"Text",14));
         panel.Children.Add(Label("2. 等助手显示「可以匹配」后，在游戏中手动匹配标准模拟。",13,false,"Text",6));
@@ -36,16 +37,20 @@ public partial class Shell
         panel.Children.Add(Label(Strategy.StandardHint+(unavailable?"请核对新的首选流派。":"开局后会再核对本局盟约。"),
             12,false,unavailable?"Warning":"Muted",7));
         if(control.Squad10Ready)
-            panel.Children.Add(Label("预热流程仅使用 AlphaArk 0.3.0。使用 squad-10 请手选杰西卡，进入标准模拟整备页后点「开始任务」。",12,false,"Accent",8));
+            panel.Children.Add(Label("预热只使用所选基础模型。使用 squad-10 请手选杰西卡，进入标准模拟整备页后点「开始任务」。",12,false,"Accent",8));
         BoardEvidenceOption(panel);
         var sample=new CheckBox{Name="CaptureAfterSupply",Content="本局遇到道具补给时，接管退出后自动只读采样",
             Margin=new Thickness(0,12,0,0),IsChecked=false};
         panel.Children.Add(sample);
+        choices.SelectionChanged+=(_,_)=>sample.IsChecked=false;
+        previous.Checked+=(_,_)=>sample.IsChecked=false;
+        previous.Unchecked+=(_,_)=>sample.IsChecked=false;
         panel.Children.Add(Label("仅本次，最多 45 秒、90 帧或 128 MB。完整截图可能包含昵称和弹窗，仅存本机，不上传。可点「停止采样」。请自行选道具、确认并查看装备栏，助手不会自动续局。",12,false,"Muted",5));
         panel.Children.Add(Label("第三方操作有账号风险，请随时准备手动接管。",12,false,"Warning",12));
         if(unlock)panel.Children.Add(Label("将临时解除 MuMu 的停止标记，结束后恢复。",12,false,"Warning",6));
-        Actions(dialog,panel,unlock?"解除停止并预热":"开始预热",()=>choices.SelectedItem is ComboBoxItem);
+        Actions(dialog,panel,unlock?"解除停止并预热":"开始预热",()=>choices.SelectedItem is ComboBoxItem,fixedFooter:true);
         if(dialog.ShowDialog()!=true)return null;
+        alphaModel=previous.IsChecked==true?AlphaModel.Previous:AlphaModel.Default;
         captureAfterSupply=sample.IsChecked==true;
         return (choices.SelectedItem as ComboBoxItem)?.Tag.ToString();
     }
@@ -67,6 +72,7 @@ public partial class Shell
             if(style==null||closing||!CanWaitJoint)return;
             var result=(await Call("waitJoint",new JsonObject {
                 ["device"]=Device,["token"]="127.0.0.1:"+port,["mode"]="joint",
+                ["alphaModel"]=alphaModel,["alphaModelSha256"]=AlphaModel.Hash(alphaModel),
                 ["style"]=style,["confirm"]=true,["unlock"]=unlock,["stopVersion"]=stopVersion,["boardEvidence"]=boardEvidence,
                 ["captureAfterSupply"]=captureAfterSupply
             }))!.AsObject();
@@ -79,7 +85,7 @@ public partial class Shell
                 ShowHandoff("待核对","未确认控制进程状态，请勿重复预热或匹配。");
                 return;
             }
-            Log("首选 "+Val(ReportStyle(style),"name")+"。出现「可以匹配」后再手动匹配标准模拟。");
+            Log("已请求 "+AlphaModel.Name(alphaModel)+"，首选 "+Val(ReportStyle(style),"name")+"。出现「可以匹配」后再手动匹配标准模拟。");
             if(captureAfterSupply)Log("本局已允许补给交接采样。请在游戏中手动完成补给和后续操作。");
             RenderJoint(result);
         }catch(Exception ex){ShowHandoff("启动中断",ex.Message+" 请先检查任务状态，勿重复启动。");}
@@ -127,7 +133,7 @@ public partial class Shell
             phase=="核验中"?"正在核验本局简报。":"正在预热，请先不要匹配。";
         JointHint.SetResourceReference(TextBlock.ForegroundProperty,canMatch?"Success":"Accent");
         Desc.Text="核心　"+Words(Values(style["core"]),"、");
-        CoreLine.Text="仅接管一局，不会自动匹配。";
+        CoreLine.Text=Words([AlphaModel.Summary(status),"仅接管一局，不会自动匹配。"],"\n");
         return true;
     }
 }

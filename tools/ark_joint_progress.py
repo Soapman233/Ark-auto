@@ -64,7 +64,7 @@ def _ready_summary(games):
 
 
 def series(reports):
-    """Every consecutive attempt counts. A new build or device starts at zero."""
+    """Keep consecutive records for the same build, device, mode and base model."""
     current, longest, wins = [], 0, 0
     seen = set()
     hidden, hidden_wins = 0, 0
@@ -72,6 +72,8 @@ def series(reports):
     prior = None
     for r in reports:
         identity = tuple(r.get(k) for k in ("version","build","device","modeId"))
+        if r.get("alphaModel") is not None:
+            identity += (r["alphaModel"],)
         session = r.get("session")
         start, end = r.get("startedAt"), r.get("endedAt")
         if prior != identity:

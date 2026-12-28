@@ -66,6 +66,11 @@ public sealed class OfflineLaunch {
             var p=new JsonObject{["device"]="adb",["token"]=JointToken,["mode"]="joint",["style"]="leithanien",
                 ["captureContext"]=context,["captureAfterSupply"]=scenario!="ordinary",["squad10"]=scenario=="squad",
                 ["confirm"]=scenario!="cancel"};
+            var selected=scenario=="squad"?AlphaModel.Previous:AlphaModel.Default;
+            if(scenario!="ordinary"){
+                p["alphaModel"]=selected;
+                p["alphaModelSha256"]=AlphaModel.Hash(selected);
+            }
             var style=new JsonObject{["id"]="leithanien",["status"]="rules"};
             seen=Environment.TickCount64;
             verified=shown.DeepClone().AsObject();
@@ -94,7 +99,7 @@ public sealed class OfflineLaunch {
             catch(InvalidOperationException) when(!success){}
             if((output!=null)!=success||starts!=(success?1:0)||probes!=(read?1:0)
                 ||scenario!="ordinary"&&verified!=null)throw new Exception("unexpected transition "+scenario);
-            if(output!=null&&(output.ContainsKey("captureAfterSupply")||output.ContainsKey("captureContext")||
+            if(output!=null&&(!AlphaModel.Matches(output,selected)||output.ContainsKey("captureAfterSupply")||output.ContainsKey("captureContext")||
                 output["round"]!.GetValue<int>()!=2||output.ContainsKey("squad10")!=(scenario=="squad")))
                 throw new Exception("unexpected request "+scenario);
             count++;
@@ -104,7 +109,7 @@ public sealed class OfflineLaunch {
 }
 '@
 $trees=[List[SyntaxTree]]::new()
-foreach ($file in 'SupplyHandoff.cs','StopIdentity.cs'){
+foreach ($file in 'SupplyHandoff.cs','StopIdentity.cs','AlphaModel.cs'){
     $trees.Add([CSharpSyntaxTree]::ParseText([IO.File]::ReadAllText("$src/$file")))
 }
 $trees.Add([CSharpSyntaxTree]::ParseText($fixture.Replace('// METHODS',($methods -join [Environment]::NewLine))))

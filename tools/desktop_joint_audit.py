@@ -2342,6 +2342,21 @@ def audit_session(directory, *, seen_commands=None):
     release = tuple(map(int, version.groups())) if version else ()
     if not raw and not release:
         errors.add("buildMismatch")
+    verified_model = None
+    if joint and not raw and release >= (0, 7, 4):
+        # Selecting an option, even with a correct digest, does not prove
+        # that the sidecar ever predicted with this session's checkpoint.
+        import desktop_alpha
+        chosen = req.get("alphaModel")
+        if (not isinstance(chosen, str) or chosen not in desktop_alpha.HASHES
+                or req.get("alphaModelSha256") != desktop_alpha.HASHES[chosen]
+                or status.get("alphaModel") != chosen
+                or status.get("alphaModelSha256") != desktop_alpha.HASHES[chosen]
+                or status.get("alphaModelLoaded") is not True
+                or status.get("model") != desktop_alpha.label(chosen)):
+            errors.add("alphaModelMismatch")
+        else:
+            verified_model = chosen
     native_ready = ([], {}, {}, device) if eligible and release >= (0, 5, 7) else None
     strict_timeline = release >= (0, 6, 2)
     reject_mumu_supply = strict_timeline and device == "adb" and mode_id == "mode_multi_funny"
@@ -2624,11 +2639,13 @@ def audit_session(directory, *, seen_commands=None):
                            "saleActionMissing", "actionCountMismatch"))
     if strict_timeline:
         structural.add("settlementMismatch")
+    structural.add("alphaModelMismatch")
     continuous = bool(eligible and not errors.intersection(structural))
     accepted = continuous and not errors
     return dict(session=session, gameLog=game, preAttachWarnings=prelude,
                 operatorAssisted="operatorAssisted" in errors,
                 device=device, version=_identity(req.get("clientVersion")), build=_identity(req.get("buildId")),
+                alphaModel=verified_model,
                 source="archive" if raw else "replay" if replay else "desktop", mode=req.get("mode"), modeId=mode_id,
                 joint=joint, start=opening.get("decision"), midMatch=not fresh and bool(entries),
                 firstRound=min(ordered, default=None), lastRound=max(ordered, default=None),

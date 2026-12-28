@@ -8,6 +8,8 @@ import unittest
 # Select the data-only cases explicitly. The other tests in these same
 # modules load recorded matches, media, native libraries or engine catalogs.
 SUITES = {
+    "alpha": ["Selection"],
+    "alpha_policy": ["AlphaPolicyTests"],
     "joint": ["UnresolvedRankTests", "JointBudgetTests"],
     "roster_window": ["RosterTests"],
     "shop_copy": ["CopyTests"],
@@ -147,7 +149,7 @@ def main():
               "test_ark_standard_fit.StandardFit"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 379)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 385)
 
 
 if __name__ == "__main__":

@@ -48,17 +48,44 @@ public partial class Shell
         body.Margin=new Thickness(22,16,22,19);
         return window;
     }
-    void Actions(Window window,StackPanel body,string label,Func<bool> accept){
+    void Actions(Window window,StackPanel body,string label,Func<bool> accept,bool fixedFooter=false){
         var row=Row();row.Margin=new Thickness(0,20,0,0);row.HorizontalAlignment=HorizontalAlignment.Right;
         var cancel=Btn("取消",()=>window.DialogResult=false);cancel.IsCancel=true;cancel.Height=36;
         var confirm=Btn(label,()=>{if(accept())window.DialogResult=true;},"Primary");
         confirm.Height=36;confirm.FontSize=13;confirm.Margin=new Thickness(10,0,0,0);
-        row.Children.Add(cancel);row.Children.Add(confirm);body.Children.Add(row);
+        row.Children.Add(cancel);row.Children.Add(confirm);
+        if(!fixedFooter){body.Children.Add(row);return;}
+        var scroll=(ScrollViewer)window.Content;
+        window.Content=null;
+        body.Margin=new Thickness(22,16,22,6);
+        row.Margin=new Thickness(22,8,22,14);
+        var dock=new DockPanel();
+        DockPanel.SetDock(row,Dock.Bottom);
+        dock.Children.Add(row);dock.Children.Add(scroll);
+        window.Content=dock;
+    }
+    string alphaModel=AlphaModel.Default;
+    RadioButton ModelChoice(StackPanel panel){
+        alphaModel=AlphaModel.Default;
+        var row=Row();
+        row.Margin=new Thickness(0,12,0,0);
+        row.Children.Add(Label("AlphaArk 基础模型",13,true));
+        RadioButton Add(string title,string key){
+            var item=new RadioButton{Name=key,Content=title,VerticalContentAlignment=VerticalAlignment.Center,
+                Margin=new Thickness(16,0,0,0)};
+            item.SetResourceReference(Control.ForegroundProperty,"Text");
+            row.Children.Add(item);
+            return item;
+        }
+        Add("0.3.2（默认）","Alpha032").IsChecked=true;
+        var previous=Add("0.3.0","Alpha030");
+        panel.Children.Add(row);
+        return previous;
     }
     bool allowPivot,preferReward,boardEvidence,squad10,alliance13,reverse;
     const string ReverseTitle="自动搭阵与电表倒转（试验）";
     const string ReverseRule="先凑齐 3 名投资人和 2 名奇迹干员（含手牌）。投资人达 100 层、奇迹达 328 层后，若无 FREE 且余款充足，每回合最多花 1 金尝试启动。随后只用 FREE，每回合最多免费刷新 40 次。";
-    CheckBox SquadOption(StackPanel panel,ComboBox choices,Func<string> selected)
+    CheckBox SquadOption(StackPanel panel,ComboBox choices,Func<string> selected,RadioButton previous)
     {
         var opt=new CheckBox{Name="Squad10",Content="本局启用 squad-10 经济决策（试验）",
             Margin=new Thickness(0,13,0,0)};
@@ -70,12 +97,14 @@ public partial class Shell
             var issue=control.Squad10Issue(selected(),live);
             opt.IsEnabled=issue.Length==0;
             opt.IsChecked=opt.IsEnabled&&wanted;
-            note.Text=!opt.IsEnabled?issue+"本局由 AlphaArk 0.3.0 决策。":
-                !wanted?"本局由 AlphaArk 0.3.0 决策。":
-                "首次出现不同的经济选择时评分。其他决策由 AlphaArk 0.3.0 负责，优先保证安全和按时就绪。尚未通过实机验收。";
+            var name=AlphaModel.Name(previous.IsChecked==true?AlphaModel.Previous:AlphaModel.Default);
+            note.Text=!opt.IsEnabled||!wanted?issue+"本局由 "+name+" 决策。":
+                "首次出现不同的经济选择时评分。其余决策由 "+name+" 负责。该组合尚未通过实机验收。";
         }
         opt.Click+=(_,_)=>{wanted=opt.IsChecked==true;Show();};
         choices.SelectionChanged+=(_,_)=>Show();
+        previous.Checked+=(_,_)=>Show();
+        previous.Unchecked+=(_,_)=>Show();
         Show();
         return opt;
     }
@@ -104,6 +133,7 @@ public partial class Shell
         }
         var panel=new StackPanel();var dialog=Dialog("确认单局接管",panel,448);
         panel.Children.Add(Label($"{DeviceText}  ·  {Strategy.ModeName(info)}  ·  第 {info["round"]} 回合",16,true));
+        var previous=ModelChoice(panel);
         panel.Children.Add(Label("本局流派",13,false,"Muted",14));
         var choices=new ComboBox{Margin=new Thickness(0,5,0,0)};
         var why=Label("",13,false,"Success",8);
@@ -155,7 +185,7 @@ public partial class Shell
                     IsChecked=true,Margin=new Thickness(0,13,0,0)};
                 panel.Children.Add(model);
                 panel.Children.Add(Label("终极模拟 · 复奏。第 2 回合起记录首次不同的经济选择，查看运行记录可见评分。实际操作仍由 AlphaArk 负责。",12,false,"Muted",5));
-            }else model=SquadOption(panel,choices,()=>result??"");
+            }else model=SquadOption(panel,choices,()=>result??"",previous);
             BoardEvidenceOption(panel);
             if(CanOfferSample()){
                 var capture=new CheckBox{Name="CaptureAfterSupply",IsChecked=false,Margin=new Thickness(0,10,0,0),
@@ -164,6 +194,8 @@ public partial class Shell
                 panel.Children.Add(capture);
                 panel.Children.Add(Label("当前仅第 3、9 轮可能出现补给。退出接管后最多采样 45 秒、90 张或 128 MB。截图可能含昵称和弹窗，仅存本机。可随时停止，不会自动续局。",12,false,"Muted",4));
                 choices.SelectionChanged+=(_,_)=>capture.IsChecked=false;
+                previous.Checked+=(_,_)=>capture.IsChecked=false;
+                previous.Unchecked+=(_,_)=>capture.IsChecked=false;
             }
         }
         panel.Children.Add(Label(Device=="pc"?"授权后请在 10 秒内切回游戏。接管期间占用鼠标，切出游戏会停止。":
@@ -172,7 +204,7 @@ public partial class Shell
             ?"联合模拟仍在测试，曾因多回合无操作被判中断。重复发生可能禁用模拟，暂不建议公开匹配。"
             :"模型将自动整备和就绪。流派影响同价购卡选择。第三方操作有账号风险。",12,false,"Warning",10));
         if(unlock)panel.Children.Add(Label("将临时解除此设备的停止标记，结束后恢复。",12,false,"Warning",6));
-        Actions(dialog,panel,unlock?"解除停止并接管":"接管本局",()=>result!=null);
+        Actions(dialog,panel,unlock?"解除停止并接管":"接管本局",()=>result!=null,fixedFooter:true);
         if(dialog.ShowDialog()!=true)return null;
         if(sample is {IsChecked:true,IsEnabled:true}){
             if(!CanOfferSample()){
@@ -182,6 +214,7 @@ public partial class Shell
             }
             captureAfterSupply=true;
         }
+        alphaModel=previous.IsChecked==true?AlphaModel.Previous:AlphaModel.Default;
         reverse=flip is {IsEnabled:true,IsChecked:true};
         squad10=model is {Name:"Squad10",IsEnabled:true,IsChecked:true};
         alliance13=model is {Name:"Alliance13",IsEnabled:true,IsChecked:true};
@@ -230,10 +263,10 @@ public partial class Shell
             catch(Exception ex){Problem(ex);}
         };return star;
     }
-    string LivePolicy=>control.Squad10Ready?"实机使用 AlphaArk 0.3.0。标准莱塔尼亚、险境四合院可在接管前勾选 squad-10。"+
+    string LivePolicy=>control.Squad10Ready?"每局默认 AlphaArk 0.3.2，可选 0.3.0。标准莱塔尼亚、险境四合院可在接管前勾选 squad-10。"+
         (control.AllianceReady?"终极模拟选复奏，可记录 13 个流派的经济建议，不改动作。":""):
-        Equipped?"实机使用 AlphaArk 0.3.0，按流派调整同价购卡偏好。":
-        "尚未连接引擎。实机默认使用 AlphaArk 0.3.0 和同价购卡偏好。";
+        Equipped?"每局默认 AlphaArk 0.3.2，可选 0.3.0，按流派调整同价购卡偏好。":
+        "尚未连接引擎。实机默认使用 AlphaArk 0.3.2 和同价购卡偏好。";
     void CandidateResult(StackPanel host,JsonNode style,bool detail){
         var study=Val(style,"status")!="rules";
         var stats=study?null:coverage.GetValueOrDefault(Val(style,"id"));
@@ -436,6 +469,7 @@ public partial class Shell
               }
             panel.Children.Add(Label($"操作回执 {r!["actions"]??0}　流派改购 {r["biases"]??0}　最近推理 {r["inferMs"]?.ToString()??"—"} ms",13,false,"Muted",4));
             if(r["clientVersion"]!=null)panel.Children.Add(Label(Words([Val(r,"clientVersion"),Val(r,"buildId")]),12,false,"Muted",3));
+            if(AlphaModel.Summary(r) is {Length:>0} basis)panel.Children.Add(Label(basis,13,false,"Text",4));
             if(SessionMetrics(r) is { Length: >0 } metrics)panel.Children.Add(Label(metrics,12,false,"Muted",4));
             if(ReverseMetrics(r) is {Length:>0} trading)panel.Children.Add(Label(trading,13,false,"Text",4));
             if(r["mode"]?.ToString()=="joint"&&r["readyRounds"]!=null)

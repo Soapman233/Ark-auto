@@ -70,7 +70,10 @@ internal static class Program
               "tools/ladder_idle.py","tools/ladder_performance.py","tools/ladder_vision.py",
               "tools/desktop_portrait.py","tools/desktop_shop.py","tools/desktop_funds.py","tools/desktop_fastview.py","tools/ladder_recovery.py","tools/desktop_reward.py",
               "tools/desktop_diagnostics.py",".runtime/ark-full/ArkHarness/runtime/python.exe",".runtime/ark-full/ArkHarness/config.yaml",
-              ".runtime/ark-full/ArkHarness/models/alpha-ark/econ-v0.3.0"}.All(s=>File.Exists(Path.Combine(root,s)));
+              "tools/desktop_alpha.py",".runtime/ark-full/ArkHarness/models/alpha-ark/econ-v0.3.2",
+              ".runtime/ark-full/ArkHarness/models/alpha-ark/econ-v0.3.2.json",
+              ".runtime/ark-full/ArkHarness/models/alpha-ark/econ-v0.3.0",
+              ".runtime/ark-full/ArkHarness/models/alpha-ark/econ-v0.3.0.json"}.All(s=>File.Exists(Path.Combine(root,s)));
     public static string FindRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

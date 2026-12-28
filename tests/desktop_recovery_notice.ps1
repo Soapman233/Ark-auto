@@ -37,6 +37,7 @@ foreach ($file in $include.Keys) {
     $hashes[$file] = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($source)))
 }
 $fixture = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'desktop_recovery_notice.cs.in'))
+$members.Add('string alphaModel=AlphaModel.Default;')
 # The dialog is simulated. StartClick, polling, FinishRun and the sample UI are the shipping methods.
 $members.Add(@'
     public static string[] RunAttachTests(){
@@ -61,6 +62,7 @@ $members.Add(@'
             if(variant=="failed-start")ui.failStart=true;
             ui.StartFixture();
             var p=ui.startPayload!;
+            Check("model",AlphaModel.Matches(p,AlphaModel.Default));
             Check("consent",Flag(p,"captureAfterSupply")==(variant!="off")&&Flag(p,"squad10")==(variant=="squad"));
             Check("snapshot",variant=="off"?!p.ContainsKey("captureContext"):
                 p["captureContext"] is JsonObject {Count:4} c&&Val(c,"commander")=="band_jesica"&&
@@ -164,10 +166,11 @@ $members.Add(@'
     }
 '@)
 $code = $fixture.Replace('// INSERT_SHELL_METHODS', ($members -join [Environment]::NewLine))
-$trees = [SyntaxTree[]]@([CSharpSyntaxTree]::ParseText($code))
+$trees = [SyntaxTree[]]@([CSharpSyntaxTree]::ParseText($code),
+    [CSharpSyntaxTree]::ParseText([IO.File]::ReadAllText((Join-Path $shellDir 'AlphaModel.cs'))))
 $refs = [List[MetadataReference]]::new()
 $runtimeDir = [IO.Path]::GetDirectoryName([object].Assembly.Location)
-foreach ($assembly in 'System.Private.CoreLib','System.Runtime','System.Collections','System.Linq','System.Text.Json','System.Memory') {
+foreach ($assembly in 'System.Private.CoreLib','System.Runtime','System.Collections','System.Linq','System.Text.Json','System.Memory','System.Security.Cryptography') {
     $refs.Add([MetadataReference]::CreateFromFile((Join-Path $runtimeDir "$assembly.dll")))
 }
 $options = [CSharpCompilationOptions]::new([OutputKind]::DynamicallyLinkedLibrary).WithConcurrentBuild($false).WithNullableContextOptions([NullableContextOptions]::Enable)

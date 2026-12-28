@@ -78,8 +78,32 @@ function Copy-EngineTree([string]$Relative) {
         }
     }
 }
+function Copy-AlphaAssets([string]$EnginePath) {
+    $metadata = 'b64b91aad4e715c2234b2abe6691124f7758ac757077980a92ee06dbd1fc7de6'
+    $assets = [ordered]@{
+        'econ-v0.3.2' = '2e51dfd217980aad5158dc97c5221c68218aa0aa0d561cb1267a8db8915aa41c'
+        'econ-v0.3.2.json' = $metadata
+        'econ-v0.3.0' = 'ada427681431824c859ba67b968232b29745b1d8f49114aec7ba2be34098b131'
+        'econ-v0.3.0.json' = $metadata
+        'placement.onnx' = '2a8cbd5a327059b07c864c7ef94925bb5dc3fdd83dd8a3096151ce5ee5e6184e'
+        'scorer.onnx' = 'b1d909bf976b12d7bd31765ad46097e35778e9d2510d5cb2f205a117e49f2723'
+    }
+    # Only include the two supported CPU models and their shared layout networks.
+    Assert-PlainItem "$kit\models\alpha-ark"
+    foreach ($asset in $assets.Keys) {
+        $dest = "$EnginePath\models\alpha-ark\$asset"
+        Copy-BundleFile "$kit\models\alpha-ark\$asset" $dest
+        if ((Get-FileHash -Algorithm SHA256 -LiteralPath $dest).Hash -ne $assets[$asset]) {
+            throw "Unexpected AlphaArk asset: $asset"
+        }
+    }
+    $upstream = "$root\.runtime\upstream\alpha-ark-v0.3.2\alpha-ark-0.3.2"
+    foreach ($file in 'NOTICE.md','LICENSE') {
+        Copy-BundleFile "$upstream\$file" "$stage\licenses\AlphaArk-0.3.2\$file"
+    }
+}
 function Add-EngineBundle {
-    foreach ($file in 'desktop_worker.py','desktop_control.py','desktop_policy.py','desktop_probe.py','desktop_pivot.py','desktop_clock.py',
+    foreach ($file in 'desktop_worker.py','desktop_alpha.py','desktop_control.py','desktop_policy.py','desktop_probe.py','desktop_pivot.py','desktop_clock.py',
                        'desktop_resolution.py','desktop_candidates.py','desktop_candidates.mjs','desktop_operator_details.py',
                        'desktop_economy.py','desktop_hand_guard.py','desktop_fastview.py','desktop_portrait.py','desktop_funds.py','desktop_shop.py','desktop_shop_gate.py','desktop_reward.py',
                        'desktop_capture.py','desktop_supply_capture.py','desktop_supply_review.py','desktop_supply_scene.py',
@@ -110,10 +134,11 @@ function Add-EngineBundle {
         Copy-BundleFile "$kit\$file" "$engine\$file"
     }
     foreach ($dir in 'bridge','harness','licenses','integrations','calib','data','runtime',
-                     'resource','resource_pc','resource_pc_keys','models\alpha-ark',
+                     'resource','resource_pc','resource_pc_keys',
                      'engines\alpha-ark','engines\newsim-lifted') {
         Copy-EngineTree $dir
     }
+    Copy-AlphaAssets $engine
     # Never distribute the user's config.yaml, snapshots, session files or
     # markers. The worker creates a separate config after an explicit start.
     $defaults = @'
@@ -122,7 +147,7 @@ paths:
   newsim_engine: engines/newsim-lifted
   models: models
   catalog: engines/newsim-lifted/data/versions/act3autochess-v3_1_1
-  fallback_policy: models/alpha-ark/econ-v0.3.0
+  fallback_policy: models/alpha-ark/econ-v0.3.2
 device:
   adb: adb.exe
   address: ''
@@ -131,7 +156,7 @@ device:
 live:
   mode: observe
   games: 1
-  policy: models/alpha-ark/econ-v0.3.0
+  policy: models/alpha-ark/econ-v0.3.2
   overrides: false
   use_mumu: false
 doctor:
@@ -143,7 +168,7 @@ recording:
 '@
     [IO.File]::WriteAllText("$engine\config.yaml", $defaults, $utf8)
     foreach ($file in 'runtime\python.exe','runtime\node.exe','runtime\python312._pth',
-                      'models\alpha-ark\econ-v0.3.0','models\alpha-ark\placement.onnx',
+                      'models\alpha-ark\econ-v0.3.2','models\alpha-ark\econ-v0.3.0','models\alpha-ark\placement.onnx',
                       'models\alpha-ark\scorer.onnx','resource\model\ocr\rec.onnx') {
         if (-not [IO.File]::Exists("$engine\$file")) { throw "Missing engine file: $file" }
     }

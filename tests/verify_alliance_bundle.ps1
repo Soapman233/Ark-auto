@@ -1,9 +1,9 @@
 # Validate the exact single-file release using an isolated offline extraction.
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$name='ArkAuto-Joint073-Alliance13-win-x64'
+$name='ArkAuto-Joint074-Alliance13-win-x64'
 $exe="$root/dist/$name.exe"
-$replaysDir="$root/runs/desktop/assessment073"
+$replaysDir="$root/runs/desktop/assessment074"
 $output="$replaysDir/bundle"
 $null=New-Item -ItemType Directory -Path $output -Force
 $check=New-Item -ItemType Directory -Path "$root/.runtime/verify-alliance-$([guid]::NewGuid().ToString('N'))"
@@ -36,11 +36,12 @@ try {
     $weights=(Get-FileHash -LiteralPath "$dir/client/data/alliance-13.json").Hash
     if ($weights -ne (Get-FileHash -LiteralPath "$root/client/data/alliance-13.json").Hash) {throw 'Alliance model mismatch'}
     $modules=Get-ChildItem -LiteralPath "$dir/tools" -File
-    if ($modules.Name -notcontains 'desktop_deployment_recovery.py' -or
+    if ($modules.Name -notcontains 'desktop_alpha.py' -or
+        $modules.Name -notcontains 'desktop_deployment_recovery.py' -or
         $modules.Name -notcontains 'desktop_final_guard.py' -or
         $modules.Name -notcontains 'desktop_reverse.py' -or
         $modules.Name -notcontains 'desktop_tactic_clock.py' -or
-        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.7.3') {throw 'Wrong build or missing recovery module'}
+        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.7.4') {throw 'Wrong build or missing recovery module'}
     foreach ($module in 'control','supply_capture','supply_review','supply_scene','shop_gate','shop_window','shop_field','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
                         'mumu_supply_view','mumu_supply_policy','phase_watch') {
         if ($modules.Name -notcontains "desktop_$module.py") {throw "Missing desktop_$module.py"}
@@ -56,12 +57,22 @@ try {
     if ($job.ExitCode -ne 0) {Get-Content "$ui/error.txt" -Encoding utf8 -Tail 12;throw "UI smoke failed"}
     $info=Get-Content "$ui/check.json" -Raw -Encoding utf8 |ConvertFrom-Json
     if ($info.reverseRequests -ne 26 -or !$info.passed -or !$info.native -or !$info.engine -or !$info.allianceReady -or $info.allianceRequests -ne 26 -or !$info.squad10Ready -or $info.squad10Requests -ne 4 -or $info.scored -ne 55) {throw 'UI or model unavailable'}
-    foreach ($file in 'check.json','reverse-solo.png','reverse-library.png','alliance13-sargon.png','library.png','squad10-leithanien.png','squad10-court.png','joint-evidence.png') {
+    foreach ($file in 'check.json','reverse-solo.png','reverse-library.png','alliance13-sargon.png','library.png','squad10-leithanien.png','squad10-court.png','joint-evidence.png',
+                       'alpha-adb.png','alpha-pc.png','alpha-solo.png','alpha-briefing.png','alpha-adb-compact.png','alpha-pc-compact.png') {
         Copy-Item -LiteralPath "$ui/$file" -Destination $output
     }
     $startedAt=[DateTime]::UtcNow
+    $lines=& $py -B -X utf8 "$root/tests/replay_alpha_models.py" 2>&1 |ForEach-Object {$_.ToString()}
+    $code=$LASTEXITCODE
+    $lines | Set-Content -LiteralPath "$output/alpha-solo.log" -Encoding utf8
+    if ($code) {$lines|Select-Object -Last 12; throw 'AlphaArk selection failed'}
+    $soloAlpha=Get-Content "$output/alpha-solo.json" -Raw -Encoding utf8|ConvertFrom-Json
+    if ($soloAlpha.wpfRequests -ne $info.alphaChoices.Count -or $soloAlpha.wpfRequests -ne 10 -or
+        $soloAlpha.historicalStates -ne 212 -or $soloAlpha.changedCommands -lt 1 -or
+        $soloAlpha.changedValues -lt 1 -or $soloAlpha.deviceInputs -ne 0) {throw 'AlphaArk model switch was not exercised'}
+    Write-Output 'Verified WPF AlphaArk selection and solo policies'
     $tests=@(
-        'lifecycle','elite_guard','reverse_funds','course_worker --native-deployment',
+        'alpha','alpha_policy --policy','lifecycle','elite_guard','reverse_funds','course_worker --native-deployment',
         'supply_capture','supply_capture --replay','supply_review','supply_review --replay','supply_review --timeline','shop_gate','hand_scan','hand_scan --replay','shop_recovery','shop_guard62',
         'roster_window','shop_copy','ready_deadline','opening','opening --frames',
         'phase_watch','phase_watch --frames','mumu_supply_view','mumu_supply_view --frames',
@@ -95,6 +106,21 @@ try {
             throw "Failed $test"
         }
         Write-Output "Verified $test"
+    }
+    $alphaPath="$output/alpha-policy.json"
+    if ((Get-Item -LiteralPath $alphaPath).LastWriteTimeUtc -lt $startedAt) {throw 'Stale AlphaArk comparison'}
+    $alpha=Get-Content -LiteralPath $alphaPath -Raw -Encoding utf8 | ConvertFrom-Json
+    if (!$alpha.offline -or $alpha.verifiedLive -or $alpha.deviceInputs -ne 0 -or $alpha.profile -ne 'package' -or
+        $alpha.default -cne 'econ-v0.3.2' -or $alpha.independentSidecars -ne 2 -or !$alpha.rejectedSessionReuse -or
+        $alpha.pairedRequests -lt 28 -or $alpha.policyCalls -ne (2*$alpha.pairedRequests) -or
+        $alpha.changedValues -ne $alpha.pairedRequests -or $alpha.changedCommands -lt 2 -or
+        ($alpha.layouts -join ',') -ne '7,7') {throw 'Missing independent AlphaArk model evidence'}
+    foreach ($key in 'econ-v0.3.2','econ-v0.3.0') {
+        $identity=$alpha.versions.$key.status
+        if ($identity.alphaModelLoaded -ne $true -or $identity.alphaModel -cne $key -or
+            $identity.alphaModelSha256 -ne (Get-FileHash "$dir/.runtime/ark-full/ArkHarness/models/alpha-ark/$key").Hash) {
+            throw "Incorrect AlphaArk inference identity: $key"
+        }
     }
     foreach ($file in 'STOP-PC','STOP-MUMU') {
         if (!(Test-Path -LiteralPath "$dir/.runtime/$file")) {throw "Missing $file"}
@@ -348,6 +374,8 @@ try {
         adaptiveBudgets=$field.adaptive.Count;openingRefusals=$field.refused.Count
         shopClockCases=@($clocks.cases.psobject.Properties).Count;draftClockCases=@($draft.cases.psobject.Properties).Count
         specialRounds=$rounds.rows.Count;finalFormationChecks=$final.rows.Count
+        alphaDefault=$alpha.default;alphaPolicyCalls=$alpha.policyCalls;alphaChangedCommands=$alpha.changedCommands
+        alphaWpfRequests=$soloAlpha.wpfRequests;alphaSoloStates=$soloAlpha.historicalStates;alphaSoloDifferences=$soloAlpha.changedCommands
         modules=$modules.Count;verifiedRequests=$info.squad10Requests;replays=$replay.records.Count;passed=$true}
     $summary|ConvertTo-Json|Set-Content -LiteralPath "$output/summary.json" -Encoding utf8
     $summary|ConvertTo-Json

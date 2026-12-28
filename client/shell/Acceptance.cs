@@ -94,10 +94,60 @@ public partial class Shell
             using var file=File.Create(Path.Combine(PreviewDir,name+".png"));
             encoder.Save(file);
         }
+        var alphaChoices=new JsonArray();
+        void RecordAlpha(JsonObject request,string expected){
+            Check(AlphaModel.Matches(request,expected),"基础模型与单局请求一致");
+            alphaChoices.Add(new JsonObject{
+                ["alphaModel"]=Val(request,"alphaModel"),["alphaModelSha256"]=Val(request,"alphaModelSha256"),
+                ["mode"]=Val(request,"mode"),["device"]=Val(request,"device"),["style"]=Val(request,"style"),
+                ["start"]=Val(request,"start")==""?"attach":Val(request,"start")
+            });
+        }
+        void CheckChoice(Window dialog,bool previous,string? shot=null){
+            var latest=Elements<RadioButton>(dialog).Single(c=>c.Name=="Alpha032");
+            var prior=Elements<RadioButton>(dialog).Single(c=>c.Name=="Alpha030");
+            Check(latest.IsChecked==true&&prior.IsChecked!=true&&latest.IsEnabled&&prior.IsEnabled,"每局默认 0.3.2");
+            if(previous)prior.IsChecked=true;
+            Check(latest.IsChecked!=previous&&prior.IsChecked==previous,"两版基础模型互斥");
+            if(shot==null)return;
+            dialog.UpdateLayout();
+            DialogShot(dialog,shot);
+            var confirm=Elements<Button>(dialog).Single(c=>c.Content?.ToString() is "接管本局" or "开始预热");
+            dialog.SizeToContent=SizeToContent.Manual;
+            dialog.Height=Math.Min(MinHeight,dialog.MaxHeight);
+            dialog.UpdateLayout();
+            var body=(FrameworkElement)dialog.Content;
+            bool Visible(FrameworkElement el){
+                var origin=el.TranslatePoint(new Point(),body);
+                return el.IsVisible&&el.IsEnabled&&origin.X>=0&&origin.Y>=0&&el.ActualWidth>0&&el.ActualHeight>0&&
+                    origin.X+el.ActualWidth<=body.ActualWidth+1&&origin.Y+el.ActualHeight<=body.ActualHeight+1;
+            }
+            Check(Visible(latest)&&Visible(prior)&&Visible(confirm)&&dialog.ActualHeight<=MinHeight+1,
+                "最小高度模型切换与确认按钮可用");
+            DialogShot(dialog,shot+"-compact");
+        }
         Check(Devices.SelectedIndex==0&&selection=="auto"&&Plans.Items.Count==14&&styles.Count==15,"首屏");
         Check(WaitJoint.Visibility==Visibility.Visible&&StartText.Text==(Equipped?"开始任务":"设置引擎目录"),"MuMu 联合入口");
         var plan=new JsonObject {["device"]="adb",["token"]=Controller.JointToken,["mode"]="joint",["confirm"]=true};
         var opening=control.BriefingRequest(plan);
+        Check(AlphaModel.Matches(opening,AlphaModel.Default),"预热默认使用 0.3.2");
+        foreach(var id in new[]{AlphaModel.Default,AlphaModel.Previous}){
+            if(Equipped)AlphaModel.Verify(Root,id);
+            var row=new JsonObject{["alphaModel"]=id,["alphaModelSha256"]=AlphaModel.Hash(id)};
+            Check(AlphaModel.Summary(row).Contains("尚无推理回执"),"请求不等于推理");
+            row["alphaModelLoaded"]=true;row["model"]=AlphaModel.Name(id);
+            Check(AlphaModel.Summary(row)=="已使用 "+AlphaModel.Name(id),"首次推理后显示实际底模");
+            row["model"]="other";Check(AlphaModel.Summary(row).Contains("待核对"),"推理身份冲突");
+            row["model"]=AlphaModel.Name(id);row["alphaModelLoaded"]="true";
+            Check(!AlphaModel.MatchesReport(row,id),"不能把文字当作推理回执");
+        }
+        foreach(var bad in new[]{"bad-id","wrong-hash","missing-id","missing-hash"}){
+            var invalid=plan.DeepClone().AsObject();
+            if(bad!="missing-id")invalid["alphaModel"]=bad=="bad-id"?"../other":AlphaModel.Default;
+            if(bad!="missing-hash")invalid["alphaModelSha256"]=AlphaModel.Hash(bad=="wrong-hash"?AlphaModel.Previous:AlphaModel.Default);
+            try{control.BriefingRequest(invalid);}catch(InvalidOperationException){continue;}
+            throw new Exception("未拒绝错误模型 "+bad);
+        }
         Check(Val(opening,"start")=="jointBriefing"&&Val(opening,"style")=="leithanien"&&Val(opening,"mode")=="joint"
               &&Val(opening,"device")=="adb"&&Val(opening,"token")=="127.0.0.1:16384"
               &&new[]{"modeId","round","commander","stageId"}.All(k=>opening[k]==null)
@@ -167,6 +217,21 @@ public partial class Shell
             var dialog=OwnedWindows.OfType<Window>().Single();dialog.DialogResult=true;
         }));
         AcceptModal();Check(ConfirmJoint(false)=="leithanien"&&!squad10,"标准模拟预热不启用专项");
+        Check(alphaModel==AlphaModel.Default,"默认预热确认");
+        RecordAlpha(opening,alphaModel);
+        _=Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(()=>{
+            var dialog=OwnedWindows.OfType<Window>().Single();
+            var consent=Elements<CheckBox>(dialog).Single(c=>c.Name=="CaptureAfterSupply");
+            consent.IsChecked=true;
+            CheckChoice(dialog,true,"alpha-briefing");
+            Check(consent.IsChecked==false,"预热切换模型后重新授权");
+            dialog.DialogResult=true;
+        }));
+        Check(ConfirmJoint(false)=="leithanien"&&alphaModel==AlphaModel.Previous&&!captureAfterSupply,"可选旧版预热");
+        var alternate=plan.DeepClone().AsObject();
+        alternate["style"]="leithanien";
+        alternate["alphaModel"]=alphaModel;alternate["alphaModelSha256"]=AlphaModel.Hash(alphaModel);
+        RecordAlpha(control.BriefingRequest(alternate),AlphaModel.Previous);
         int squad10Requests=0,allianceRequests=0,reverseRequests=0,attachDialogs=0;
         if(Equipped){
             var originalLocks=db["locks"]?.DeepClone();
@@ -192,6 +257,10 @@ public partial class Shell
                         Check(sampleBox is {IsChecked:false,IsEnabled:true},"整备采样默认关闭");
                         Check(PageText(dialog).Any(t=>t.Contains("第 3、9 轮")),"显示标准补给轮次");
                         sampleBox!.IsChecked=true;
+                        if(action=="model"){
+                            CheckChoice(dialog,true);
+                            Check(sampleBox.IsChecked==false,"接管切换模型后重新授权");
+                        }
                         if(action=="switch"){
                             var list=Elements<ComboBox>(dialog).Single();
                             var chosen=list.SelectedItem;
@@ -212,6 +281,9 @@ public partial class Shell
                     "手选杰西卡后可同时选择整备采样和可用的 squad-10");
                 InspectCapture("switch");
                 Check(Confirm(false)=="leithanien"&&!captureAfterSupply,"切换后普通接管可用");
+                InspectCapture("model");
+                Check(Confirm(false)=="leithanien"&&!captureAfterSupply&&alphaModel==AlphaModel.Previous,
+                    "切换基础模型后采样关闭");
                 InspectCapture("cancel");
                 Check(Confirm(false)==null&&!captureAfterSupply,"取消整备授权");
                 InspectCapture("changed");
@@ -268,6 +340,33 @@ public partial class Shell
             }
             Devices.SelectedIndex=0;selection="auto";Reset();
         }
+        if(Equipped){
+            foreach(var dev in new[]{"adb","pc"}){
+                Devices.SelectedIndex=dev=="adb"?0:1;
+                target=dev=="adb"?Controller.JointToken:"12345:23456";
+                selection="leithanien";
+                live=new JsonObject{["mode"]="joint",["modeId"]="mode_multi_funny",["round"]=3,["commander"]="band_jesica",
+                    ["device"]=dev,["token"]=target,["ready"]=true,["stageId"]="act3autochess_m01"};
+                info=Strategy.Combine(null,live,Environment.TickCount64);
+                RefreshPlan();
+                _=Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(()=>{
+                    var dialog=OwnedWindows.OfType<Window>().Single();
+                    var toggle=Elements<CheckBox>(dialog).Single(c=>c.Name=="Squad10");
+                    if(toggle.IsChecked==true){
+                        toggle.IsChecked=false;
+                        toggle.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+                    }
+                    CheckChoice(dialog,dev=="adb","alpha-base-"+dev);
+                    dialog.DialogResult=true;
+                }));
+                Check(Confirm(false)==selection&&!squad10&&!alliance13,"独立选择底模 "+dev);
+                var p=new JsonObject{["mode"]="joint",["device"]=dev,["token"]=target,["confirm"]=true,["style"]=selection,
+                    ["alphaModel"]=alphaModel,["alphaModelSha256"]=AlphaModel.Hash(alphaModel)};
+                var boundBase=control.SessionRequest(p,FindStyle(selection),live,500);
+                RecordAlpha(boundBase,dev=="adb"?AlphaModel.Previous:AlphaModel.Default);
+            }
+            Devices.SelectedIndex=0;selection="auto";Reset();
+        }
         if(control.Squad10Ready){
             Check(Caption.Text.Contains("squad-10")&&Title.Contains("squad-10"),"实机接入版标识");
             foreach(var (mode,style,band) in new[]{("mode_multi_funny","leithanien","band_jesica"),
@@ -289,6 +388,9 @@ public partial class Shell
                     Check(PageText(dialog).Contains(Strategy.StandardHint)==(mode=="mode_multi_funny"),"按整备模式提示灵巧限制");
                     visible=toggle.IsEnabled&&toggle.IsChecked==true;
                     if(visible&&dev=="adb")DialogShot(dialog,"squad10-"+style);
+                    Check(PageText(dialog).Any(t=>t.Contains("AlphaArk 0.3.2")&&t.Contains("尚未通过实机验收")),
+                        "新底模组合提示");
+                    CheckChoice(dialog,dev=="pc",style=="leithanien"?"alpha-"+dev:null);
                     var chosen=list.SelectedItem;
                     list.SelectedItem=list.Items.OfType<ComboBoxItem>().First(c=>c!=chosen);
                     disabled=!toggle.IsEnabled&&toggle.IsChecked==false;
@@ -297,8 +399,9 @@ public partial class Shell
                 }));
                 Check(Confirm(false)==style&&visible&&disabled&&squad10,"切换流派复核专项 "+dev+" "+style);
                 var askSquad=new JsonObject{["mode"]="joint",["token"]=target,["device"]=dev,["confirm"]=true,
-                    ["style"]=style,["squad10"]=squad10};
+                    ["style"]=style,["squad10"]=squad10,["alphaModel"]=alphaModel,["alphaModelSha256"]=AlphaModel.Hash(alphaModel)};
                 var request=control.SessionRequest(askSquad,FindStyle(style),live,500);
+                RecordAlpha(request,dev=="pc"?AlphaModel.Previous:AlphaModel.Default);
                 Check(Flag(request,"squad10")&&Val(request,"commander")==band&&Val(request,"modeId")==mode,
                       "专项绑定已读取的对局");
                 squad10Requests++;
@@ -369,6 +472,7 @@ public partial class Shell
                 RefreshPlan();
                 _=Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(()=>{
                     var dialog=OwnedWindows.OfType<Window>().Single();
+                    CheckChoice(dialog,dev=="adb",dev=="adb"?"alpha-solo":null);
                     CheckBox Get(string name)=>Elements<CheckBox>(dialog).Single(c=>c.Name==name);
                     var flip=Get("Reverse");var free=Get("PreferReward");var pivot=Get("AllowPivot");
                     Check(flip.IsEnabled&&flip.IsChecked==false,"倒转不跨局启用");
@@ -386,7 +490,9 @@ public partial class Shell
                 }));
                 Check(Confirm(false)==selection&&reverse&&!allowPivot&&!preferReward,"本局倒转保留战斗流派");
                 var soloAsk=new JsonObject{["mode"]="solo",["token"]=target,["device"]=dev,["confirm"]=true,
-                    ["style"]=selection,["reverse"]=true};
+                    ["style"]=selection,["reverse"]=true,["alphaModel"]=alphaModel,["alphaModelSha256"]=AlphaModel.Hash(alphaModel)};
+                RecordAlpha(control.SessionRequest(soloAsk,FindStyle(selection),live,500),
+                            dev=="adb"?AlphaModel.Previous:AlphaModel.Default);
                 foreach(var item in styles.OfType<JsonObject>().Where(s=>Val(s,"status")=="rules")){
                     soloAsk["style"]=Val(item,"id");
                     var bound=control.SessionRequest(soloAsk,item,live,500);
@@ -653,6 +759,7 @@ public partial class Shell
         File.WriteAllText(Path.Combine(PreviewDir,"check.json"),JsonSerializer.Serialize(new {
             passed=true,engine=Equipped,styles=styles.Count,offlineStyles=measured.Length,scored,jointScored,jointTaken,jointPairs,jointDetail,native=true,basePrivate,idleProcessorMs,workingSetMiB=proc.WorkingSet64/1048576,
             trialScored,trialTaken,trialPairs,trialDetail,timedScored,timedTaken,timedPairs,timedDetail,
+            alphaDefault=AlphaModel.Default,alphaChoices,
             squad10Ready=control.Squad10Ready,squad10Requests,attachDialogs,allianceReady=control.AllianceReady,allianceRequests,reverseRequests,
             privateMiB=proc.PrivateMemorySize64/1048576,exe=Environment.ProcessPath}));
         Application.Current.Shutdown(0);
