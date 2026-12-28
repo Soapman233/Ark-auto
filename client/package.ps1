@@ -111,6 +111,7 @@ function Add-EngineBundle {
                        'desktop_joint.py','desktop_briefing.py','desktop_terrain.py','desktop_roster.py','desktop_ready.py',
                        'desktop_facing.py','desktop_read_timing.py','desktop_board_evidence.py',
                        'desktop_shop_recovery.py','desktop_rescan_budget.py','desktop_shop_audit.py',
+                       'desktop_ready_dispatch.py','desktop_round_order.py','desktop_obstruction.py','desktop_task_stop.py',
                        'desktop_move_guard.py','desktop_drag_geometry.py','desktop_move_audit.py','desktop_deployment_recovery.py','desktop_first_field.py','desktop_bench.py',
                        'desktop_bench_review.py','desktop_lesson_economy.py',
                        'desktop_squad.py','desktop_squad.mjs','desktop_squad_rules.mjs',

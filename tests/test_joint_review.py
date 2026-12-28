@@ -158,6 +158,40 @@ class JointReview(unittest.TestCase):
         with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
             self.check_current_review("v0.7.5")
 
+    def test_076_all_ready_inputs_need_native_dispatch_proof(self):
+        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
+            self.check_current_review("v0.7.6")
+
+    def check_dispatch(self, root, version, build):
+        folder = root/NAMES[1]
+        path = folder/"live/alpha-ark/game00/decisions.jsonl"
+        original = path.read_bytes().splitlines()
+        for fault in ("absent", "missingConfirm", "wrongTask", "wrongClick", "wrongRecognition",
+                      "bool", "negWait", "slow", "short", "giveBack", "inflated", "understated"):
+            rows = list(map(json.loads, original))
+            proof = rows[4]["result"]["ready"]["readyProof"]
+            checks = proof["inputChecks"]
+            changes = dict(wrongTask=dict(taskId=2), wrongClick=dict(actionId=3),
+                           wrongRecognition=dict(recognitionId=2), bool=dict(taskId=True),
+                           negWait=dict(waitMs=-1), slow=dict(waitMs=350), short=dict(remainingMs=3000),
+                           inflated=dict(remainingMs=3300), understated=dict(remainingMs=3100))
+            if fault == "absent":
+                del proof["inputChecks"]
+            elif fault == "missingConfirm":
+                checks.pop()
+            elif fault == "giveBack":
+                checks[0]["waitMs"] = 10
+            else:
+                checks[1].update(changes[fault])
+            path.write_text("".join(json.dumps(r)+"\n" for r in rows), encoding="utf8")
+            (folder/"worker.log").write_text("".join(
+                json.dumps({k:r[k] for k in WORKER_FIELDS if k in r})+"\n" for r in rows), encoding="utf8")
+            with self.subTest(fault=fault):
+                result = progress.assess(root, version, build, check_entry=True)
+                self.assertFalse(result["reviewCandidate"])
+                self.assertEqual(result["lastSessions"], NAMES[2:])
+                self.assertIn("readySequence", result["failures"][0]["flags"])
+
     def check_alpha_session(self, root, version, build):
         import desktop_alpha as models
         path = root / NAMES[1]
@@ -278,12 +312,30 @@ class JointReview(unittest.TestCase):
                 for row in rows[5:]:
                     if row["decision"] == "prep":
                         row["result"]["readyProof"]["clickBudgetMs"] = 18700
+                if release >= (0, 7, 6):
+                    # sequence.sample emits action id k+1 and recognition id k,
+                    # one task per round, with a 300 ms prompt in game two.
+                    k = 2
+                    for row in rows:
+                        if row["decision"] != "prep":
+                            continue
+                        result = row["result"]
+                        proof = result.get("ready", result).get("readyProof")
+                        if not proof:
+                            continue
+                        count = 2 if proof["confirmedPrompt"] else 1
+                        proof["inputChecks"] = [
+                            dict(actionId=k+i+1, taskId=row["round"], recognitionId=k+i, waitMs=0,
+                                 remainingMs=proof["clickBudgetMs"]-i*300) for i in range(count)]
+                        k += 2+count
                 path.write_text("".join(json.dumps(r)+"\n" for r in rows), encoding="utf8")
                 (folder/"worker.log").write_text("".join(
                     json.dumps({k:r[k] for k in WORKER_FIELDS if k in r})+"\n" for r in rows), encoding="utf8")
             clean = progress.assess(root, version, build, check_entry=True)
             self.assertTrue(clean["reviewCandidate"], clean)
             self.assertEqual(clean["readySummary"]["leastMargin"]["marginSec"], 2.5)
+            if release >= (0, 7, 6):
+                return self.check_dispatch(root, version, build)
             if release >= (0, 7, 4):
                 return self.check_alpha_session(root, version, build)
             if release >= (0, 7, 3):

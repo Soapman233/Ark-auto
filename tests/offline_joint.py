@@ -11,6 +11,13 @@ SUITES = {
     "alpha": ["Selection"],
     "move_integrity": ["MoveIntegrity"],
     "drag_geometry": ["DragGeometry"],
+    "ready_dispatch": ["DispatchTests"],
+    "task_stop": ["TaskStopTests"],
+    "round_order": ["RoundOrderTests"],
+    "ready_collisions": ["ReadyCollisionTests"],
+    "move_parent": ["MoveParent"],
+    "obstruction": ["ObstructionTests"],
+    "lifecycle": ["LifecycleTests.test_settlement_survives_but_abnormal_exit_cannot_look_clean"],
     "alpha_policy": ["AlphaPolicyTests"],
     "joint": ["UnresolvedRankTests", "JointBudgetTests"],
     "roster_window": ["RosterTests"],
@@ -151,7 +158,7 @@ def main():
               "test_ark_standard_fit.StandardFit"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 400)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 442)
 
 
 if __name__ == "__main__":

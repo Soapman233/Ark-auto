@@ -725,8 +725,10 @@ def _install_ready(flow, guard):
         recheck = getattr(session, "desktop_ready_check", None) if joint else None
         prompt_used = False
         nested_marker = None
+        dispatch = None
         if joint:
             import desktop_ready
+            import desktop_ready_dispatch as inputs
             if session.desktop_expected_ready != expected:
                 raise RuntimeError("多人就绪请求回合不符")
             _ready_window(deadline, 3)
@@ -749,6 +751,7 @@ def _install_ready(flow, guard):
                 if current is not None:
                     deadline = current if deadline is None else min(current, deadline)
             _ready_window(deadline, floor)
+            return deadline
 
         def confirm(task_id):
             # OCR and the same-task lookup can finish well after a fresh
@@ -763,11 +766,15 @@ def _install_ready(flow, guard):
                 raise RuntimeError("本次就绪确认框已过期或已处理，不重复提交")
             prompt_used = True
             terminal_deadline = now + desktop_ready.TERMINAL_TIMEOUT_MS / 1000
+            if dispatch is not None:
+                dispatch.arm(inputs.CONFIRM, task_id)
 
         def check(context, argv):
             nonlocal rejected, verified, proof, closed_at, deadline, click_budget, prep_started, next_prep
             nonlocal click_task, terminal_deadline
             kind = json.loads(argv.custom_recognition_param)
+            if dispatch is not None and dispatch.error is not None:
+                return (0, 0, 1, 1) if kind == _READY_ABORT else None
             if (joint or waiting) and kind == _READY_ABORT:
                 if rejected is None:
                     try:
@@ -927,6 +934,8 @@ def _install_ready(flow, guard):
                 if joint and len(hud_seconds) == 2 and not confirming:
                     click_task = verified[0]
                     terminal_deadline = verified[1] + desktop_ready.TERMINAL_TIMEOUT_MS / 1000
+                if dispatch is not None and not confirming:
+                    dispatch.arm(inputs.ONCE if len(hud_seconds) == 1 else inputs.CLICK, verified[0])
                 return result
             except Exception as exc:
                 # Maa callbacks cannot reliably propagate Python exceptions.
@@ -947,7 +956,11 @@ def _install_ready(flow, guard):
             _ready_navigation(session, options, waiting=waiting)
         nav.analyze = check
         try:
-            result = task(tasker, entry, options)
+            if joint:
+                with inputs.watch(tasker, lambda: before_input(3), perf_counter) as dispatch:
+                    result = task(tasker, entry, options)
+            else:
+                result = task(tasker, entry, options)
             if rejected is not None:
                 raise rejected
             if waiting:
@@ -964,6 +977,8 @@ def _install_ready(flow, guard):
             if joint:
                 guard()
                 receipt = desktop_ready.receipt(flow, result, proof, expected)
+                if dispatch is not None:
+                    dispatch.finish(result, receipt)
                 check_terminal()
                 session.desktop_ready_deadline = deadline
                 session.desktop_ready_proof = receipt

@@ -1,0 +1,220 @@
+"""Offline checks of final Ready authorization and native PC forwarding."""
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace as NS
+from unittest.mock import Mock, patch
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", ROOT)).resolve()
+KIT = APP/".runtime/ark-full/ArkHarness"
+sys.path.insert(0, str(APP/"tools"))
+import desktop_ready_dispatch as gate
+
+
+class DispatchTests(unittest.TestCase):
+    def setUp(self):
+        self.now, self.end = 100., 104.
+        self.context = Mock()
+        self.dispatch = gate.Dispatch(lambda:self.end, lambda:self.now, True)
+        self.once = self.approve(gate.ONCE,1)
+
+    def approve(self,name,index,*,gap=0,**changes):
+        self.dispatch.arm(name,7)
+        data = dict(name=name,task_id=9,parent_task_id=7,action_id=index,reco_id=index+100)
+        self.dispatch.on_event(self.context,gate._RECO,data)
+        self.now += gap
+        if not self.dispatch.error:
+            self.dispatch.on_event(self.context,gate._ACTION,dict(data,**changes))
+        return NS(name=name,completed=True,action=NS(action_id=index),recognition=NS(reco_id=index+100))
+
+    def test_queue_crosses_reserve(self):
+        self.now += .99
+        self.approve(gate.CLICK,2,gap=.02)
+        self.assertIn("超时",str(self.dispatch.error))
+        self.context.tasker.post_stop.assert_called_once()
+        self.assertFalse(self.dispatch.records)
+
+    def test_prompt_must_recheck_its_own_reserve(self):
+        self.now += .3
+        self.approve(gate.CLICK,2)
+        self.now = 100.99
+        self.approve(gate.CONFIRM,3,gap=.015)
+        self.assertIn("超时",str(self.dispatch.error))
+        self.assertEqual(len(self.dispatch.records),1)
+
+    def test_deadline_rechecked_after_stop_guard(self):
+        def delayed():
+            self.now += .02
+            return self.end
+        self.now = 100.99
+        self.dispatch.check = delayed
+        self.approve(gate.CLICK,2)
+        self.assertIsNotNone(self.dispatch.error)
+        self.context.override_pipeline.assert_called_once_with(
+            {gate.CLICK:dict(action="DoNothing", next=[], pre_delay=0, post_delay=0)})
+        self.context.tasker.post_stop.assert_not_called()
+
+    def test_callback_cannot_repeat_or_switch_tasks(self):
+        with self.assertRaises(RuntimeError):
+            self.dispatch.arm(gate.CLICK,8)
+        for field,value in (("task_id",7),("parent_task_id",9),("action_id",True),("reco_id",101)):
+            with self.subTest(field=field):
+                self.setUp()
+                self.approve(gate.CLICK,2,**{field:value})
+                self.assertIsNotNone(self.dispatch.error)
+                self.assertFalse(self.dispatch.records)
+
+    def test_1000ms_and_2s_limits_apply_at_action(self):
+        self.end = 160.
+        self.now += .99
+        self.approve(gate.CLICK,2,gap=.01)
+        self.assertIn("超时",str(self.dispatch.error))
+        self.setUp()
+        self.end = 160.
+        self.approve(gate.CLICK,2)
+        self.now += 1.99
+        self.approve(gate.CONFIRM,3,gap=.02)
+        self.assertIn("过期",str(self.dispatch.error))
+
+    def test_delayed_valid_press_and_prompt_are_bound_to_completed_inputs(self):
+        self.now += .2
+        click = self.approve(gate.CLICK,2,gap=.125)
+        self.now += .25
+        confirm = self.approve(gate.CONFIRM,3,gap=.125)
+        receipt = {"confirmedPrompt":True}
+        job = NS(nodes=[self.once,click,confirm])
+        self.dispatch.finish(job,receipt)
+        self.assertEqual([r["waitMs"] for r in receipt["inputChecks"]],[125,125])
+        self.assertEqual(receipt["inputChecks"][1]["taskId"],9)
+        confirm.action.action_id = 88
+        with self.assertRaises(RuntimeError):
+            self.dispatch.finish(job,receipt)
+
+    def test_drain_is_bounded_and_never_joins_a_running_callback(self):
+        job = Mock(done=False)
+        session = NS(desktop_pending_stop=job)
+        with patch.object(gate.time,"monotonic",side_effect=[1.,3.]), self.assertRaises(RuntimeError):
+            gate.drain(session)
+        job.wait.assert_not_called()
+        job.done = True
+        job.wait.return_value.succeeded = True
+        gate.drain(session)
+        self.assertIsNone(session.desktop_pending_stop)
+        job.wait.assert_called_once()
+
+    def test_live_session_requires_the_sink(self):
+        with self.assertRaises(RuntimeError):
+            with gate.watch(NS(screen_recognizers=NS(desktop_dispatch_required=True)), Mock(), Mock()):
+                self.fail("missing native sink")
+
+
+def native():
+    """Real SDK and WindowInput with an inert inner transport, no Win32 controller."""
+    sys.path.insert(0,str(KIT))
+    os.environ["PATH"] = str(KIT/"runtime")+os.pathsep+os.environ["PATH"]
+    os.chdir(KIT)
+    import numpy as np
+    from harness.screen.device import win32
+    from maa.resource import Resource
+    from maa.tasker import Tasker
+    from maa.define import LoggingLevelEnum
+
+    class Inner:
+        succeeded, uuid = True, "offline"
+        def __init__(self):
+            self.events = []
+        def wait(self):
+            return self
+        def post_connection(self):
+            return self
+        def post_screencap(self):
+            return self
+        def get(self):
+            return np.zeros((720,1280,3),dtype=np.uint8)
+        def post_inactive(self):
+            return self
+        def record(self, edge, *args):
+            self.events.append([edge,*args])
+            if fault == "after" and edge == ("key_down" if target == gate.CLICK else "touch_down"):
+                state.stopped = True
+            return self
+        def post_key_down(self,*args):
+            return self.record("key_down",*args)
+        def post_key_up(self,*args):
+            return self.record("key_up",*args)
+        def post_touch_down(self,*args):
+            return self.record("touch_down",*args)
+        def post_touch_up(self,*args):
+            return self.record("touch_up",*args)
+
+    Tasker.set_stdout_level(LoggingLevelEnum.Off)
+    Tasker.set_log_dir("")
+    Tasker.set_save_draw(False)
+    Tasker.set_save_on_error(False)
+    original = gate.Dispatch.on_event
+    def script(dispatch, ctx, phase, details):
+        name = details.get("name")
+        if phase == gate._RECO and name in (gate.ONCE,gate.CLICK,gate.CONFIRM):
+            dispatch.arm(name,details["task_id"])
+        original(dispatch,ctx,phase,details)
+        if phase == gate._ACTION and name == target:
+            if fault == "queued":
+                state.now += .02
+            if fault in ("stop","focus"):
+                state.stopped = True
+
+    def check():
+        if state.stopped:
+            raise RuntimeError(fault)
+        return 103.01
+
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(win32,"park_pointer",return_value=False))
+        stack.enter_context(patch.object(win32,"normalize_frame",side_effect=lambda a:a))
+        stack.enter_context(patch.object(gate.Dispatch,"on_event",script))
+        base = Path(stack.enter_context(TemporaryDirectory()))
+        (base/"pipeline").mkdir()
+        nodes = {gate.ONCE:dict(action="DoNothing",next=[gate.CLICK]),
+                 gate.CLICK:dict(action="LongPressKey",key=67,duration=100,next=[gate.CONFIRM]),
+                 gate.CONFIRM:dict(action="Click",target=[960,483,1,1],next=[])}
+        for node in nodes.values():
+            node.update(recognition="DirectHit",pre_delay=0,post_delay=0,repeat=1)
+        (base/"pipeline/test.json").write_text(json.dumps(nodes),"utf8")
+        resource = Resource()
+        assert resource.post_bundle(base).wait().succeeded
+        for target in (gate.CLICK,gate.CONFIRM):
+            for fault in ("ok","stop","focus","queued","after"):
+                inner = Inner()
+                outer = win32.window_input(inner,None,"seize")
+                assert outer.set_screenshot_use_raw_size(True) and outer.post_connection().wait().succeeded
+                port = Tasker()
+                assert port.bind(resource,outer)
+                session = port.screen_recognizers = NS(desktop_pc_controller=outer,desktop_dispatch_required=True)
+                state = NS(now=100.,stopped=False)
+                rejected = False
+                options = {gate.CLICK:dict(next=[])} if target==gate.CLICK else {}
+                try:
+                    with gate.watch(port,check,lambda:state.now):
+                        port.post_task(gate.ONCE,options).wait()
+                except RuntimeError:
+                    rejected = True
+                gate.drain(session)
+                refused = fault in ("queued","stop","focus")
+                assert refused == rejected, (target,fault,inner.events)
+                sent = int(target==gate.CONFIRM)+int(not refused)
+                inputs = [e[0] for e in inner.events]
+                assert inputs == ["key_down","key_up","touch_down","touch_up"][:2*sent], inputs
+                assert not outer.held and "key_down" not in vars(outer) and "touch_up" not in vars(outer)
+                print(json.dumps(dict(target=target,case=fault,refused=rejected,inner=inputs,deviceInputs=0)),flush=True)
+
+
+if __name__=="__main__":
+    if "--native" in sys.argv:
+        native()
+    else:
+        unittest.main()

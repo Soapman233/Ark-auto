@@ -316,16 +316,58 @@ def _follow_up(row, following, move):
     _check(_number(target["uid"], 1) == piece["uid"] and target["id"] == piece["id"])
 
 
-def _native(folder, pid, zone, *, navigation=False, require_repeat=False):
+def _notice(line, owners):
+    """Merge only explicit movement ownership claims, including across log rotation."""
+    if not (b"Board." in line or b"Withdraw." in line or b"Motion." in line
+            or b"Layout.DeploySequence." in line or b"End.Layout" in line):
+        return
+    if b"[msg=Node.Action." in line and b"[details=" in line:
+        data = json.loads(line.split(b"[details=", 1)[1].rstrip()[:-1])
+    elif b"PipelineTask node done [result=" in line and b"] [task_id_=" in line:
+        raw, tail = line.split(b"[result=", 1)[1].rsplit(b"] [task_id_=", 1)
+        data = json.loads(raw)
+        data["task_id"] = int(tail.split(b"]", 1)[0])
+    else:
+        return
+    name, aid = _obj(data).get("name"), _obj(data).get("action_id")
+    if (type(aid) is not int or aid <= 0 or not isinstance(name, str)
+            or not name.startswith(("Board.", "Withdraw.", "Motion.", "Layout.DeploySequence.", "End.Layout"))):
+        return
+    info = owners.setdefault(aid, {"name": name})
+    try:
+        _check(name == info["name"])
+        for key, minimum in (("task_id", 1), ("parent_task_id", 0)):
+            if key in data:
+                value = _number(data[key], minimum)
+                _check(info.setdefault(key, value) == value)
+        if "task_parent" in data:
+            parent = data["task_parent"]
+            _check(parent is None or _obj(parent).get("kind") == "action")
+            value = 0 if parent is None else _number(parent["id"], 1)
+            _check(info.setdefault("owner", value) == value)
+    except (KeyError, ValueError):
+        info["conflict"] = True
+
+
+def _native(folder, pid, zone, *, navigation=False, require_repeat=False, layout_owners=True):
     _number(pid, 1)
     _check(zone is not None)
     marker = f"[Px{pid}]".encode()
     paths = [*folder.glob("maafw*.log"), *folder.glob("maafw*.log.gz")]
-    events = []
+    events, owners = [], {}
     for path in sorted(paths, key=lambda p: (p.name == "maafw.log", p.name)):
         with (gzip.open if path.suffix == ".gz" else open)(path, "rb") as stream:
             for line in stream:
-                if marker not in line or b"::run_action]" not in line or b"[result=" not in line:
+                # Most lines have the fixed [timestamp][INF] prefix. Keep
+                # support for other levels, but avoid searching unrelated payloads.
+                if not line.startswith(marker, 30) and (line[29:30] == b"]" or marker not in line):
+                    continue
+                if b"::run_action]" not in line:
+                    if (layout_owners and b'"action_id"' in line
+                            and line.split(b"]", 2)[-1].startswith(marker)):
+                        _notice(line, owners)
+                    continue
+                if b"[result=" not in line:
                     continue
                 header, body = line.split(b"[result=", 1)
                 # A process marker in a result or a message is not the log PID.
@@ -333,9 +375,13 @@ def _native(folder, pid, zone, *, navigation=False, require_repeat=False):
                     continue
                 detail = json.loads(body.rstrip()[:-1])
                 name = detail["name"]
-                if (name not in _NAMES and not name.startswith(("Motion.", "Layout.DeploySequence."))
+                if (name not in _NAMES and not (layout_owners and name == "End.Layout")
+                        and not name.startswith(("Motion.", "Layout.DeploySequence."))
                         and not (navigation and name.startswith("Scene."))):
                     continue
+                # Only native notifications can supply the private ownership evidence.
+                detail.pop("_owner", None)
+                detail.pop("_outer", None)
                 repeats = re.findall(rb"\[data\.repeat=([^\]]*)\]", header)
                 indices = re.findall(rb"\[i=([^\]]*)\]", header)
                 if ((require_repeat or repeats) and repeats != [b"1"]
@@ -343,7 +389,72 @@ def _native(folder, pid, zone, *, navigation=False, require_repeat=False):
                     detail["_invalidIteration"] = True
                 at = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone)
                 events.append((at.timestamp(), detail))
-    return sorted(events, key=lambda item: item[0])
+    events.sort(key=lambda item: item[0])
+    if not layout_owners:
+        return events
+    result, last_step = [], None
+    for at, event in events:
+        name, aid = event["name"], event.get("action_id")
+        if type(aid) is int and aid in owners:
+            event["_owner"] = owners[aid]
+        if name == "End.Layout":
+            # This callback returns after the final step and before Ready.
+            if last_step is not None:
+                last_step["_outer"] = (aid, event.get("_owner", {}))
+            last_step = None
+            continue
+        if name.startswith("Layout.DeploySequence."):
+            last_step = event
+        elif name in ("Battle.ClickReady", "Prep.Move"):
+            last_step = None
+        result.append((at, event))
+    return result
+
+
+def _layout_parents(events):
+    """The board runs under each step. Motion dispatch runs under End.Layout."""
+    layout_tasks, outer_actions, outer_tasks = set(), set(), set()
+    device_tasks, motion_tasks = set(), set()
+    children = []
+    for _, event in events:
+        name = event["name"]
+        if name == "Battle.ClickReady":
+            continue
+        info = event.get("_owner", {})
+        _check(not info.get("conflict") and info.get("name", name) == name)
+        if not name.startswith("Layout.DeploySequence."):
+            children.append((name, info))
+            continue
+        _check(info.get("parent_task_id", 0) == info.get("owner", 0) == 0)
+        if "task_id" in info:
+            layout_tasks.add(info["task_id"])
+        if "_outer" in event:
+            aid, end = event["_outer"]
+            _check(not end.get("conflict") and end.get("name", "End.Layout") == "End.Layout")
+            if aid is not None:
+                outer_actions.add(_number(aid, 1))
+            if "task_id" in end:
+                outer_tasks.add(end["task_id"])
+        board, dispatch = set(), set()
+        for child, claim in children:
+            motion = child.startswith("Motion.")
+            if "owner" in claim:
+                parent = _number(claim["owner"], 1)
+                if motion:
+                    outer_actions.add(parent)
+                elif "action_id" in event:
+                    _check(parent == _number(event["action_id"], 1))
+            if "parent_task_id" in claim:
+                (outer_tasks if motion else layout_tasks).add(_number(claim["parent_task_id"], 1))
+            if "task_id" in claim:
+                (dispatch if motion else board).add(claim["task_id"])
+        _check(len(board) <= 1 and device_tasks.isdisjoint(board) and len(dispatch) <= 1)
+        device_tasks.update(board)
+        motion_tasks.update(dispatch)
+        children.clear()
+    _check(len(layout_tasks) <= 1 and len(outer_actions) <= 1 and len(outer_tasks) <= 1
+           and device_tasks.isdisjoint(motion_tasks) and layout_tasks.isdisjoint(outer_tasks)
+           and (device_tasks | motion_tasks).isdisjoint(layout_tasks | outer_tasks))
 
 
 def _point(value):
@@ -406,6 +517,7 @@ def _delivery(events, seen, require_ids):
 def _trace(events, moves, direct, device, now, *, proof=None):
     _check(device in ("pc", "adb"))
     seq = iter(events)
+    deadline_cap = None
 
     def take(name, action, point=None):
         at, event = next(seq)
@@ -463,6 +575,13 @@ def _trace(events, moves, direct, device, now, *, proof=None):
                     _check(motion.facing is not None and
                            proof["preflightMs"] <= (picked - opened) * 1000 + 2 and
                            proof["postflightMs"] <= (checked - faced) * 1000 + 2)
+                    if (direct and motion.op == "deploy" and not motion.swap
+                            and "beforeSec" in proof and "afterHudSec" in proof):
+                        # Both native completions may lag their callbacks. The
+                        # first budget already includes time spent reading the
+                        # source. The post-drag HUD instead starts at frame entry.
+                        deadline_cap = min(picked + proof["beforeSec"],
+                                           checked + proof["afterHudSec"] - proof["postflightMs"] / 1000)
             end, _ = take("Motion.Shift" if motion.op == "move" else "Motion.Deploy", "Custom")
         _check(0 < end - begin <= 15 and end <= now + .002)
         if not direct:
@@ -477,22 +596,28 @@ def _trace(events, moves, direct, device, now, *, proof=None):
     elif moves:
         _, click = next(seq)
         _check(click["name"] == "Battle.ClickReady" and click["success"] is True)
+        _layout_parents(events)
     _check(next(seq, None) is None)
+    return deadline_cap
 
 
 def move_audit(rows, folder, pid, zone, device, *, require_proof=True, require_hud=False, require_source=False,
-               require_repeat=False):
+               require_repeat=False, deadline_caps=None):
     """Return per-round error sets and counts of verified direct moves.
 
     Layout inputs are checked separately and never increase the gameplay count.
     Set require_proof=False only when inspecting pre-0.4.6 archives.
     Set require_hud=True on 0.5.1+ to reject missing mode and countdown evidence.
     Set require_source=True on 0.5.2+ for the pre-drag source evidence.
+    An optional deadline_caps dict accumulates the earliest native upper
+    bound per round for source-verified ordinary hand deployments.
     """
     flags, counts = defaultdict(set), Counter()
     try:
         navigation = any(_obj(r.get("result")).get("reason")=="deployment_not_sent" for r in rows)
-        events = _native(Path(folder), pid, zone, navigation=navigation, require_repeat=require_repeat)
+        layouts = any(_obj(_obj(r.get("result")).get("layout")).get("actions") for r in rows)
+        events = _native(Path(folder), pid, zone, navigation=navigation, require_repeat=require_repeat,
+                         layout_owners=layouts)
     except _BAD:
         events = []
     cursor = rnd = 0
@@ -580,10 +705,13 @@ def move_audit(rows, folder, pid, zone, device, *, require_proof=True, require_h
             continue
         try:
             _delivery(trace, seen_actions, require_source)
-            _trace(trace, moves, direct, device, now, proof=row.get("moveProof") if require_source else None)
+            cap = _trace(trace, moves, direct, device, now, proof=row.get("moveProof") if require_source else None)
         except _BAD:
             flags[rnd].add("moveNative")
             continue
         if direct:
             counts[rnd] += 1
+            if (require_source and isinstance(deadline_caps, dict) and cap is not None
+                    and row["state"]["self"]["deployField"] == "normal"):
+                deadline_caps[rnd] = min(cap, deadline_caps.get(rnd, cap))
     return dict(flags), counts

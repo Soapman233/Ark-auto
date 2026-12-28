@@ -9,6 +9,7 @@ from math import isfinite
 import re
 from time import perf_counter
 import desktop_bench_review as review
+from desktop_obstruction import obstruction
 
 BEFORE = "desktopBeforeDeployment"
 AFTER = "desktopAfterDeployment"
@@ -218,7 +219,7 @@ def _read(live, frame, p, before, *, allow_hint=False, missed=None, hud=None):
         raise RuntimeError("部署画面回合已变化")
     # BoardVisible only checks the shop toggle and the prep HUD. A detail
     # panel can shift a board unit into the exact centre of a bench slot.
-    if frame.hit("Scene.Obstruction"):
+    if obstruction(live, frame, p):
         return None
     if p["modeId"] != _mode(live):
         raise RuntimeError("部署过程中多人模式已变化")

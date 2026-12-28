@@ -519,6 +519,9 @@ class DesktopLive(PrepLink):
         self.guard.check()
         capture = "win32" if self.guard.pc else "mumu" if self.a.use_mumu else "adb"
         if self.a.multi:
+            self.tasker.screen_recognizers.desktop_dispatch_required = True
+            if self.guard.pc:
+                self.tasker.screen_recognizers.desktop_pc_controller = self.controller
             import desktop_joint
             import desktop_read_timing
             self.report.doc["scanBudget"] = desktop_joint.install(self.tasker.screen_recognizers.resource)
@@ -541,7 +544,12 @@ class DesktopLive(PrepLink):
             self.backend.worker = start_layout_worker(self.newsim_engine, SOURCE, self.backend.policy.checkpoint.parent)
         if desktop_briefing.requested(self.req):
             desktop_briefing.wait_for_briefing(self)
-        return super().run(1, **kw)
+        try:
+            return super().run(1, **kw)
+        finally:
+            if self.a.multi:
+                from desktop_ready_dispatch import drain
+                drain(getattr(getattr(self, "tasker", None), "screen_recognizers", None))
 
     def command_band(self):
         from desktop_portrait import identify_commander
@@ -1147,6 +1155,8 @@ def install_checks(guard):
                 for row in scan.get("board") or [] if not row.get("id")]
         return result
     ledger.reconcile_holdings = diagnose
+    import desktop_task_stop
+    desktop_task_stop.install(guard)
 
 
 def launch(req, report, guard):
@@ -1268,6 +1278,7 @@ def _run_locked(req, directory, locks):
     report = Report(directory, req)
     guard = Guard(req, directory)
     engine_stop = False
+    exit_failed = False
     report.write("starting", "正在核对单局请求")
     try:
         guard.check()
@@ -1279,20 +1290,34 @@ def _run_locked(req, directory, locks):
                 return 0
     except SystemExit as exc:
         # ArkHarness.main signals normal completion as SystemExit(0) as well.
+        exit_failed = exc.code is not None and not (type(exc.code) is int and exc.code == 0)
         engine_stop = type(exc.code) is int and exc.code == 2
         if exc.code and not report.error:
             report.error = str(exc.__cause__ or (exc.code if isinstance(exc.code, str)
                                else "引擎未能完成单局，请查看 worker.log"))
     except Exception as exc:
+        exit_failed = True
         if not guard.reason:
             traceback.print_exc()
         report.error = str(exc)
     finally:
         guard.event.set()
     if report.done:
+        # The owner watcher also sets its Event on a normal exit. Only a
+        # separate stop marker or reason should override a clean settlement.
+        if not guard.reason:
+            try:
+                if any(marker.exists() for marker in guard.markers):
+                    guard.reason = "已收到停止请求"
+            except OSError:
+                guard.reason = "退出时无法核实停止状态"
         if guard.reason:
             report.doc["stopReason"] = guard.reason
+        elif exit_failed:
+            report.doc["stopReason"] = "本局已结算，控制进程退出异常"
         report.finish()
+        if exit_failed:
+            return 2
     elif guard.reason:
         # The stop signal can follow a verified supply interruption by a
         # single callback. Keep both messages; neither proves a purchase.

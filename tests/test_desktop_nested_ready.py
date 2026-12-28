@@ -83,7 +83,7 @@ class NestedReadyTests(unittest.TestCase):
                 self.assertFalse(self.check())
 
 
-def replay():
+def replay(*, late=False):
     """Run with --frames and bundled Python. Only the modal is synthetic.
 
     The modal uses the confirmation rectangle extracted from the original R3
@@ -101,6 +101,7 @@ def replay():
     from harness.screen.native import OfflineController
     from harness.screen.session import SessionRecognizers, run_sequence
     from desktop_worker import DesktopLive
+    import desktop_ready_dispatch as dispatch
 
     def read(p):
         with Image.open(p) as im:
@@ -140,6 +141,7 @@ def replay():
     tasker = Tasker()
     assert tasker.bind(resource,ctrl)
     tasker.screen_recognizers = SessionRecognizers(resource)
+    tasker.screen_recognizers.desktop_dispatch_required = True
     analyze,run,latest = flow.NavigationRecognition.analyze,flow.run_task,Tasker.get_latest_node
     previous = {}
 
@@ -171,8 +173,28 @@ def replay():
     flow.NavigationRecognition.analyze = scripted
     flow.run_task = modal
     Tasker.get_latest_node = stale
-    recovery._install_ready(flow,lambda:None)
-    for scenario in ("direct","nested","priorClick","otherRound"):
+    veto = False
+    def guard():
+        if veto:
+            raise RuntimeError("late veto")
+
+    guard_event = dispatch.Dispatch.on_event
+    def inject(self, context, phase, details):
+        nonlocal veto
+        if late and phase == stage and details.get("name") == target:
+            veto = True
+        return guard_event(self, context, phase, details)
+
+    if late:
+        dispatch.Dispatch.on_event = inject
+    recovery._install_ready(flow, guard)
+    cases = ("direct","nested","priorClick","otherRound")
+    if late:
+        cases = ("clickMatch", "confirmMatch", "clickStart", "confirmStart")
+    for scenario in cases:
+        veto = False
+        stage = "Node.Recognition.Succeeded" if scenario.endswith("Match") else "Node.Action.Starting"
+        target = dispatch.CLICK if scenario.startswith("click") else dispatch.CONFIRM
         ctrl.taps, ctrl.image = [], before
         worker = Worker()
         worker.a,worker.guard,worker.tasker = NS(multi=True),Mock(),tasker
@@ -187,11 +209,18 @@ def replay():
             else:
                 run_sequence(tasker,[task],name="Check.R3")
         except RuntimeError as exc:
-            assert not valid and "Ready round changed or unreadable" in str(exc), (scenario,str(exc))
+            if late:
+                assert "late veto" in str(exc), (scenario, str(exc))
+                assert bool(getattr(tasker.screen_recognizers, "desktop_pending_stop", None)) == scenario.endswith("Start")
+                dispatch.drain(tasker.screen_recognizers)
+                assert not tasker.running and not tasker.stopping
+            else:
+                assert not valid and "Ready round changed or unreadable" in str(exc), (scenario,str(exc))
         else:
             assert valid and len(proofs)==1 and proofs[0]["confirmedPrompt"] is True
             assert proofs[0]["round"]==3 and proofs[0]["signal"]=="Battle.InProgress"
             assert proofs[0]["hudSeconds"]==[18,18] and proofs[0]["clicks"]==1
+            assert len(proofs[0]["inputChecks"]) == 2
         if scenario=="nested":
             assert set(previous)==set(recovery._READY_STEPS)
         try:
@@ -200,6 +229,11 @@ def replay():
             assert "不重复" in str(exc)
         else:
             raise AssertionError("repeated input")
+        if late:
+            assert veto and not proofs and len(ctrl.taps)==int(target==dispatch.CONFIRM)
+            print(json.dumps(dict(case=scenario, stage=stage, target=target, taps=ctrl.taps,
+                                  deviceInputs=0, retryBlocked=True, exited=True)),flush=True)
+            continue
         assert len(ctrl.taps)==1+int(valid) and bool(proofs)==valid
         # OCR on mid3 and on the original click capture may differ by a few
         # pixels. Check the Ready button, not a different image's text bounds.
@@ -211,4 +245,7 @@ def replay():
 
 
 if __name__=="__main__":
-    replay() if "--frames" in sys.argv else unittest.main()
+    if "--dispatch" in sys.argv:
+        replay(late=True)
+    else:
+        replay() if "--frames" in sys.argv else unittest.main()

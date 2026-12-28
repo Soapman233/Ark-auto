@@ -30,6 +30,33 @@ PEER_VIEW = dict(screen="equipmentSelection", decision="supply observed",
 
 
 class LifecycleTests(unittest.TestCase):
+    def test_settlement_survives_but_abnormal_exit_cannot_look_clean(self):
+        for code, stop, expected in ((0,False,0), (None,False,0), (0,True,0),
+                                     (2,False,2), (3,True,2), ("broken",False,2), ("io",False,2)):
+            def finish(req, report, guard):
+                report.observe(dict(decision="match end", round=14,
+                                    result=dict(outcome="completed", passedRounds=14)))
+                if stop:
+                    guard.markers[0].touch()
+                if code == "io":
+                    raise OSError("synthetic cleanup failure")
+                raise SystemExit(code)
+
+            with (self.subTest(code=code, stop=stop), tempfile.TemporaryDirectory() as tmp,
+                  patch.object(worker, "ROOT", Path(tmp)), patch.object(worker.Guard, "watch_owner"),
+                  patch.object(worker.desktop_control, "claim"), patch.object(worker.traceback, "print_exc"),
+                  patch.object(worker, "launch", side_effect=finish)):
+                self.assertEqual(worker.run(dict(REQUEST, mode="joint"), Path(tmp)), expected)
+                status = json.loads((Path(tmp)/"status.json").read_bytes())
+                self.assertEqual((status["state"], status["outcome"], status["passedRounds"]),
+                                 ("done","completed",14))
+                if stop:
+                    self.assertIn("停止请求", status["stopReason"])
+                elif expected:
+                    self.assertIn("退出异常", status["stopReason"])
+                else:
+                    self.assertNotIn("stopReason", status)
+
     def test_phase_entry_rechecks_stop_before_dispatch(self):
         calls = []
 
@@ -127,7 +154,8 @@ class LifecycleTests(unittest.TestCase):
             guard.reason = reason
             raise failure or SystemExit(2)
 
-        with tempfile.TemporaryDirectory() as tmp, patch.object(worker.Guard, "check"), \
+        with tempfile.TemporaryDirectory() as tmp, patch.object(worker, "ROOT", Path(tmp)), \
+                patch.object(worker.Guard, "check"), \
                 patch.object(supply,"time_ns",side_effect=lambda:1_800_000_000_123_999_999 + elapsed*1_000_000), \
                 patch.object(supply,"perf_counter",side_effect=lambda:elapsed/1000), \
                 patch.object(worker.Guard, "watch_owner"), patch.object(worker.desktop_control, "claim"), \
@@ -200,8 +228,9 @@ class LifecycleTests(unittest.TestCase):
                 self.assertEqual(result["message"], PEER_STOP["error"])
                 self.assertNotIn("equipmentStopMs", result)
         end = dict(decision="match end", result=dict(outcome="interrupted", passedRounds=2))
-        result = self._equipment_exit(EQUIPMENT_STOP, end)
+        result = self._equipment_exit(EQUIPMENT_STOP, end, failure=SystemExit(0))
         self.assertEqual(result["state"], "done")
+        self.assertNotIn("stopReason", result)
         self.assertNotIn("equipmentStopMs", result)
 
     def test_portrait_gate(self):

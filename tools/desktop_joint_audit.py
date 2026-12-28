@@ -177,8 +177,35 @@ TACTIC_NODES = ("Desktop.TacticRead", "Desktop.TacticSubmit", "Desktop.TacticPic
 _READY_STEPS = ("Battle.ReadyOnce", "Battle.ClickReady", "Battle.ConfirmReady", "Battle.ReadySubmitted")
 
 
+def _input_checks(proof, steps, starts, began, deadline):
+    """Bind the worker's final gate to the input, including a dimmed prompt."""
+    checks = proof.get("inputChecks")
+    if not isinstance(checks, list) or len(checks) != len(steps)-2:
+        return False
+    click = began["Battle.ClickReady"]
+    for record, (completed, node) in zip(checks, steps[1:-1]):
+        record = obj(record)
+        ident = node["action_id"]
+        name = node["name"]
+        at, source = starts[ident][0]
+        if any(not positive(record.get(field)) or record[field] != expected for field,expected in
+               (("taskId", source["task_id"]), ("actionId", ident), ("recognitionId", source["reco_id"]))):
+            return False
+        waited, left = record.get("waitMs"), record.get("remainingMs")
+        prior = began["Battle.ReadyOnce"] if name == "Battle.ClickReady" else click
+        # The callback is armed before the native start and ends before the
+        # action finishes. Both log timestamps have millisecond resolution.
+        if (type(waited) is not int or type(left) is not int or left <= 3000
+                or not 0 <= waited <= round((completed-prior)*1000)+2
+                or left > proof["clickBudgetMs"] - round((at-click)*1000) + 2
+                or name == "Battle.ClickReady" and left+waited > proof["clickBudgetMs"]+2
+                or deadline is not None and deadline > at+(left+waited)/1000+.05):
+            return False
+    return True
+
+
 def _native_ready(actions, done, starts, device, first, last, click, proof, *, deadline=None,
-                  strict_timeline=False, check_click_window=False):
+                  strict_timeline=False, check_click_window=False, require_dispatch=False):
     """Pair Maa actions with completed nodes of a single task in this Ready interval."""
     steps = sorted((event for event in actions if first-.05 <= event[0] <= last+.05),
                    key=lambda event: (event[0], event[1]["action_id"]))
@@ -213,6 +240,8 @@ def _native_ready(actions, done, starts, device, first, last, click, proof, *, d
             return None
         began_at[name] = began
         prior_id, prior_end, task = index, finished, owner
+    if (require_dispatch or "inputChecks" in proof) and not _input_checks(proof, steps, starts, began_at, deadline):
+        return None
     if deadline is not None:
         from desktop_ready import CLICK_TIMEOUT_MS, PROMPT_MAX_SEC, TERMINAL_TIMEOUT_MS
         # Native lifecycle timestamps share the same millisecond clock. A
@@ -250,6 +279,38 @@ def _native_ready(actions, done, starts, device, first, last, click, proof, *, d
     return task
 
 
+def _node_identities(node):
+    """Maa IDs are typed. A task can own many nodes, including nested navigation."""
+    parent = obj(node.get("parent"))
+    if parent.get("kind") == "node" and positive(parent.get("id")):
+        yield "node", parent["id"]
+    for key, kind in (("action_id", "action"), ("node_id", "node"),
+                      ("reco_id", "recognition"), ("recognition_id", "recognition")):
+        if positive(node.get(key)):
+            yield kind, node[key]
+
+
+def _check_ready_collisions(ready, peers, errors):
+    # Each verified Ready has a matching start, action result and completion.
+    # Only count its identities once. Rotated files can arrive in either order.
+    starts = ready[2]
+    owners, ambiguous = {}, set()
+    for aid, entries in starts.items():
+        for _, start in entries:
+            for key in _node_identities(start):
+                prior = owners.setdefault(key, aid)
+                if prior != aid:
+                    ambiguous.update((prior, aid))
+                if key in peers:
+                    ambiguous.add(aid)
+    if ambiguous:
+        errors.add("readySequence")
+        # Keep the actual clicks, but a disputed start cannot prove delivery
+        # for its round. _native_ready requires one unambiguous lifecycle.
+        for aid in ambiguous:
+            del starts[aid]
+
+
 def native_events(folder, pid, zone, device, errors, window=None, tactics=None, ready=None, supply=None,
                   *, reject_mumu_supply=False, timeline=None, check_shop_inputs=False, check_sales=False,
                   check_ready_origin=False):
@@ -260,6 +321,7 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
         errors.add("deviceLogMissing")
         return clicks, other
     marker = f"[Px{pid}]".encode()
+    peers = set() if check_ready_origin and window and ready is not None else None
     observed_action = False
     shop_ids = set()
     sale_done, sale_actions = {}, {}
@@ -269,6 +331,30 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
             opener = gzip.open if path.suffix == ".gz" else open
             with opener(path, "rb") as stream:
                 for line in stream:
+                    if (ready is not None and (b"[msg=Node.Action.Starting]" in line
+                                               or b"PipelineTask node done [result=" in line)
+                            and line.split(b"]", 2)[-1].startswith(marker)):
+                        starting = b"[msg=Node.Action.Starting]" in line
+                        try:
+                            if starting:
+                                raw = line.split(b"[details=", 1)[1].rstrip()[:-1]
+                            else:
+                                raw, rest = line.split(b"[result=", 1)[1].rsplit(b"] [task_id_=", 1)
+                            node = json.loads(raw)
+                            when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone).timestamp()
+                            if node["name"] in _READY_STEPS:
+                                if not positive(node["action_id"]):
+                                    raise ValueError("Bad action identifier")
+                                if starting:
+                                    ready[2].setdefault(node["action_id"], []).append((when, node))
+                                else:
+                                    owner = int(rest.split(b"]", 1)[0])
+                                    ready[1].setdefault(node["action_id"], []).append((when, node, owner))
+                            elif peers is not None and window[0] <= when <= window[1]:
+                                peers.update(_node_identities(node))
+                        except (IndexError, KeyError, TypeError, ValueError, UnicodeError):
+                            if any(key.encode() in line for key in _READY_STEPS):
+                                errors.add("readySequence")
                     if (check_sales and window and b"PipelineTask node done [result=" in line
                             and (b"HandSale.Click" in line or b"Board.ClickSell" in line)
                             and marker in line.partition(b"PipelineTask node done")[0]):
@@ -290,34 +376,6 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
                             and (b"Desktop.Supply" in line or b"Draft.Submitted" in line)):
                         from desktop_supply_native import collect_supply
                         collect_supply(supply,line,zone,errors)
-                    if (ready is not None and b"[msg=Node.Action.Starting]" in line
-                            and b'"name":"Battle.' in line and marker in line):
-                        try:
-                            node = json.loads(line.split(b"[details=",1)[1].rstrip()[:-1])
-                            if node["name"] in _READY_STEPS:
-                                when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone).timestamp()
-                                if not positive(node["action_id"]):
-                                    raise ValueError("Bad action identifier")
-                                ready[2].setdefault(node["action_id"], []).append((when, node))
-                        except (IndexError, KeyError, TypeError, ValueError, UnicodeError):
-                            if any(key.encode() in line for key in _READY_STEPS):
-                                errors.add("readySequence")
-                        continue
-                    if (ready is not None and b"PipelineTask node done [result=" in line
-                            and b'"name":"Battle.' in line and marker in line):
-                        try:
-                            raw, rest = line.split(b"[result=", 1)[1].rsplit(b"] [task_id_=", 1)
-                            node = json.loads(raw)
-                            if node["name"] in _READY_STEPS:
-                                when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone).timestamp()
-                                owner = int(rest.split(b"]", 1)[0])
-                                if not positive(node["action_id"]):
-                                    raise ValueError("Bad action identifier")
-                                ready[1].setdefault(node["action_id"], []).append((when, node, owner))
-                        except (KeyError, TypeError, ValueError, UnicodeError):
-                            if any(key.encode() in line for key in _READY_STEPS):
-                                errors.add("readySequence")
-                        continue
                     if b"::run_action]" not in line or marker not in line.partition(b"::run_action]")[0]:
                         continue
                     # Rotated logs share a single process and action ID space.
@@ -370,6 +428,10 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
                                 errors.add("readySequence")
                             else:
                                 ready[0].append((when, details))
+                        elif peers is not None and line.split(b"]", 2)[-1].startswith(marker):
+                            when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone).timestamp()
+                            if window[0] <= when <= window[1]:
+                                peers.update(_node_identities(details))
                         if tactics is not None and name in TACTIC_NODES:
                             when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone).timestamp()
                             tactics.append((when, details))
@@ -414,6 +476,8 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
             errors.add("deviceLogUnreadable")
     if check_shop_inputs and window and not observed_action and "deviceLogUnreadable" not in errors:
         errors.add("deviceLogMissing")
+    if peers is not None:
+        _check_ready_collisions(ready, peers, errors)
     if shop_ids and ready is not None and any(
             window[0] <= t <= window[1] and node["action_id"] in shop_ids for t, node in ready[0]):
         errors.add("deviceInputDuplicate")
@@ -1727,13 +1791,15 @@ def _scan_evidence(rows, device, mode, required):
     return True
 
 
-def _clock_evidence(rows, ready_start, before, errors, require_budget, limit, *, strict_move_clock=False):
+def _clock_evidence(rows, ready_start, before, errors, require_budget, limit, *, strict_move_clock=False,
+                    move_deadline=None):
     """The deadline can shrink with a HUD update, never move later within a round.
 
     timeLeftSec is measured before input, t after input. Each action therefore
     gives an upper bound on the deadline, not a timestamp of the prediction.
     """
-    last = latest = None
+    last = None
+    latest = move_deadline
     for row in rows:
         if "shopOpenClock" in row and not valid_window(row, limit):
             errors.add("clockMismatch")
@@ -1965,7 +2031,7 @@ def _prep_intervals(rows, ready_start):
 def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures=(), require_candidates=False,
            require_identity=False, style_id=None, native_ready=None, strict_ready=False, strict_shop=False,
            strict_timeline=False, check_click_window=False, check_origin=False, require_verified_at=False,
-           strict_move_clock=False):
+           strict_move_clock=False, require_dispatch=False, move_deadline=None):
     errors = set()
     rows = [r for r in records if r.get("round") == rnd]
     if not _facing_evidence(rows):
@@ -2099,7 +2165,8 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
         errors.add("recoveryBoard")
     original = timing.get("initialBeforeSec") if strict_ready else None
     _clock_evidence(rows, ready_start, original if number(original) else before,
-                    errors, require_proof, prep_limit(mode, rnd), strict_move_clock=strict_move_clock)
+                    errors, require_proof, prep_limit(mode, rnd), strict_move_clock=strict_move_clock,
+                    move_deadline=move_deadline)
     # A re-scan/re-decision is an input to Ready, never an event after it.
     # The only recovery logged after 'starting battle' is its own Ready receipt.
     for i, event in enumerate(rows):
@@ -2142,7 +2209,13 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
                                                                "roundInterrupted", "recoveryBoard"}))):
             task = _native_ready(*native_ready, ready_start, at, matched[0], proof,
                                  deadline=ready_start+before if strict_ready else None,
-                                 strict_timeline=strict_timeline, check_click_window=check_click_window)
+                                 strict_timeline=strict_timeline, check_click_window=check_click_window,
+                                 require_dispatch=require_dispatch)
+            if task is not None and strict_timeline:
+                from desktop_round_order import ready_order_ok
+                if not ready_order_ok(records, rnd, start, native_ready[2], task):
+                    errors.add("receiptOrder")
+                    task = None
         if task is None:
             errors.add("readySequence")
             success = False
@@ -2510,13 +2583,14 @@ def audit_session(directory, *, seen_commands=None):
         errors.add("openingGuard")
     strict_moves = release >= (0, 4, 6)
     gestures = _gameplay(rows, other, strict_moves=strict_moves)
-    move_flags, verified_moves = {}, Counter()
+    move_flags, verified_moves, move_caps = {}, Counter(), {}
     if strict_moves and eligible:
         from desktop_move_audit import move_audit
         move_flags, verified_moves = move_audit(rows, root / "maa", status.get("pid"), zone, device,
                                                 require_hud=release >= (0, 5, 1),
                                                 require_source=release >= (0, 5, 2),
-                                                require_repeat=release >= (0, 7, 5))
+                                                require_repeat=release >= (0, 7, 5),
+                                                deadline_caps=move_caps if release >= (0, 7, 5) else None)
         gestures.update(verified_moves)
         for found in move_flags.values():
             errors.update(found)
@@ -2534,7 +2608,8 @@ def audit_session(directory, *, seen_commands=None):
                      strict_ready=release >= (0, 6, 1), strict_shop=release >= (0, 6, 2),
                      strict_timeline=strict_timeline, check_click_window=release >= (0, 6, 3),
                      check_origin=strict_origin, require_verified_at=release >= (0, 7, 1),
-                     strict_move_clock=release >= (0, 7, 5))
+                     strict_move_clock=release >= (0, 7, 5), require_dispatch=release >= (0, 7, 6),
+                     move_deadline=move_caps.get(n))
               for n in sorted(set(ordered))]
     if timeline is not None:
         if check_sales:
