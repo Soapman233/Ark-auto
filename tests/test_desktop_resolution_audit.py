@@ -94,6 +94,10 @@ class ResolutionAuditTests(unittest.TestCase):
     def test_pre_override_command_cannot_be_forged(self):
         row = marked(self.session.rows[-2])
         self.assertTrue(_candidate_evidence(row))
+        for change in (dict(proposedActionId=False), dict(proposedActionId=0.0),
+                       dict(proposedActionId=None), dict(proposedAction="move")):
+            with self.subTest(change=change):
+                self.assertFalse(_candidate_evidence(dict(row, **change)))
         row.update(proposedCommand=dict(name="equip", itemUid=24, targetUid=2))
         self.assertFalse(_candidate_evidence(row))
         row.update(proposedCommand=dict(name="end"), proposedActionId=1)

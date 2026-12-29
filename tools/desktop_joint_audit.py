@@ -313,7 +313,7 @@ def _check_ready_collisions(ready, peers, errors):
 
 def native_events(folder, pid, zone, device, errors, window=None, tactics=None, ready=None, supply=None,
                   *, reject_mumu_supply=False, timeline=None, check_shop_inputs=False, check_sales=False,
-                  check_ready_origin=False, check_tactic_origin=False):
+                  check_ready_origin=False, check_tactic_origin=False, check_tactic_receipts=False):
     """Count actual run_action records. Join lifecycle events only as supporting evidence."""
     clicks, other = [], []
     files = [*folder.glob("maafw*.log"), *folder.glob("maafw*.log.gz")]
@@ -324,6 +324,10 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
     peers = set() if check_ready_origin and window and ready is not None else None
     observed_action = False
     tactic_starts = {}
+    tactic_receipts = None
+    if check_tactic_receipts:
+        from desktop_tactic_dispatch import TacticReceipts
+        tactic_receipts = TacticReceipts(zone)
     shop_ids = set()
     sale_done, sale_actions = {}, {}
     shop_names = tuple(f'"{name}"'.encode() for name, op in GESTURES.items() if op not in ("move", "equip"))
@@ -332,6 +336,9 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
             opener = gzip.open if path.suffix == ".gz" else open
             with opener(path, "rb") as stream:
                 for line in stream:
+                    if (tactic_receipts is not None and b"Desktop.Tactic" in line
+                            and line.split(b"]", 2)[-1].startswith(marker)):
+                        tactic_receipts.observe(line, path)
                     if (check_tactic_origin and b"[msg=Node.Action.Starting]" in line and b"Desktop.Tactic" in line
                             and line.split(b"]", 2)[-1].startswith(marker)):
                         try:
@@ -504,6 +511,8 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
                 event.update(task_id=node["task_id"], reco_id=node["reco_id"])
         if tactic_starts:
             errors.add("tacticChain")
+    if tactic_receipts is not None and not tactic_receipts.valid(tactics or ()):
+        errors.add("tacticChain")
     if shop_ids and ready is not None and any(
             window[0] <= t <= window[1] and node["action_id"] in shop_ids for t, node in ready[0]):
         errors.add("deviceInputDuplicate")
@@ -1167,7 +1176,8 @@ def _candidate_evidence(row):
     try:
         _kit_path()
         from desktop_candidates import DICE, validate_result
-        from harness.adapters.alpha import decode
+        from harness.adapters.alpha import decode, MOVE, EQUIP
+        from harness.core.actions import action_name
         state, result = row["state"], row["alphaArk"]
         if (row.get("decision") != "prep" or not row.get("commandId") or result["ok"] is not True
                 or state["config"]["modeId"] not in MODES or not positive(state["match"]["round"])
@@ -1188,7 +1198,9 @@ def _candidate_evidence(row):
         if not source:
             return (command == expected and "proposedCommand" not in row
                     and row.get("actionId", code) == code)
-        if row.get("proposedCommand") != expected or row.get("proposedActionId", code) != code:
+        proposed_name = {MOVE: "move", EQUIP: "equip"}.get(code) or action_name(code)
+        if (row.get("proposedCommand") != expected or type(row.get("proposedActionId")) is not int
+                or row["proposedActionId"] != code or row.get("proposedAction") != proposed_name):
             return False
         if source in ("clock", hand_guard.SOURCE):
             return command == {"name": "ready"}
@@ -2554,9 +2566,19 @@ def audit_session(directory, *, seen_commands=None):
     tactic_nodes, supply_nodes = [], []
     version = re.fullmatch(r"v?([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})", str(req.get("clientVersion", "")))
     release = tuple(map(int, version.groups())) if version else ()
+    if joint and not raw and release >= (0, 8, 0):
+        # The worker cannot attest to what happens after the last log flush.
+        observed = load(path / "worker-exit.json", errors, "workerExit")
+        if (req.get("workerExitRequired") is not True or not positive(status.get("pid"))
+                or set(observed) != {"session", "pid", "exitCode"}
+                or observed.get("session") != session or not positive(observed.get("pid"))
+                or observed["pid"] != status["pid"] or type(observed.get("exitCode")) is not int
+                or observed["exitCode"] != 0):
+            errors.add("workerExit")
+            eligible = False
     if joint and not raw and release >= (0, 7, 9):
         from desktop_policy_receipt import matches
-        if not matches(rows, worker, session):
+        if not matches(rows, worker, session, require_integrity=release >= (0, 8, 0)):
             errors.add("workerMismatch")
             eligible = False
     if not raw and not release:
@@ -2606,12 +2628,13 @@ def audit_session(directory, *, seen_commands=None):
                                   tactic_nodes, native_ready, supply_nodes,
                                   reject_mumu_supply=reject_mumu_supply, timeline=timeline,
                                   check_shop_inputs=check_claims, check_sales=check_sales,
-                                  check_ready_origin=strict_origin, check_tactic_origin=release >= (0,7,9)) if eligible else ([], [])
+                                  check_ready_origin=strict_origin, check_tactic_origin=release >= (0,7,9),
+                                  check_tactic_receipts=release >= (0,8,0)) if eligible else ([], [])
     settlement = (_settlement(terminal, status, rows, mode_id, errors, strict_timeline=strict_timeline)
                   if "noSettlement" not in errors else "missing")
     ordered, ids, start_rounds = [], [], []
     stages, bosses, disabled = set(), set(), set()
-    for row in rows:
+    for row_index, row in enumerate(rows):
         kind, rnd = row.get("decision"), row.get("round")
         alpha = obj(row.get("alphaArk"))
         # The shop recovery validator also consumes these summaries. Keep
@@ -2624,7 +2647,8 @@ def audit_session(directory, *, seen_commands=None):
         if fills.intersection(row) or fills.intersection(alpha):
             from desktop_replacement import valid_record
             if (fills.intersection(row) or ("fillBeforeBuy" in alpha and release < (0,7,8))
-                    or not valid_record(row, device, strict=release >= (0,7,8))):
+                    or not valid_record(row, device, strict=release >= (0,7,8),
+                                        previous=rows[row_index-1] if row_index and release >= (0,8,0) else None)):
                 errors.add("candidateGuard")
         if "openingGuard" in row or ("openingGuard" in alpha and (
                 not desktop_first_field.valid_record(row) or obj(alpha["openingGuard"]).get("device", device) != device)):

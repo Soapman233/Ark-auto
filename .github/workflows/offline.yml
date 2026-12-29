@@ -31,7 +31,7 @@ jobs:
       - name: Test receipts, clocks and session continuity with synthetic logs
         run: python -I -S -B -X utf8 tests/offline_joint.py
       - name: Test candidate guards and economy decisions
-        run: node --test tests/joint-resolution.test.mjs tests/joint-recruit.test.mjs tests/alpha-bandit.test.mjs tests/bond-tempo.test.mjs tests/test_joint_executable.mjs
+        run: node --test tests/joint-resolution.test.mjs tests/joint-recruit.test.mjs tests/alpha-bandit.test.mjs tests/bond-tempo.test.mjs tests/test_joint_executable.mjs tests/test_joint_cold_budget.mjs tests/test_joint_timed_choice.mjs
 
   windows:
     runs-on: windows-2025
@@ -49,6 +49,8 @@ jobs:
       - name: Validate one-shot supply handoff with synthetic frames
         shell: pwsh
         run: |
+          $exitProof = & ./tests/verify_stop_delivery.ps1 | ConvertFrom-Json
+          if ($exitProof.checks -lt 163) { throw 'Missing stop or worker exit checks' }
           .\tests\desktop_recovery_notice.ps1
           .\tests\desktop_capture_launch.ps1
           .\tests\desktop_supply_handoff.ps1

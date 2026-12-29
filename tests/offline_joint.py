@@ -24,6 +24,7 @@ SUITES = {
     "supply_identity": ["SupplyIdentityTests"],
     "move_deadline": ["MoveDeadlineTests"],
     "replacement_receipt": ["ReplacementReceiptTests"],
+    "policy_integrity": ["PolicyIntegrity"],
     "stop_channel": ["StopChannelTests"],
     "replacement": ["ReplacementTests"],
     "sale_guard": ["SaleGuardTests"],
@@ -83,7 +84,7 @@ SUITES = {
         "test_native_filter",
     ],
     "tactic_clock": ["Chain"],
-    "tactic_dispatch": ["TacticInputs"],
+    "tactic_dispatch": ["TacticInputs", "NativeTacticReceipts"],
     "tactic_clock.Clock": [
         "test_frozen_display_does_not_validate_a_later_gesture",
         "test_late_pick_and_confirm_rejected",
@@ -162,13 +163,15 @@ def main():
     sys.path.insert(0, str(Path.cwd() / "tests"))
     names = [f"test_desktop_{module}.{case}" for module, cases in SUITES.items() for case in cases]
     names += ["test_alpha_challenger", "test_alpha_tempo", "test_alpha_joint_series",
+              "test_alpha_clock_series", "test_alpha_clock_policy.Quotes.test_one_based",
+              "test_alpha_clock_policy.Quotes.test_ambiguous_or_absent",
               "test_ark_joint_progress", "test_joint_review", "test_ark_branch_rank.RecordTests",
               "test_ark_branch_audit.BranchAuditTests", "test_ark_split_rank.SplitTests",
               "test_ark_paid_risk.PaidRiskTests", "test_ark_purchase_features.PurchaseTests",
               "test_ark_standard_fit.StandardFit"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 542)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 561)
 
 
 if __name__ == "__main__":

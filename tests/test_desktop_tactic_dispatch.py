@@ -1,11 +1,14 @@
 """Offline dispatch tests for joint tactics. No device or native SDK required."""
 from copy import deepcopy
+from datetime import datetime, timezone
+from io import BytesIO
+import json
 from pathlib import Path
 import os
 import sys
 from types import SimpleNamespace as NS
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", ROOT)).resolve()
@@ -13,7 +16,7 @@ sys.path[:0] = [str(APP/"tools"), str(ROOT/"tests")]
 from desktop_draft import _origin, PICK, CONFIRM, READ
 from desktop_ready_dispatch import _RECO, _ACTION, window_checks
 from desktop_tactic_clock import Window
-from desktop_tactic_dispatch import TacticDispatch
+from desktop_tactic_dispatch import TacticDispatch, TacticReceipts
 import test_desktop_tactic_clock as clock
 
 
@@ -123,6 +126,105 @@ class TacticInputs(unittest.TestCase):
             broken = deepcopy(rows)
             broken[1]["result"]["tacticTiming"]["inputChecks"][1].update(bad)
             self.assertFalse(accepts(broken,nodes))
+
+
+class NativeTacticReceipts(unittest.TestCase):
+    """The raw records are synthetic. Use the production parser in memory."""
+
+    def setUp(self):
+        self.rows, nodes = clock.fixture()
+        self.proof = self.rows[1]["result"]["tacticTiming"]
+        self.proof["inputChecks"] = []
+        self.lines = []
+        def emit(at, body):
+            stamp = datetime.fromtimestamp(at,timezone.utc).isoformat(" ",timespec="milliseconds")
+            self.lines.append(f"[{stamp}][INF][Px42]{body}\n".encode())
+
+        def dump(v):
+            return json.dumps(v,separators=(",",":"))
+
+        for i,(at,event) in enumerate(nodes):
+            task, rid, nid = 700, 51000+i, 52000+i
+            aid, name = event["action_id"], event["name"]
+            if i>=2:
+                detail = dict(task_id=task,reco_id=rid,name=name,context_id=27,parent_task_id=0)
+                reco = dict(detail,parent=dict(kind="list",id=3),
+                            reco_details=dict(name=name,reco_id=rid,box=event["box"]))
+                start = dict(detail,action_id=aid,parent=dict(kind="node",id=nid))
+                emit(at-.001,"[msg="+_RECO+"] [details="+dump(reco)+"]")
+                emit(at-.001,"[msg="+_ACTION+"] [details="+dump(start)+"]")
+                self.proof["inputChecks"].append(dict(taskId=task,actionId=aid,recognitionId=rid,
+                      remainingMs=self.proof["checks"][i-1]["leftMs"]-5,waitMs=5))
+            emit(at,"[TaskBase::run_action] [i=0] [data.repeat=1] [result="+dump(event)+"]")
+            if i>=2:
+                done = dict(name=name,action_id=aid,reco_id=rid,node_id=nid,completed=True)
+                emit(at+.01,"PipelineTask node done [result="+dump(done)+f"] [task_id_={task}]")
+
+    def accepts(self, lines, *, strict=True, rotate=False):
+        # Query the newer segment first to exercise rotation, not glob ordering.
+        segments = (lines[5:],lines[:5]) if rotate else (lines,)
+        files = {Path(f"maafw-{i}.log"):b"".join(v) for i,v in enumerate(segments)}
+        folder = NS(glob=lambda mask:list(files) if mask.endswith(".log") else [])
+        errors, events = set(), []
+        with patch.object(clock.audit,"open",lambda path,mode:BytesIO(files[path]),create=True):
+            clock.audit.native_events(folder,42,timezone.utc,"adb",errors,tactics=events,
+                                      check_tactic_origin=True,check_tactic_receipts=strict)
+        return not errors and clock.audit._tactic_chain(self.rows,events,clock.support.MULTI,
+                           "band_bonus",{"map"},require_dispatch=True)
+
+    def test_legacy_six_single_channel_mutations_fail_only_under_new_check(self):
+        self.assertTrue(self.accepts(self.lines,strict=False))
+        self.assertTrue(self.accepts(self.lines))
+        mutations = [(6,b'"reco_id":51003',b'"reco_id":51004'),
+                     (9,b'"reco_id":51003',b'"reco_id":51004'),
+                     (9,b'task_id_=700',b'task_id_=701'),
+                     (9,b'"completed":true',b'"completed":false'),
+                     (9,b'"action_id":903',b'"action_id":904'),
+                     (9,self.lines[9],b'')]
+        for index,old,new in mutations:
+            with self.subTest(index=index,old=old):
+                lines = self.lines.copy()
+                self.assertIn(old,lines[index])
+                lines[index] = lines[index].replace(old,new,1)
+                self.assertTrue(self.accepts(lines,strict=False))
+                self.assertFalse(self.accepts(lines))
+
+    def test_rotated_logs_and_pid_isolation(self):
+        self.assertTrue(self.accepts(self.lines,rotate=True))
+        other = [line.replace(b"Px42",b"Px49") for line in self.lines]
+        self.assertTrue(self.accepts(other+self.lines))
+        self.assertFalse(self.accepts(other+self.lines[:-1]))
+        self.assertTrue(TacticReceipts(timezone.utc).valid([]))
+
+    def test_every_record_is_single_and_ordered(self):
+        for i in range(2,10):
+            with self.subTest(i=i):
+                self.assertFalse(self.accepts(self.lines[:i]+self.lines[i+1:]))
+                self.assertFalse(self.accepts(self.lines[:i+1]+self.lines[i:]))
+                if i>2:
+                    swapped = self.lines.copy()
+                    swapped[i-1],swapped[i] = swapped[i],swapped[i-1]
+                    self.assertFalse(self.accepts(swapped))
+
+    def test_typed_identity_repeat_box_and_stale_start(self):
+        for i,old,new in ((7,b'"task_id":700',b'"task_id":true'),
+                          (7,b'"id":52003',b'"id":52002'),
+                          (9,b'"node_id":52003',b'"node_id":52002'),
+                          (6,b'"context_id":27',b'"context_id":28'),
+                          (6,b'"task_id":700',b'"task_id":701'),
+                          (6,b'"box":[935',b'"box":[934'),
+                          (8,b'repeat=1',b'repeat=2'),
+                          (8,b'i=0',b'i=1'),
+                          (8,b'"action_id":903',b'"task_id":701,"action_id":903'),
+                          (9,b'completed":true',b'completed":1')):
+            with self.subTest(i=i,field=old):
+                lines=self.lines.copy()
+                self.assertIn(old,lines[i])
+                lines[i]=lines[i].replace(old,new)
+                self.assertFalse(self.accepts(lines))
+        lines=self.lines.copy()
+        lines[5]=lines[9][:25]+lines[5][25:]
+        self.assertFalse(self.accepts(lines))
 
 
 if __name__ == "__main__":

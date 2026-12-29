@@ -178,15 +178,17 @@ def _recorded(first, second, temp, *, scenario="normal"):
     # evidence. Verify the actual Maa calls against the two replay records.
     from datetime import datetime
     from desktop_joint_audit import native_events, _tactic_chain
+    import desktop_tactic_dispatch
+    strict = hasattr(desktop_tactic_dispatch, "TacticReceipts")
     errors, events = set(), []
     native_events(Path(temp),os.getpid(),datetime.now().astimezone().tzinfo,"adb",errors,tactics=events,
-                  check_tactic_origin=True)
+                  check_tactic_origin=True, **({"check_tactic_receipts": True} if strict else {}))
     assert not errors and len(events)==4,(errors,events)
     rows=[dict(t=events[0][0]-1,decision="starting battle",round=8),sample["decision"],sample["handoff"],
           dict(t=sample["handoff"]["t"]+1,decision="starting battle",round=9)]
     assert _tactic_chain(rows,events,live.state.mode_id,live.state.band_id,{live.state.stage_id},
                          require_dispatch=True), (proof, events[2:])
-    sample.update(native=events,verifiedTacticChain=True,syntheticRoundBoundaries=True)
+    sample.update(native=events,verifiedTacticChain=True,verifiedNativeReceipts=strict,syntheticRoundBoundaries=True)
     return sample
 
 

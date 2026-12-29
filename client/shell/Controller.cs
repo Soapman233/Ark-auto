@@ -20,7 +20,7 @@ internal sealed partial class Controller
     Process? worker;
     SupplyHandoff? pendingCapture;
     string? session, lockFile, requestedAlpha;
-    bool stopping, stopWriteUnconfirmed, probing, launching, briefing;
+    bool stopping, stopWriteUnconfirmed, exitWriteFailed, probing, launching, briefing;
     internal bool CatalogOnly { get; }
     internal static bool HasPool(string root)=>File.Exists(Path.Combine(root,"client/data/pool.json"));
     internal const string JointToken="127.0.0.1:16384";
@@ -434,12 +434,13 @@ internal sealed partial class Controller
         session=DateTime.Now.ToString("yyyyMMdd-HHmmss-")+Guid.NewGuid().ToString("N")[..6];
         requestedAlpha=alpha;
         req["session"]=session;
+        req["workerExitRequired"]=true;
         var file=Path.Combine(RunDir,"request.json");
         var info=new ProcessStartInfo(python){WorkingDirectory=root,UseShellExecute=device=="pc",
             WindowStyle=ProcessWindowStyle.Hidden,CreateNoWindow=true};
         if(device=="pc")info.Verb="runas";
         foreach(var a in new[]{"-B","-u","-X","utf8",Path.Combine(root,"tools/desktop_worker.py"),"--request",file})info.ArgumentList.Add(a);
-        stopping=stopWriteUnconfirmed=false;
+        stopping=stopWriteUnconfirmed=exitWriteFailed=false;
         briefing=req["start"]?.ToString()=="jointBriefing";
         verified=null;
         try {
@@ -513,6 +514,33 @@ internal sealed partial class Controller
         }
         finally { Restore(); }
     }
+    // Only the owning UI can observe the exit after status.json was published.
+    // Keep the observation separate so the worker's final receipt stays intact.
+    static bool RecordExit(string dir,string session,int pid,int code)
+    {
+        var file=Path.Combine(dir,"worker-exit.json");
+        var data=new JsonObject{["session"]=session,["pid"]=pid,["exitCode"]=code};
+        try {
+            File.WriteAllText(file+".tmp",data.ToJsonString());
+            File.Move(file+".tmp",file);
+            return true;
+        } catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
+            return false;
+        }
+    }
+    static void CheckExit(string dir,JsonObject status,bool failed=false)
+    {
+        status.Remove("exitUnconfirmed");
+        if(status["state"]?.ToString() is not ("done" or "stopped"))return;
+        var record=Read(Path.Combine(dir,"worker-exit.json")) as JsonObject;
+        if(!failed&&record?.Count==3&&record["session"] is JsonValue sessionId&&
+           sessionId.TryGetValue<string>(out var id)&&id==Path.GetFileName(dir)&&
+           record["pid"] is JsonValue process&&process.TryGetValue<int>(out var pid)&&pid>0&&
+           status["pid"] is JsonValue original&&original.TryGetValue<int>(out var expected)&&pid==expected&&
+           record["exitCode"] is JsonValue result&&result.TryGetValue<int>(out int code)&&code==0)return;
+        status["unverified"]=true;
+        status["exitUnconfirmed"]=true;
+    }
     JsonObject Status()
     {
         // Check exit first so a final receipt written during polling cannot be replaced.
@@ -544,9 +572,11 @@ internal sealed partial class Controller
                 pendingCapture=null;
                 throw;
             }
+            exitWriteFailed=!RecordExit(RunDir,session!,worker.Id,worker.ExitCode);
             worker.Dispose();worker=null;
             CloseStopChannel();
         }
+        if(worker==null&&session!=null)CheckExit(RunDir,status,exitWriteFailed);
         if(requestedAlpha!=null&&status["state"]!=null&&!AlphaModel.MatchesReport(status,requestedAlpha)){
             // A launch error can precede the first worker report. Never use
             // that error as permission to sample or match.
@@ -584,6 +614,8 @@ internal sealed partial class Controller
             var record=Read(Path.Combine(dir,"status.json")) as JsonObject??new();
             if(req["session"]?.ToString()!=Path.GetFileName(dir))continue;
             record=Recovery.CheckHistory(record,req,Path.GetFileName(dir));
+            if(req["workerExitRequired"]!=null&&(session!=Path.GetFileName(dir)||worker==null))
+                CheckExit(dir,record,session==Path.GetFileName(dir)&&exitWriteFailed);
             if(req["alphaModel"] is JsonValue modelId&&modelId.TryGetValue<string>(out var requested)&&
                (!AlphaModel.Matches(req,requested)||!AlphaModel.MatchesReport(record,requested))&&
                (record["state"]?.ToString()=="done"||record.ContainsKey("alphaModel")))record["unverified"]=true;

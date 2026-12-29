@@ -13,6 +13,37 @@ from desktop_resolution import JointClock, ensure_clear
 _live = ContextVar("fill_before_removal", default=None)
 
 
+def observe(live, row):
+    """Keep only the immediately preceding completed, guarded board sale."""
+    if getattr(live, "_field_sale", None) is not None:
+        live._field_sale = None
+    if not isinstance(getattr(live, "clock", None), JointClock):
+        return
+    try:
+        if (row["decision"] != "prep" or row["command"]["name"] != "sell"
+                or not row["replacementWindow"]["fundedPurchase"]
+                or row["removalClock"]["node"] != "Board.ClickSell"
+                or row["result"].get("submitted", True) is not True):
+            return
+        s = live.state
+        live._field_sale = (s, s.game, s.round, s.actions, live.backend, live.sc,
+                            frozenset(live.backend.benched), deepcopy(row))
+    except (KeyError, TypeError, AttributeError):
+        return
+
+
+def _previous_sale(live):
+    saved = getattr(live, "_field_sale", None)
+    if saved is None:
+        return None
+    live._field_sale = None
+    state, game, rnd, steps, backend, sc, bench, row = saved
+    if (state is live.state and (game, rnd, steps) == (state.game, state.round, state.actions)
+            and backend is live.backend and sc is live.sc and bench == backend.benched):
+        return row
+    return None
+
+
 def undo_count(backend, command, row, before):
     """Refund exactly one speculative increment when the clock issued Ready."""
     key = {"buy":"buys", "sell":"sells", "refresh":"refreshes"}.get(command.get("name"))
@@ -86,6 +117,7 @@ def prepare(sc, view, options):
         return None
     _live.set(None)
     try:
+        previous = _previous_sale(live)
         own, s, backend = view["self"], live.state, live.backend
         if (not isinstance(live.clock, JointClock) or not live.a.multi or live.sc is not sc
                 or live.squad10 is not None or live.req.get("alliance13") or live.req.get("finishLayoutOnly")
@@ -101,7 +133,7 @@ def prepare(sc, view, options):
         return None
     ensure_clear(live)
     live.guard.check()
-    return SimpleNamespace(live=live, view=deepcopy(view), deadline=live.prep_deadline(),
+    return SimpleNamespace(live=live, view=deepcopy(view), deadline=live.prep_deadline(), previous=previous,
                            seq=sc.seq+1, sc=sc, turn=backend.turn, counts=backend.counts.copy(),
                            benched=set(backend.benched), fielded=set(backend.fielded))
 
@@ -251,7 +283,72 @@ def _quote_matches(row, detail):
             and round(final,1) == final and final-quoted <= preview-issued+.1051)
 
 
-def valid_record(row, device, *, strict=True):
+def _complete(own, index, benched):
+    hand = [p["uid"] for p in own["hand"] if p and p["kind"]=="chess"]
+    return (isinstance(benched, list) and sorted(set(benched)) == benched
+            and all(type(v) is int and v > 0 for v in benched) and set(benched) <= set(hand)
+            and [r["act"]["uid"] for r in index] == [v for v in hand if v not in benched])
+
+
+def _sale_link(prev, view, window, index, benched, *, catalog):
+    """Require an actual removal and the next fund observation, not the estimated credit alone."""
+    try:
+        if not prev or window.get("category") != "buy":
+            return None
+        old, own = prev["state"]["self"], view["self"]
+        rnd, stage = view["match"]["round"], view["match"]["stageId"]
+        sale, gate, paid = prev["replacementWindow"], prev["removalClock"], prev["result"]
+        quote, uid, cap = sale["fundedPurchase"], sale["uid"], old["deployCap"]
+        slot, cid, price = window["slot"], window["id"], window["price"]
+        sold, = [p for p in old["board"] if p["uid"] == uid]
+        if (prev["decision"] != "prep" or not isinstance(prev["commandId"], str) or not prev["commandId"]
+                or prev.get("error") or paid.get("alreadyTracked") or paid.get("action","sell") != "sell"
+                or prev["command"] != dict(name="sell", uid=uid)
+                or prev["alphaArk"]["action"] != dict(kind="sell", uid=uid)
+                or prev["alphaArk"]["ok"] is not True or prev.get("decisionSource")
+                or prev["state"]["config"]["modeId"] != view["config"]["modeId"]
+                or old["bandId"] != own["bandId"] or old["deployField"] != "normal"
+                or prev["state"]["match"]["stageId"] != stage or paid["stageId"] != stage
+                or gate["node"] != "Board.ClickSell" or gate["afterSec"] != sale["afterSec"]
+                or not all(type(n) is int and n > 0 for n in (uid, cap, rnd, gate["actionId"], paid["price"]))
+                or not all(type(n) is int and n == rnd for n in (prev["round"], gate["round"],
+                       prev["state"]["match"]["round"], paid["before"]["round"], paid["after"]["round"]))
+                or sale["source"] != "sell" or sale["spare"] is not True or sale["readySec"] != 12
+                or sale["buySec"] != round(window["reserveSec"]-12,1)
+                or sale["afterSec"] != round(13+sale["moveSec"]+sale["buySec"],1)
+                or not 1 < cap <= 12 or not cap == old["deployCount"] == sale["count"] == sale["cap"] == own["deployCap"]
+                or own["deployCount"] != cap-1 or old["canReady"] is not True or own["canReady"] is not True):
+            return None
+        if (paid["name"] != catalog["chess"][sold["id"]]["name"]
+                or sold["kind"] != "chess" or sold.get("items") or paid.get("submitted", True) is not True
+                or (sold["row"],sold["col"]) != (paid["row"],paid["col"])
+                or [p for p in old["board"] if p["uid"] != uid] != own["board"]
+                or any(old[k] != own[k] for k in ("hand","temp"))
+                or sum(p["kind"]=="chess" for p in own["board"]) != cap-1
+                or any(p and p["uid"] == uid for p in own["hand"] + own["temp"])
+                or not all(type(n) is int for n in (old["funds"],paid["before"]["funds"],paid["after"]["funds"]))
+                or not 0 <= old["funds"] < price or _offer(own,slot) != (cid,price,own["funds"])
+                or paid["before"]["funds"] != old["funds"] or paid["after"]["funds"] != own["funds"]
+                or own["funds"] != old["funds"] + paid["price"]
+                or old["shop"]["level"] != own["shop"]["level"]
+                or old["shop"]["slots"][slot] != own["shop"]["slots"][slot]
+                or quote != dict(slot=slot,id=cid,price=price,funds=old["funds"],credit=paid["price"],
+                                 reserveSec=window["reserveSec"])):
+            return None
+        if not _complete(own,index,benched):
+            return None
+        return dict(commandId=prev["commandId"],uid=uid,actionId=gate["actionId"],benched=benched)
+    except (TypeError, ValueError, KeyError, AttributeError, IndexError):
+        return None
+
+
+def _chain_limit(buy, move):
+    # Buy and deployment each include the same 12s ready floor. After the buy
+    # the rack is open, so include the existing close-to-press allowance.
+    return round(buy - 12 + move + 2.2, 1)
+
+
+def valid_record(row, device, *, strict=True, previous=None):
     """Reconcile one fallback against the recorded hand, target and budget."""
     from desktop_shop_field import field_candidate
     try:
@@ -273,6 +370,13 @@ def valid_record(row, device, *, strict=True):
                        or any(k in result for k in ("candidateGuard","openingGuard","squad10","shopField","fieldBackup"))
                        or not _targets(row["state"], detail["index"])):
             return False
+        limit = window["reserveSec"]
+        if "afterSale" in detail:
+            sale = detail["afterSale"]
+            if (not strict or key != "fillBeforeBuy" or not sale or sale["commandId"] == row["commandId"]
+                    or sale != _sale_link(previous,row["state"],window,detail["index"],sale["benched"],catalog=_catalog())):
+                return False
+            limit = _chain_limit(limit, move)
         alt = dict(detail, action=action, probability=result["probability"])
         field_candidate(SimpleNamespace(benched=set(),fielded=set()),own,
                         dict(result,probability=detail["originalProbability"]),alt)
@@ -281,7 +385,7 @@ def valid_record(row, device, *, strict=True):
                 and type(seconds) in (int,float) and isfinite(seconds)
                 and type(move) in (int,float) and move >= (17.2 if device=="pc" else 16.5)
                 and type(detail.get("bufferSec",1)) in (int,float) and detail.get("bufferSec",1) in (1,2.2)
-                and move + detail.get("bufferSec",1) <= seconds <= window["reserveSec"]
+                and move + detail.get("bufferSec",1) <= seconds <= limit
                 and 0 < row["timeLeftSec"] <= seconds+.006
                 and window["count"] == own["deployCount"] < own["deployCap"] == window["cap"]
                 and _window_ok(own, original, window, device, strict)
@@ -332,8 +436,24 @@ def choose(plan, view, result):
                                reserveSec=limit,category=clock._pending[1],price=offer[1],id=offer[0])
         return limit, clock.last_replacement
     limit, window = preview(original)
-    if not window or window.get("spare") is False or seconds > limit:
+    if not window or window.get("spare") is False:
         return result
+    sale = None
+    previous = getattr(plan, "previous", None)
+    if previous and original["kind"] == "buy" and window["category"] == "buy":
+        if not _complete(own, alt.get("index") or [], sorted(plan.benched)):
+            return result
+    if seconds > limit:
+        if (not previous or original["kind"] != "buy" or window["category"] != "buy"
+                or live.state.pending_action is not None or live.observed["self"]["funds"] != own["funds"]):
+            return result
+        sale = _sale_link(previous, view, window, alt.get("index"), sorted(plan.benched),catalog=live.gd.raw)
+        if not sale:
+            return result
+        # Skip changing the purchase when there is room for both actions.
+        leg = max(live.clock._reserve_for("move", False), 17.2 if live.guard.pc else 16.5)
+        if seconds > _chain_limit(limit,leg):
+            return result
     candidate = field_candidate(plan, own, result, alt)
     if not _ranking(alt.get("index"),candidate,alt["probability"],result["count"],
                     dict(alt,original=original,originalProbability=result["probability"]), own):
@@ -344,6 +464,8 @@ def choose(plan, view, result):
             raise RuntimeError("备选部署包含本轮已撤下的干员")
         field_source(live, own, act["uid"], act["to"])
     cost, _ = preview(candidate)
+    if sale:
+        limit = _chain_limit(limit,cost)
     live.guard.check()
     left = deadline - perf_counter()
     # Collapsing the shop took up to 1.989 s to the hand press in the
@@ -354,6 +476,8 @@ def choose(plan, view, result):
     detail = dict(original=original, originalProbability=result["probability"], leftSec=round(left, 4),
                   originalIndex=alt["originalIndex"], selectedIndex=alt["selectedIndex"], fields=alt["fields"],
                   moveSec=cost, bufferSec=buffer, window=window, index=alt["index"])
+    if sale:
+        detail["afterSale"] = sale
     prior = live.clock._pending
     if prior and prior[:2] == (live.state.round, "move") and prior[2] > left:
         detail["priorMoveLeftSec"] = prior[2]

@@ -810,6 +810,7 @@ class DesktopLive(PrepLink):
             self.reverse.receipt(self,row)
         if self.clock is not None:
             self.clock.observe(row)
+            desktop_replacement.observe(self, row)
         self.report.observe(row)
         if getattr(self, "_supply_observation", None) is not None:
             from desktop_mumu_supply_view import take_observation

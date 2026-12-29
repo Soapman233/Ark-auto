@@ -158,6 +158,10 @@ class JointReview(unittest.TestCase):
         with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
             self.check_current_review("v0.7.5")
 
+    def test_080_current_series(self):
+        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
+            self.check_current_review("v0.8.0")
+
     def test_079_current_series(self):
         with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
             self.check_current_review("v0.7.9")
@@ -286,6 +290,29 @@ class JointReview(unittest.TestCase):
                     self.assertEqual([f["session"] for f in result["failures"]], NAMES[1:2])
                     self.assertIn("readySequence", result["failures"][0]["flags"])
 
+    def check_exit(self, root, version, build):
+        path = root/NAMES[1]/"worker-exit.json"
+        request = path.parent/"request.json"
+        good, req = path.read_bytes(), request.read_bytes()
+        item = json.loads(good)
+        for change in (None, {}, dict(item, session=NAMES[0]), dict(item, pid=item["pid"]+1),
+                       dict(item, pid=True), dict(item, extra=1), dict(item, exitCode=False),
+                       dict(item, exitCode=0.0), dict(item, exitCode=-1073741819),
+                       dict(item, exitCode=2), dict(item, exitCode=None), "downgrade"):
+            with self.subTest(change=change):
+                if change is None:
+                    path.unlink()
+                elif change == "downgrade":
+                    request.write_text(json.dumps(dict(json.loads(req), workerExitRequired=False)), encoding="utf8")
+                else:
+                    path.write_text(json.dumps(change), encoding="utf8")
+                result = progress.assess(root, version, build, check_entry=True)
+                self.assertFalse(result["reviewCandidate"])
+                self.assertEqual(result["lastSessions"], NAMES[2:])
+                self.assertIn("workerExit", result["failures"][0]["flags"])
+                path.write_bytes(good)
+                request.write_bytes(req)
+
     def check_current_review(self, version):
         release = tuple(map(int, version.removeprefix("v").split(".")))
         with TemporaryDirectory() as tmp, patch.object(fixture, "MULTI", "mode_multi_funny"):
@@ -301,8 +328,13 @@ class JointReview(unittest.TestCase):
                 if release >= (0, 7, 4):
                     import desktop_alpha as models
                     request.update(alphaModel=models.DEFAULT, alphaModelSha256=models.HASHES[models.DEFAULT])
+                if release >= (0, 8, 0):
+                    request["workerExitRequired"] = True
                 (folder/"request.json").write_text(json.dumps(request), encoding="utf8")
                 status = json.loads((folder/"status.json").read_bytes())
+                if release >= (0, 8, 0):
+                    (folder/"worker-exit.json").write_text(
+                        json.dumps(dict(session=name, pid=status["pid"], exitCode=0)), encoding="utf8")
                 status.update(clientVersion=version, buildId=build, modeId=fixture.MULTI, supplyPicks=0,
                               supplyHandoffs=0, minReadyMarginSec=2.5)
                 if release >= (0, 7, 4):
@@ -355,6 +387,8 @@ class JointReview(unittest.TestCase):
             clean = progress.assess(root, version, build, check_entry=True)
             self.assertTrue(clean["reviewCandidate"], clean)
             self.assertEqual(clean["readySummary"]["leastMargin"]["marginSec"], 2.5)
+            if release >= (0, 8, 0):
+                self.check_exit(root, version, build)
             if release >= (0, 7, 6):
                 return self.check_dispatch(root, version, build)
             if release >= (0, 7, 4):

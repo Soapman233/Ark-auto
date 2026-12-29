@@ -125,7 +125,7 @@ def trace_advantage(rewards, values, rounds, openings, decay=.975):
     return np.clip((advantage - advantage.mean()) / max(1e-6, advantage.std()), -3, 3)
 
 
-def fit(root, device, grouped=False, temporal=False, *, adaptation=None):
+def fit(root, device, grouped=False, temporal=False, *, adaptation=None, rate=0.000035):
     sys.path.insert(0, str(coop.SOURCE / "training/econ/full/attn"))
     import numpy as np
     import torch
@@ -156,7 +156,7 @@ def fit(root, device, grouped=False, temporal=False, *, adaptation=None):
     for name, param in net.named_parameters():
         param.requires_grad_(name.startswith(("qmlp.", "qln.", "out.", "ctemb.", "ldyn.", "xattn.")))
     trainable = [p for p in net.parameters() if p.requires_grad]
-    optim = torch.optim.AdamW(trainable, lr=0.000035, weight_decay=0.0)
+    optim = torch.optim.AdamW(trainable, lr=rate, weight_decay=0.0)
     traces, games, values = [], [], []
     seeds = []
     source = adaptation.source if adaptation else root.parent if grouped or temporal else root

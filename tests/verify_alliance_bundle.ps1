@@ -1,9 +1,9 @@
 # Validate the exact single-file release using an isolated offline extraction.
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$name='ArkAuto-Joint079-Alliance13-win-x64'
+$name='ArkAuto-Joint080-Alliance13-win-x64'
 $exe="$root/dist/$name.exe"
-$replaysDir="$root/runs/desktop/assessment079"
+$replaysDir="$root/runs/desktop/assessment080"
 $output="$replaysDir/bundle"
 $null=New-Item -ItemType Directory -Path $output -Force
 $check=New-Item -ItemType Directory -Path "$root/.runtime/verify-alliance-$([guid]::NewGuid().ToString('N'))"
@@ -23,7 +23,7 @@ try {
     $transport=@(& "$PSScriptRoot/verify_stop_channel.ps1" -App $dir)
     $delivery=& "$PSScriptRoot/verify_stop_delivery.ps1" | ConvertFrom-Json
     if ($transport.Count -ne 6 -or @($transport | Where-Object result -eq 'stopped').Count -ne 4 -or
-        @($transport | Where-Object result -eq 'unavailable').Count -ne 2 -or $delivery.checks -lt 132) {
+        @($transport | Where-Object result -eq 'unavailable').Count -ne 2 -or $delivery.checks -lt 163) {
         throw 'Missing independent stop evidence'
     }
     [ordered]@{events=$transport;controller=$delivery} | ConvertTo-Json -Depth 7 |
@@ -51,7 +51,7 @@ try {
         $modules.Name -notcontains 'desktop_final_guard.py' -or
         $modules.Name -notcontains 'desktop_reverse.py' -or
         $modules.Name -notcontains 'desktop_tactic_clock.py' -or
-        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.7.9') {throw 'Wrong build or missing recovery module'}
+        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.8.0') {throw 'Wrong build or missing recovery module'}
     foreach ($module in 'control','supply_capture','supply_review','supply_scene','shop_gate','shop_window','shop_field','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
                         'ready_dispatch','tactic_dispatch','round_order','obstruction','task_stop','replacement','spectator','policy_receipt','stop_channel','sale_guard',
                         'mumu_supply_view','mumu_supply_policy','phase_watch') {
@@ -86,7 +86,7 @@ try {
         'alpha','alpha_policy --policy','lifecycle','elite_guard','reverse_funds','course_worker --native-deployment',
         'supply_capture','supply_capture --replay','supply_review','supply_review --replay','supply_review --timeline','shop_gate','hand_scan','hand_scan --replay','shop_recovery','shop_guard62',
         'roster_window','shop_copy','ready_deadline','opening','opening --frames',
-        'replacement','replacement_receipt','stop_channel','replacement_field','purchase_field','supply_identity','move_deadline','core_availability','spectator','sale_guard','sale_evidence','supply_provenance',
+        'replacement','replacement_receipt','policy_integrity','stop_channel','replacement_field','purchase_field','supply_identity','move_deadline','core_availability','spectator','sale_guard','sale_evidence','supply_provenance',
         'phase_watch','phase_watch --frames','mumu_supply_view','mumu_supply_view --frames',
         'supply_attach','supply_attach --replay',
         'mumu_supply_policy','mumu_supply_policy --policy',

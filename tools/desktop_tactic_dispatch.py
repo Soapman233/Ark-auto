@@ -1,7 +1,110 @@
 """Validate the interval from a joint tactic recognition to its actual dispatch."""
+from datetime import datetime
+import json
 from math import isfinite
+import re
 from desktop_ready_dispatch import Dispatch, _id
 from desktop_tactic_clock import FLOORS, STEPS
+
+
+class TacticReceipts:
+    """Bind the two actual clicks to same-process Maa recognition, start and completion."""
+
+    def __init__(self, zone):
+        self.zone = zone
+        self.rows = {}
+        self.failed = False
+
+    def observe(self, line, path):
+        # Caller has already checked the PID. Keep file-local order even when
+        # multiple notifications share a millisecond, including rotated logs.
+        if self.failed or not (b'Desktop.TacticPick' in line or b'Desktop.TacticConfirm' in line):
+            return
+        try:
+            if b"[msg=Node.Recognition.Succeeded]" in line:
+                phase = "recognition"
+            elif b"[msg=Node.Action.Starting]" in line:
+                phase = "start"
+            elif b"PipelineTask node done [result=" in line:
+                phase = "done"
+            elif b"::run_action]" in line and b"[result=" in line:
+                phase = "click"
+            else:
+                return
+            owner = None
+            if phase == "done":
+                raw, suffix = line.split(b"[result=", 1)[1].rsplit(b"] [task_id_=", 1)
+                suffix = suffix.rstrip()
+                if not re.fullmatch(rb"[1-9][0-9]*\]", suffix):
+                    raise ValueError("Missing task owner")
+                owner = int(suffix[:-1])
+            else:
+                prefix, raw = line.rstrip().split(b"[result=" if phase == "click" else b"[details=", 1)
+                if not raw.endswith(b"]"):
+                    raise ValueError("Incomplete tactic record")
+                raw = raw[:-1]
+            node = json.loads(raw)
+            if node["name"] not in STEPS[1:]:
+                return
+            if phase == "click" and (re.findall(rb"\[data\.repeat=([^\]]*)\]", prefix) != [b"1"]
+                                     or re.findall(rb"\[i=([^\]]*)\]", prefix) not in ([], [b"0"])):
+                raise ValueError("Repeated tactic")
+            key = phase, node["reco_id" if phase == "recognition" else "action_id"]
+            if not _id(key[1]) or key in self.rows:
+                raise ValueError("Bad tactic identity")
+            at = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=self.zone).timestamp()
+            self.rows[key] = (at, path, len(self.rows), node, owner)
+        except (IndexError, KeyError, TypeError, ValueError, OverflowError):
+            self.failed = True
+
+    def valid(self, events):
+        """The audit has already projected Starting task and recognition IDs onto run_action."""
+        if self.failed:
+            return False
+        try:
+            clicks = sorted(((at, e) for at, e in events if e["name"] in STEPS[1:]),
+                            key=lambda pair: (pair[0], pair[1]["action_id"]))
+            if len(clicks) % 2 or len(self.rows) != 4 * len(clicks):
+                return False
+            remaining = self.rows.copy()
+            last, order, node_ids = None, {}, set()
+            for i, (at, event) in enumerate(clicks):
+                aid, rid, task = event["action_id"], event["reco_id"], event["task_id"]
+                name = STEPS[1 + i % 2]
+                if event["name"] != name or not all(map(_id, (aid, rid, task))):
+                    return False
+                if i % 2 and task != clicks[i-1][1]["task_id"]:
+                    return False
+                parts = []
+                for phase in ("recognition", "start", "click", "done"):
+                    stamp, path, number, row, owner = remaining.pop((phase, rid if phase == "recognition" else aid))
+                    if (last is not None and stamp < last or number <= order.get(path, -1)
+                            or row["name"] != name or phase == "click" and stamp != at):
+                        return False
+                    last, order[path] = stamp, number
+                    for key, value in (("action_id", aid), ("reco_id", rid), ("task_id", task)):
+                        if key in row and (not _id(row[key]) or row[key] != value):
+                            return False
+                    parts.append(row)
+                reco, start, action, done = parts
+                parent = start["parent"]
+                nid = done["node_id"]
+                if (owner != task or done["completed"] is not True or not _id(nid) or nid in node_ids
+                        or parent["kind"] != "node" or not _id(parent["id"]) or parent["id"] != nid
+                        or done["reco_id"] != rid or start["reco_id"] != rid or start["task_id"] != task
+                        or reco["task_id"] != task or action["action"] != "Click" or action["success"] is not True
+                        or reco.get("parent_task_id", 0) != start.get("parent_task_id", 0)
+                        or reco.get("context_id") != start.get("context_id")):
+                    return False
+                node_ids.add(nid)
+                if "reco_details" in reco:
+                    detail = reco["reco_details"]
+                    if (detail["name"] != name or not _id(detail["reco_id"]) or detail["reco_id"] != rid
+                            or detail["box"] != action["box"]):
+                        return False
+            return not remaining
+        except (IndexError, KeyError, TypeError, ValueError):
+            return False
 
 
 def valid_inputs(proof, events=None):

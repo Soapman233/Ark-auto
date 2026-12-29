@@ -140,6 +140,8 @@ public partial class Shell
         if(!Exited(s))return ("","",false);
         const string review="请核对游戏画面和「运行记录」，勿重复操作。";
         const string read=" 如需重新接管，请先在本局整备页点「读取本局」核对。";
+        if(ReportFlag(s,"exitUnconfirmed"))
+            return ("待核对","控制进程退出异常或缺少正常退出记录。"+review,false);
         if(Unverified(s))return ("待核对","无法核实本次任务的回执。"+review,false);
         var state=ReportText(s,"state");
         var reason=ReportText(s,"message");

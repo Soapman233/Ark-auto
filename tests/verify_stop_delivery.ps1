@@ -26,7 +26,7 @@ function Get-DeliveryMembers([string]$File,[string]$Class,[string[]]$Names){
         $selected
     }
 }
-$control=Get-DeliveryMembers 'Controller.cs' Controller Read,Restore,Stop,Status,History
+$control=Get-DeliveryMembers 'Controller.cs' Controller Read,Restore,Stop,Status,History,RecordExit,CheckExit
 $recovery=Get-DeliveryMembers 'Recovery.cs' Recovery CheckSession,CheckHistory,Marker,Sessions,Restore,Interrupt,Reconcile
 $view=Get-DeliveryMembers 'Shell.xaml.cs' Shell Val,Words,Id,Buttons,WindowClosing,UpdateStatus,ReverseMetrics,SessionMetrics
 $notice=Get-DeliveryMembers 'RecoveryNotice.cs' Shell '*'
@@ -83,10 +83,11 @@ static class Scenario {
 static class MemoryFiles {
     public static readonly Dictionary<string,string> Data=new();
     public static int Attempts,RecoveryFailures;
-    public static bool FileOk,Denied;
+    public static bool FileOk,Denied,ExitWriteDenied;
     public static void Reset(string? state="running",bool prior=false) {
-        Data.Clear(); Attempts=RecoveryFailures=0; FileOk=Denied=false;
+        Data.Clear(); Attempts=RecoveryFailures=0; FileOk=Denied=ExitWriteDenied=false;
         var request=Receipt("starting");
+        request["workerExitRequired"]=true;
         request["ownerPid"]=17;
         Data[RequestPath]=request.ToJsonString();
         if(state!=null)Data[StatusPath]=Receipt(state).ToJsonString();
@@ -101,6 +102,8 @@ static class MemoryFiles {
                 if(Denied)throw new UnauthorizedAccessException("virtual denial");
                 throw new IOException("virtual write failure");
             }
+        } else if(p==Path.Combine(Folder,"worker-exit.json.tmp")){
+            if(ExitWriteDenied)throw new IOException("virtual exit write failure");
         } else if(p==StatusPath+".recover"){
             if(RecoveryFailures>0){RecoveryFailures--;throw new IOException("virtual recovery failure");}
         } else throw new InvalidOperationException("Unexpected virtual write");
@@ -124,6 +127,7 @@ static class AlphaModel {
     public static string Summary(JsonNode s)=>"";
 }
 class FakeWorker {
+    public int Id=>19;
     public bool HasExited;
     public int ExitCode;
     public bool Disposed;
@@ -135,7 +139,7 @@ class Controller {
     string runs=Runs;
     string RunDir=>Folder;
     object? verified,pendingCapture=new();
-    bool stopping,stopWriteUnconfirmed,briefing,launching;
+    bool stopping,stopWriteUnconfirmed,exitWriteFailed,briefing,launching;
     public bool ChannelOk;
     public int Signals,Closes;
     public bool HasCapture=>pendingCapture!=null;
@@ -360,7 +364,39 @@ public class Shell {
         var s=new Controller().Poll();
         Check("worker-cannot-claim-delivery",!s.ContainsKey("stopSent")&&!s.ContainsKey("stopWriteUnconfirmed"));
     }
+    static void ExitWitness(){
+        string exit=Path.Combine(Folder,"worker-exit.json");
+        foreach(var final in new[]{"done","stopped"})foreach(int code in new[]{2,-1073741819,0}){
+            MemoryFiles.Reset();
+            var ui=StartFixture();
+            var row=Receipt(final);
+            if(final=="done")row["outcome"]="completed";
+            string original=MemoryFiles.Data[StatusPath]=row.ToJsonString();
+            MemoryFiles.ExitWriteDenied=code==0;
+            // The process event may consume the first status before the UI poll.
+            ui.control.Exit(code);
+            var first=ui.control.Poll();
+            ui.UpdateStatus().GetAwaiter().GetResult();
+            string name=$"exit/{final}/{code}";
+            Check(name+"/no-settlement",Yes(first,"exitUnconfirmed")&&ui.lamp=="待核对"&&ui.settlements==0);
+            Check(name+"/history",Yes(ui.control.Record(),"unverified")&&Yes(Restart(),"unverified"));
+            Check(name+"/worker-intact",MemoryFiles.Data[StatusPath]==original);
+            Check(name+"/code",code==0?!MemoryFiles.Exists(exit):
+                JsonNode.Parse(MemoryFiles.Data[exit])!["exitCode"]!.GetValue<int>()==code);
+        }
+        MemoryFiles.Reset("done");
+        foreach(string bad in new[]{"{}", "[]","not-json",
+            new JsonObject{["session"]="other",["pid"]=19,["exitCode"]=0}.ToJsonString(),
+            new JsonObject{["session"]=Session,["pid"]=20,["exitCode"]=0}.ToJsonString(),
+            new JsonObject{["session"]=Session,["pid"]=19,["exitCode"]=false}.ToJsonString()}){
+            MemoryFiles.Data[exit]=bad;
+            Check("exit/malformed/"+bad,Yes(Restart(),"unverified"));
+        }
+        MemoryFiles.Data[RequestPath]=Receipt("starting").ToJsonString();
+        Check("exit/legacy-history",!Yes(Restart(),"unverified"));
+    }
     public static string[] Run(){
+        ExitWitness();
         foreach(bool channel in new[]{false,true})foreach(bool file in new[]{false,true})Transports(channel,file);
         foreach(var mode in new[]{"normal","warmup","lesson"})Retry(mode);
         foreach(bool sent in new[]{false,true}){

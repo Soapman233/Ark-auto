@@ -97,6 +97,7 @@ class Chained(Tempo):
         run.usable = (run.ct < len(COST)) & ~((run.ct == 2) & (run.cI != 0))
         costs = np.full(256, np.inf)
         costs[:len(COST)] = COST
+        commitments = self.commitments(run, costs) if hasattr(self, "commitments") else None
         for g in run.games[::4]:
             current = 0
             for i in range(g["start"], g["start"] + g["n"]):
@@ -113,7 +114,8 @@ class Chained(Tempo):
                 choices = run.ct[lo:hi]
                 reserve = 26 if rnd >= 14 else 12
                 allowed = run.usable[lo:hi]
-                allowed &= costs[choices] + reserve <= left
+                required = costs[choices] if commitments is None else commitments[lo:hi]
+                allowed &= required + reserve <= left
                 if left < reserve + 7 and 0 in choices:
                     allowed &= choices == 0
                 if not run.usable[chosen[i]]:

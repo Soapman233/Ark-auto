@@ -198,6 +198,35 @@ def build():
         fact('多人 终极模拟 二本谢叙 贾维 角峰 金色 核心 出售 撤下',
              '贾维 12 对同开局，保护场上唯一金色核心、同回合重复提卖就结束整备，主线 8→6，隐藏战 4→2，成型均为 0。'
              '重复提卖触发了 31 次提前结束。需跟踪撤下后的同一张手牌，并把是否出售和是否就绪分开评估。',protected)
+    clock=ROOT/'runs/desktop/assessment080'
+    holdout=clock/'holdout/summary.json'
+    blind=clock/'clock-policy/blind/report.json'
+    if holdout.is_file() and blind.is_file():
+        assert checksum(holdout)=='3c05a665fe3d0fd2e125720f0411fa95b9e4c747800e3761e63596f28b26f02a'
+        assert checksum(blind)=='4333915ade48074eacd1d325c7e9b36cd08e3d5cd30f3df966e4c790885f3d2c'
+        study=get(holdout)
+        assert len({p['seed'] for p in study['pairs']})==64
+        assert [[a[k] for k in ('n','main','hidden','formed')] for c in study['cohorts']
+                for a in (c['baseline'],c['candidate'])]==[[52,41,20,5],[52,40,25,5],[12,7,3,0],[12,8,3,0]]
+        assert get(blind)['gate'] is False
+        fact('多人 终极模拟 13 流派 二本谢叙 限时 成型 clock-1',
+             '同一预算下，13 流派各 4 对，0.3.2 到 clock-1 主线 41→40、隐藏战 20→25、终局成型均为 5。'
+             '另 12 对谢叙主线 7→8，但两边都没有成型。主线与阵容达成须分开记录。',holdout)
+        fact('多人 终极模拟 GPU 训练 clock-1 主线 隐藏战',
+             '不限时 192 对独立模拟里，clock-1 主线 190 胜，隐藏战 189 胜。0.3.2 分别为 192 和 190 胜。'
+             '贡献差区间跨零，限时组的隐藏战改善不足以替换基线。',blind)
+    queue=clock/'queue/baseline/27.json'
+    guarded=clock/'queue-guard/baseline/27.json'
+    if queue.is_file() and guarded.is_file():
+        assert checksum(queue)=='4ffd74b9ce66e2bf4f579d7e68e4f2501965cb6ad99dea9f68aa9f4f77e5780c'
+        assert checksum(guarded)=='0f42b8e89c0b84f0f0c8253b14c0147605c1da9d2b3195982398961751c160fc'
+        old,new=get(queue)['trace'],get(guarded)['trace']
+        assert old[:144]==new[:144] and old[144]['queueCheck']['waiting']
+        assert [r['selected']['kind'] for r in old[144:146]]==['sell','offer']
+        assert new[144]['queueCheck']['stop'] and new[144]['selected']['kind']=='end'
+        fact('多人 终极模拟 帕拉斯助力 卖出 满手 腾格 排队 必选奖励',
+             '第 13 轮余 19.777 秒，手牌已满且奖励等空位。卖牌花 6.2 秒、必选奖励再花 5.9 秒，挤占就绪预留 4.323 秒。'
+             '模拟中按卖出前的等待状态预留领奖时间就能避开这次越线，但两条路线都未通关。仅一例，不按干员名禁售。',guarded)
     lessons=[]
     skills={s['id'] for s in ops['skills']}
     for s in ops['skills']:

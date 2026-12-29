@@ -1,4 +1,5 @@
 """Sale and redeployment budgets, synthetic same-turn choices only."""
+from copy import deepcopy
 import os
 from pathlib import Path
 import sys
@@ -9,6 +10,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT",ROOT))/"tools"),str(ROOT/"tests")]
 from desktop_replacement import _original, _quote_matches, _ranking, _resolved, undo_count
+import desktop_replacement as fill
 from desktop_resolution import JointClock
 from test_desktop_roster_window import roster, Offline, piece, Prediction
 
@@ -49,6 +51,72 @@ def sale_window(live):
 
 
 class ReplacementTests(unittest.TestCase):
+    def after_sale(self, pc=False):
+        live, own = store(pc)
+        own.update(deployField="normal",bandId="band",hand=[piece(3),piece(4),piece(5),None])
+        live.sc = object()
+        live.state.actions = 10
+        sale = sale_window(live)
+        view = dict(config=dict(modeId="mode_multi_funny"),match=dict(stageId="map",round=7),self=own)
+        prev = dict(state=deepcopy(view), decision="prep", commandId="first", round=7,
+                    command=dict(name="sell",uid=2),alphaArk=dict(ok=True,action=dict(kind="sell",uid=2)),
+                    replacementWindow=sale,removalClock=dict(node="Board.ClickSell",actionId=1,round=7,
+                                                            afterSec=sale["afterSec"]),
+                    result=dict(estimated=True,name="sold",stageId="map",row=7,col=2,price=2,
+                                before=dict(round=7,funds=3),after=dict(round=7,funds=5)))
+        own.update(deployCount=1,board=[piece(1)],funds=5)
+        window = dict(source="buy",category="buy",slot=1,id="new",price=5,reserveSec=24.1)
+        index = [dict(act=dict(uid=u)) for u in (3,5)]
+        catalog = dict(chess={"unit_2":dict(name="sold")})
+        def link():
+            return fill._sale_link(prev,view,window,index,[4],catalog=catalog)
+        return live, prev, view, window, index, link
+
+    def test_funded_sale_preserves_move_budget_and_candidate_order(self):
+        for pc in (True,False):
+            live, prev, view, window, index, link = self.after_sale(pc)
+            self.assertEqual(link(),dict(commandId="first",uid=2,actionId=1,benched=[4]))
+            self.assertEqual(fill._chain_limit(24.1,17.2 if pc else 16.5),31.5 if pc else 30.8)
+            self.assertEqual(fill._chain_limit(26.1,20.0),36.3)
+            index.reverse()
+            self.assertIsNone(link())
+            index.pop()
+            self.assertIsNone(link())
+
+    def test_funded_sale_requires_same_receipt_ledger_and_purchase(self):
+        for field, value in (("name","other"),("submitted",False),("price",True),("row",8),("col",1),
+                             ("alreadyTracked",True),("stageId","other"),("after",dict(round=7,funds=4))):
+            with self.subTest(field=field):
+                _, prev, _, _, _, link = self.after_sale()
+                prev["result"][field]=value
+                self.assertIsNone(link())
+        for defect in ("funds","slot","merge","clock","receipt","secondGap","round","wrongSale","changedHand"):
+            with self.subTest(defect=defect):
+                _,prev,view,window,_,link=self.after_sale()
+                if defect=="funds":view["self"]["funds"]=6
+                if defect=="slot":view["self"]["shop"]["slots"][1]["price"]=4
+                if defect=="merge":window["category"]="buy+merge"
+                if defect=="clock":prev["removalClock"]["actionId"]=False
+                if defect=="receipt":prev.pop("result")
+                if defect=="secondGap":view["self"]["deployCount"]=0
+                if defect=="round":view["match"]["round"]=8
+                if defect=="wrongSale":prev["command"]["uid"]=1
+                if defect=="changedHand":view["self"]["hand"][1]=None
+                self.assertIsNone(link())
+
+    def test_sale_proof_is_one_use_and_cannot_cross_session(self):
+        fill.observe(NS(),{})
+        for defect in (None,"round","game","actions","backend","state","sc","event"):
+            live,prev,*_=self.after_sale()
+            fill.observe(live,prev)
+            if defect in ("round","game","actions"):
+                setattr(live.state,defect,getattr(live.state,defect)+1)
+            if defect in ("backend","state","sc"):
+                setattr(live,defect,deepcopy(getattr(live,defect)))
+            if defect=="event":fill.observe(live,dict(decision="stop"))
+            self.assertEqual(fill._previous_sale(live),prev if defect is None else None)
+            self.assertIsNone(fill._previous_sale(live))
+
     def price(self, c, own, uid=2, boss=False):
         return c.reserve(dict(name="sell", uid=uid), 60, rnd=14 if boss else 7, boss=boss, view=dict(self=own))
 
