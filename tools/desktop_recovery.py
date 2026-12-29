@@ -879,10 +879,15 @@ def _install_ready(flow, guard):
                     # receipt() still requires actual, ordered native nodes.
                     if hud_seconds and (not verified or verified[0] != argv.task_detail.task_id):
                         raise RuntimeError("多人就绪任务已变化，已停止输入")
-                    if len(hud_seconds) == 2:
+                    if confirming:
                         if (prompt_used or prep_started is not None
-                                or not 0 <= perf_counter()-verified[1] <= desktop_ready.PROMPT_MAX_SEC
-                                or not flow.Frame(context, argv.image).hit("Battle.ReadyPrompt")):
+                                or not 0 <= perf_counter()-verified[1] <= desktop_ready.PROMPT_MAX_SEC):
+                            raise RuntimeError("未核实本次就绪确认框，已停止输入")
+                        # A visible different round can never use the dimmed
+                        # prompt fallback. Reject before any further OCR.
+                        if result is not None and result.detail.get("readyRound") != expected:
+                            raise RuntimeError("Ready round changed or unreadable")
+                        if not flow.Frame(context, argv.image).hit("Battle.ReadyPrompt"):
                             raise RuntimeError("未核实本次就绪确认框，已停止输入")
                         _joint_mode(flow.Frame(context, argv.image), mode)
                     else:

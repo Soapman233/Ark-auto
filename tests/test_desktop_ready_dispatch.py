@@ -1,5 +1,5 @@
 """Offline checks of final Ready authorization and native PC forwarding."""
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import json
 import os
 from pathlib import Path
@@ -111,6 +111,91 @@ class DispatchTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             with gate.watch(NS(screen_recognizers=NS(desktop_dispatch_required=True)), Mock(), Mock()):
                 self.fail("missing native sink")
+
+    def prompt(self, number, *, task=7, delay=.3, hits=(True,True), action_ok=True):
+        """Two HUDs, a prompt and a boundary. Simulate notifications, never an input."""
+        import desktop_ready as ready
+        import desktop_recovery as recovery
+        self.now=100.
+        nodes=[]
+        self.prompt_hits=Mock(side_effect=hits)
+        self.modes=[]
+        def analyze(_,argv):
+            value = number if argv.image=="prompt" else 3
+            return NS(detail=dict(readyRound=value)) if value is not None else None
+        nav=NS(expected_round=3,analyze=analyze,boss_timing=None)
+        def frame(_,image):
+            def hit(name):
+                if name=="Battle.ReadyPrompt":
+                    return self.prompt_hits()
+                return image=="terminal" and name=="Battle.InProgress"
+            return NS(label=image,hit=hit,text=lambda name,**kw:3 if name=="Round.Number" else image)
+        ctx=NS(get_node_data=lambda _:dict(next=[],repeat=1,pre_delay=0,
+               action=dict(type="Click",param=dict(target=gate.ONCE,target_offset=[0]*4))))
+        session=NS(resource=ctx,desktop_expected_ready=3,desktop_ready_mode="mode_multi_funny",
+                   desktop_ready_deadline=121.,_recognizers={"ArkNavigation":NS(active=nav)})
+        self.events=gate.Dispatch(lambda:session.desktop_ready_deadline, lambda:self.now, False)
+        def run(_,entry,options):
+            self.assertEqual(options[gate.CONFIRM]["all_of"],["Battle.ReadyPrompt","Battle.RememberRound"])
+            def see(kind,image,tid=7):
+                return nav.analyze(ctx,NS(custom_recognition_param=json.dumps(kind),image=image,
+                                          task_detail=NS(task_id=tid,nodes=nodes)))
+            for i,(name,image) in enumerate(((gate.ONCE,18),(gate.CLICK,17),(gate.CONFIRM,"prompt")),1):
+                self.now += delay if i==3 else .1
+                if i<3:
+                    see("preparation",image)
+                result=see("rememberRound",image,task if i==3 else 7)
+                if not result:
+                    self.assertTrue(see(recovery._READY_ABORT,image))
+                    return None
+                event=dict(name=name,task_id=7,action_id=i,reco_id=100+i)
+                for phase in (gate._RECO,gate._ACTION):
+                    self.events.on_event(ctx,phase,event)
+                self.assertIsNone(self.events.error)
+                nodes.append(NS(name=name,completed=True,recognition=NS(reco_id=100+i,detail=getattr(result,"detail",{})),
+                                action=NS(action_id=i,action="Click" if i>1 else "DoNothing",name=name,
+                                          success=action_ok or i!=2)))
+            self.assertTrue(see(ready.PROOF,"terminal"))
+            nodes.append(NS(name=ready.TERMINAL,completed=True))
+            return NS(nodes=nodes,finished=lambda name:name==ready.TERMINAL)
+        flow=NS(Frame=frame,integer=lambda x,*_:int(x),recognition_data=lambda r:[r.detail],run_task=run)
+        recovery._install_ready(flow,lambda:None)
+        with (patch.object(recovery,"perf_counter",lambda:self.now),
+              patch.object(recovery,"_joint_mode",lambda hud,_:self.modes.append(hud.label)),
+              patch.object(gate,"watch",return_value=nullcontext(self.events))):
+            try:
+                flow.run_task(NS(screen_recognizers=session),"Battle.ReadyBattle")
+            finally:
+                self.assertIs(nav.analyze,analyze)
+        return session.desktop_ready_proof
+
+    def test_visible_wrong_round_skips_only_remaining_prompt_reads(self):
+        for kwargs,reason in (({},"Ready round changed"),({"task":8},"任务已变化"),({"delay":2.1},"确认框")):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaisesRegex(RuntimeError,reason):
+                    self.prompt(4,**kwargs)
+                self.prompt_hits.assert_not_called()
+                self.assertEqual(self.modes,[18,17])
+                self.assertEqual(len(self.events.records),1)
+                self.assertIsNone(self.events.pending)
+
+    def test_same_round_and_obscured_prompts_keep_both_hud_readings(self):
+        for number,calls in ((3,1),(None,2)):
+            with self.subTest(visible=number is not None):
+                proof=self.prompt(number)
+                self.assertEqual(proof["hudSeconds"],[18,17])
+                self.assertTrue(proof["confirmedPrompt"])
+                self.assertEqual([x["actionId"] for x in proof["inputChecks"]],[2,3])
+                self.assertEqual(self.modes,[18,17,"prompt","terminal"])
+                self.assertEqual(self.prompt_hits.call_count,calls)
+
+    def test_dim_confirmation_cannot_reuse_prompt_or_failed_click(self):
+        for kw,n in ((dict(hits=(True,False)),2),(dict(action_ok=False),1)):
+            with self.subTest(kw=kw):
+                with self.assertRaisesRegex(RuntimeError,"Ready round changed"):
+                    self.prompt(None,**kw)
+                self.assertEqual(self.prompt_hits.call_count,n)
+                self.assertEqual(len(self.events.records),1)
 
 
 def native():

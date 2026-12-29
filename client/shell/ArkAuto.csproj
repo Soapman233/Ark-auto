@@ -9,7 +9,7 @@
     <RootNamespace>ArkAuto</RootNamespace>
     <ApplicationIcon>ark.ico</ApplicationIcon>
     <PlatformTarget>x64</PlatformTarget>
-    <Version>0.8.0</Version>
+    <Version>0.8.1</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>卫戍助手</Product>
     <Description>卫戍协议单局助手</Description>

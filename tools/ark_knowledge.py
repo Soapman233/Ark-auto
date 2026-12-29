@@ -227,6 +227,38 @@ def build():
         fact('多人 终极模拟 帕拉斯助力 卖出 满手 腾格 排队 必选奖励',
              '第 13 轮余 19.777 秒，手牌已满且奖励等空位。卖牌花 6.2 秒、必选奖励再花 5.9 秒，挤占就绪预留 4.323 秒。'
              '模拟中按卖出前的等待状态预留领奖时间就能避开这次越线，但两条路线都未通关。仅一例，不按干员名禁售。',guarded)
+    vision=ROOT/'runs/vision/joint081/verification.json'
+    if vision.is_file():
+        assert checksum(vision)=='fb3d63c8e031b07aa197e1e731fba3b5978638cf8a1122cd0be534c8f236af94'
+        score=get(vision)
+        first=score['first']
+        unique=first['distinct']
+        assert score['sameRecordings'] and not score['newCreators'] and not score['canClick']
+        assert (score['n'],first['correct'],score['replay']['correct'],unique['n'],unique['correct'])==(150,147,146,99,98)
+        assert score['counts']['waiting']==6 and sum(unique['confusion']['waiting'].values())==0
+        fact('多人 终极模拟 录像 错例复训 准备就绪 取消准备',
+             '同五段录像的新时间点上，首轮判对 147/150，第四轮 146/150。排除近似画面后首轮判对 98/99，'
+             '其中没有取消准备样本。拖动、选向时按钮仍可见，不能据此决定就绪或确认轮到本人。',vision)
+    waves=ROOT/'runs/vision/joint081/transition-review.json'
+    if waves.is_file():
+        assert checksum(waves)=='c788e3313268d744f21e263915e00ffd6d0ac62e4e022450fad0cc488bb8ee77'
+        scan=get(waves)
+        assert scan['sameRecordings'] and scan['offline'] and not scan['canClick']
+        all_starts=scan['allStarts']
+        assert (all_starts['n'],all_starts['scored'],all_starts['corrected']['falseBattle'],
+                all_starts['counter-color']['correct'])==(136,134,37,134)
+        fact('多人 终极模拟 录像 开始作战 转场 战斗 计数',
+             '按旧识别器选出 17 段开战片段，136 张中 2 张模糊。可判读的 134 张里，加查顶部斜杠和左侧暖色数字后，'
+             '提前认成战斗从 37 次降至 0 次。选择策略也有 2/3，不能单看斜杠。这批相邻帧只用于诊断。',waves)
+    roster=ROOT/'runs/desktop/assessment081/roster-review/summary.json'
+    if roster.is_file():
+        assert checksum(roster)=='48a0beda60256f05bae680001ab2d116f31d3c3dd34897617809abcdc2297da9'
+        review=get(roster)['special']
+        assert [review[k] for k in ('games','uids','coreSales','soldGold','soldBeforeBoard')]==[12,64,38,9,23]
+        assert [review['scores'][k] for k in ('main','hidden','ever','formed')]==[2,0,0,0]
+        fact('多人 终极模拟 二本谢叙 贾维 核心 出售 上场 成型',
+             '贾维 12 局限时离线模拟中主线 2 胜，隐藏战 0 胜，未成型。跟踪 64 个核心牌实例，卖出 38 张，'
+             '其中 9 张为金色、23 张此前未上场。需要在相同开局比较保留、上场与卖出后的结果。',roster)
     lessons=[]
     skills={s['id'] for s in ops['skills']}
     for s in ops['skills']:

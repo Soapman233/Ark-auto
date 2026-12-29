@@ -44,6 +44,7 @@ $fixture=@'
 #nullable enable
 using System;
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -55,7 +56,7 @@ using Directory=MemoryFiles;
 using static Scenario;
 
 static class Program {
-    public const string Version="v-test";
+    public const string Version="v0.8.1";
     public static string BuildId(string path)=>"test-build";
 }
 static class Scenario {
@@ -66,6 +67,7 @@ static class Scenario {
     public static string Prior=>Path.Combine(Folder,"prior-stop");
     public static string Marker=>Recovery.Marker(Root,"pc");
     public static string RequestPath=>Path.Combine(Folder,"request.json");
+    public static string ExitPath=>Path.Combine(Folder,"worker-exit.json");
     public static readonly List<string> Checks=new();
     public static void Check(string name,bool ok){
         if(!ok)throw new InvalidOperationException("STOP delivery regression: "+name);
@@ -102,19 +104,32 @@ static class MemoryFiles {
                 if(Denied)throw new UnauthorizedAccessException("virtual denial");
                 throw new IOException("virtual write failure");
             }
-        } else if(p==Path.Combine(Folder,"worker-exit.json.tmp")){
-            if(ExitWriteDenied)throw new IOException("virtual exit write failure");
         } else if(p==StatusPath+".recover"){
             if(RecoveryFailures>0){RecoveryFailures--;throw new IOException("virtual recovery failure");}
         } else throw new InvalidOperationException("Unexpected virtual write");
         Data[p]=value;
     }
-    public static void Move(string from,string to){Data.Add(to,Data[from]);Data.Remove(from);}
+    public static void Move(string from,string to){
+        if(Data.ContainsKey(to))throw new IOException("virtual name conflict");
+        Data.Add(to,Data[from]);Data.Remove(from);
+    }
     public static void Replace(string from,string to,string backup){
         Data[backup]=Data[to];Data.Remove(to);Move(from,to);
     }
-    public static IEnumerable<string> EnumerateDirectories(string p,string mask,EnumerationOptions options)=>new[]{Folder};
-    public static IDisposable Open(string path,FileMode mode,FileAccess access,FileShare share)=>throw new InvalidOperationException();
+    public static IEnumerable<string> EnumerateDirectories(string p,string mask,EnumerationOptions options)=>
+        Data.Keys.Where(path=>Path.GetFileName(path)=="request.json").Select(path=>path[..^("/request.json".Length)]).ToArray();
+    sealed class ExitTemp:MemoryStream {
+        protected override void Dispose(bool disposing){
+            if(disposing)Data[ExitPath+".tmp"]=Encoding.UTF8.GetString(ToArray());
+            base.Dispose(disposing);
+        }
+    }
+    public static Stream Open(string path,FileMode mode,FileAccess access,FileShare share){
+        if(path!=ExitPath+".tmp"||mode!=FileMode.CreateNew||access!=FileAccess.Write||share!=FileShare.None)
+            throw new InvalidOperationException("Unexpected virtual open");
+        if(ExitWriteDenied||!Data.TryAdd(path,""))throw new IOException("virtual exit create failure");
+        return new ExitTemp();
+    }
     public static DateTime GetLastWriteTimeUtc(string p)=>DateTime.UnixEpoch;
 }
 static class Recovery {
@@ -392,11 +407,104 @@ public class Shell {
             MemoryFiles.Data[exit]=bad;
             Check("exit/malformed/"+bad,Yes(Restart(),"unverified"));
         }
-        MemoryFiles.Data[RequestPath]=Receipt("starting").ToJsonString();
+        SetVersion("v0.7.9",null);
         Check("exit/legacy-history",!Yes(Restart(),"unverified"));
+    }
+    static void SetVersion(string version,string? flag){
+        var request=Receipt("starting");
+        var row=Receipt("done");
+        request["clientVersion"]=version;
+        row["clientVersion"]=version;
+        row["outcome"]="completed";
+        if(flag!=null)request["workerExitRequired"]=JsonNode.Parse(flag);
+        MemoryFiles.Data[RequestPath]=request.ToJsonString();
+        MemoryFiles.Data[StatusPath]=row.ToJsonString();
+    }
+    static string ZeroExit()=>new JsonObject{["session"]=Session,["pid"]=19,["exitCode"]=0}.ToJsonString();
+    static bool Disputed(JsonObject row)=>Yes(row,"unverified")&&Yes(row,"exitUnconfirmed");
+    static void ExitRequirements(){
+        foreach(string version in new[]{"0.8.0",Program.Version,"v0.10.0","1.0.0"})
+        foreach(string? flag in new string?[]{null,"null","false","1","\"true\"","{}","[]","true"}){
+            MemoryFiles.Reset();
+            SetVersion(version,flag);
+            var c=new Controller();
+            var name=$"exit/require/{version}/{flag??"absent"}";
+            bool bad=flag!="true";
+            Check(name+"/active",Yes(c.Poll(),"active")&&!Yes(c.Record(),"unverified"));
+            c.Exit();
+            Check(name+"/inactive",Disputed(c.Poll())==bad&&Disputed(c.Record())==bad&&MemoryFiles.Data[ExitPath]==ZeroExit());
+            Check(name+"/history",Disputed(Restart())==bad);
+        }
+        foreach(string version in new[]{"v0.7.9","0.7.9"}){
+            MemoryFiles.Reset();
+            SetVersion(version,null);
+            MemoryFiles.Data[ExitPath+".tmp"]="earlier";
+            Check("exit/pre080/"+version+"/no-requirement",!Yes(Restart(),"unverified"));
+            SetVersion(version,"true");
+            Check("exit/pre080/"+version+"/explicit",Disputed(Restart()));
+            MemoryFiles.Data[ExitPath]=ZeroExit();
+            Check("exit/pre080/"+version+"/explicit-valid",!Yes(Restart(),"unverified"));
+        }
+    }
+    static void ExitConflict(){
+        foreach(var mode in new[]{"temp","final","rewrite","write-denied"}){
+            MemoryFiles.Reset();
+            SetVersion(Program.Version,"true");
+            var ui=StartFixture();
+            var name="exit/conflict/"+mode;
+            string before=MemoryFiles.Data[StatusPath];
+            if(mode=="temp")MemoryFiles.Data[ExitPath+".tmp"]="pending";
+            if(mode is "final" or "write-denied")MemoryFiles.Data[ExitPath]=ZeroExit();
+            if(mode=="write-denied")MemoryFiles.ExitWriteDenied=true;
+            ui.control.Exit(mode is "final" or "rewrite"?2:0);
+            Check(name+"/event",Disputed(ui.control.Poll())&&ui.control.worker==null);
+            if(mode=="rewrite"){
+                Check(name+"/observed-code",JsonNode.Parse(MemoryFiles.Data[ExitPath])!["exitCode"]!.GetValue<int>()==2);
+                MemoryFiles.Data[ExitPath]=ZeroExit();
+            }
+            if(mode=="temp"){
+                Check(name+"/preserve-temp",MemoryFiles.Data[ExitPath+".tmp"]=="pending"&&!MemoryFiles.Exists(ExitPath));
+                MemoryFiles.Data[ExitPath]=ZeroExit();
+            }
+            if(mode=="final")Check(name+"/preserve-final",MemoryFiles.Data[ExitPath]==ZeroExit()&&
+                JsonNode.Parse(MemoryFiles.Data[ExitPath+".tmp"])!["exitCode"]!.GetValue<int>()==2);
+            ui.UpdateStatus().GetAwaiter().GetResult();
+            Check(name+"/latched",Disputed(ui.control.Poll())&&Disputed(ui.control.Record())&&
+                ui.lamp=="待核对"&&!ui.running&&!ui.poll.Enabled&&ui.settlements==0);
+            Check(name+"/receipt",MemoryFiles.Data[StatusPath]==before&&ui.control.Closes==1);
+            // A stale, matching zero-code witness without any conflict left on disk
+            // is indistinguishable on reboot. Only assert cold rejection with a temp.
+            if(mode is "temp" or "final")Check(name+"/restart",Disputed(Restart()));
+        }
+    }
+    static void DuplicateKeys(){
+        foreach(string extra in new[]{"\"exitCode\":1","\"exitCode\":0","\"pid\":19","\"session\":\"wrong\"","\"\\u0065xitCode\":0"}){
+            MemoryFiles.Reset();
+            SetVersion(Program.Version,"true");
+            var ui=StartFixture();
+            ui.control.Exit();
+            Check("exit/duplicate/"+extra+"/before",!Yes(ui.control.Poll(),"unverified"));
+            string damaged=MemoryFiles.Data[ExitPath]="{"+extra+","+ZeroExit()[1..];
+            ui.UpdateStatus().GetAwaiter().GetResult();
+            Check("exit/duplicate/"+extra+"/poll",ui.lamp=="待核对"&&!ui.poll.Enabled&&!ui.running&&ui.settlements==0);
+            Check("exit/duplicate/"+extra+"/history",Disputed(ui.control.Record())&&Disputed(Restart())&&
+                MemoryFiles.Data[ExitPath]==damaged);
+        }
+        foreach(string id in new[]{"20000101-000001-abc124","20000101-000002-abc125"}){
+            foreach(string path in new[]{RequestPath,StatusPath,ExitPath}){
+                var data=path==ExitPath?ZeroExit():MemoryFiles.Data[path];
+                MemoryFiles.Data[path.Replace(Session,id)]=data.Replace(Session,id);
+            }
+        }
+        var rows=new Controller{worker=null}.Records().OfType<JsonObject>().ToArray();
+        Check("exit/duplicate/other-sessions",rows.Length==3&&rows.Count(Disputed)==1&&
+            rows.Count(row=>State(row)=="done"&&!Yes(row,"unverified"))==2);
     }
     public static string[] Run(){
         ExitWitness();
+        ExitRequirements();
+        ExitConflict();
+        DuplicateKeys();
         foreach(bool channel in new[]{false,true})foreach(bool file in new[]{false,true})Transports(channel,file);
         foreach(var mode in new[]{"normal","warmup","lesson"})Retry(mode);
         foreach(bool sent in new[]{false,true}){

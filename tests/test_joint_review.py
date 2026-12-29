@@ -158,6 +158,10 @@ class JointReview(unittest.TestCase):
         with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
             self.check_current_review("v0.7.5")
 
+    def test_081_current_series(self):
+        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
+            self.check_current_review("v0.8.1")
+
     def test_080_current_series(self):
         with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
             self.check_current_review("v0.8.0")
@@ -290,6 +294,24 @@ class JointReview(unittest.TestCase):
                     self.assertEqual([f["session"] for f in result["failures"]], NAMES[1:2])
                     self.assertIn("readySequence", result["failures"][0]["flags"])
 
+    def check_source(self, root, version, build):
+        from desktop_joint_audit import audit_session
+        folder = root/NAMES[1]
+        row = audit_session(folder)
+        self.assertGreater(row["observedSec"], 0)
+        self.assertTrue(row["accepted"], row["flags"])
+        worker = folder/"worker.log"
+        original = worker.read_bytes()
+        for marker in (dict(dryRun=True),dict(offline=True),dict(replay=True),
+                       dict(mode="offline"),dict(mode="replay")):
+            with self.subTest(marker=marker):
+                worker.write_bytes(original+json.dumps(marker).encode()+b"\n")
+                result = progress.assess(root,version,build,check_entry=True)
+                self.assertFalse(result["reviewCandidate"])
+                self.assertEqual(result["lastSessions"], NAMES[2:])
+                self.assertIn("notLive", result["failures"][0]["flags"])
+        worker.write_bytes(original)
+
     def check_exit(self, root, version, build):
         path = root/NAMES[1]/"worker-exit.json"
         request = path.parent/"request.json"
@@ -298,12 +320,17 @@ class JointReview(unittest.TestCase):
         for change in (None, {}, dict(item, session=NAMES[0]), dict(item, pid=item["pid"]+1),
                        dict(item, pid=True), dict(item, extra=1), dict(item, exitCode=False),
                        dict(item, exitCode=0.0), dict(item, exitCode=-1073741819),
-                       dict(item, exitCode=2), dict(item, exitCode=None), "downgrade"):
+                       dict(item, exitCode=2), dict(item, exitCode=None), "downgrade",
+                       "duplicate", "unfinished"):
             with self.subTest(change=change):
                 if change is None:
                     path.unlink()
                 elif change == "downgrade":
                     request.write_text(json.dumps(dict(json.loads(req), workerExitRequired=False)), encoding="utf8")
+                elif change == "duplicate":
+                    path.write_bytes(b'{"exitCode":1,'+good[1:])
+                elif change == "unfinished":
+                    (path.parent/"worker-exit.json.tmp").write_bytes(good)
                 else:
                     path.write_text(json.dumps(change), encoding="utf8")
                 result = progress.assess(root, version, build, check_entry=True)
@@ -312,6 +339,8 @@ class JointReview(unittest.TestCase):
                 self.assertIn("workerExit", result["failures"][0]["flags"])
                 path.write_bytes(good)
                 request.write_bytes(req)
+                if change == "unfinished":
+                    (path.parent/"worker-exit.json.tmp").unlink()
 
     def check_current_review(self, version):
         release = tuple(map(int, version.removeprefix("v").split(".")))
@@ -388,6 +417,7 @@ class JointReview(unittest.TestCase):
             self.assertTrue(clean["reviewCandidate"], clean)
             self.assertEqual(clean["readySummary"]["leastMargin"]["marginSec"], 2.5)
             if release >= (0, 8, 0):
+                self.check_source(root, version, build)
                 self.check_exit(root, version, build)
             if release >= (0, 7, 6):
                 return self.check_dispatch(root, version, build)

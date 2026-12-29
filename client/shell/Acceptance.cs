@@ -742,6 +742,9 @@ public partial class Shell
             var review=(await Call("audit",new(){["session"]=id}))!.AsObject();
             Check(!Flag(review,"accepted")&&AuditSummary(review).Contains("结算未核实")&&
                   AuditSummary(review).Contains("缺少设备操作记录"),"无操作记录不能通过整局复核");
+            var exitConflict=new JsonObject{["flags"]=new JsonArray("workerExit","noDeviceEvidence")};
+            Check(AuditSummary(exitConflict).Contains("未能核实控制进程正常退出")&&
+                  !AuditSummary(exitConflict).Contains("缺少设备操作记录"),"优先提示实际退出异常");
             bool rejected=false;
             try{await Call("audit",new(){["session"]="../"+id});}catch(InvalidOperationException){rejected=true;}
             Check(rejected,"复核限制在本机记录中");

@@ -28,7 +28,11 @@ public partial class Shell
         if(Flag(audit,"midMatch")||issues.Contains("partialAttach"))details.Add("中途接管");
         if(Flag(audit,"operatorAssisted"))details.Add("有人工干预");
         if(issues.Contains("incompleteRounds")||issues.Contains("roundSequence"))details.Add("回合记录不完整");
-        if(issues.Contains("noDeviceEvidence"))details.Add("缺少设备操作记录");
+        if(issues.Contains("workerExit"))details.Add("未能核实控制进程正常退出，本局不计入连续验收");
+        else if(issues.Contains("notLive"))details.Add("记录包含离线或演练标记，本局不计入连续验收");
+        else if(issues.Contains("workerMismatch"))details.Add("控制进程与本局决策记录不一致");
+        else if(issues.Contains("noDeviceEvidence"))details.Add("缺少设备操作记录");
+        if(issues.Contains("tacticChain"))details.Add("战术选择或确认的任务回执不完整或相互矛盾");
         if(issues.Contains("readySequence"))details.Add("就绪点击、二次确认或结束时间与原生任务记录不符");
         var supplyTitle=Val(audit,"device") switch {
             "adb"=>"道具补给","pc"=>"机密商店",_=>"装备选择"

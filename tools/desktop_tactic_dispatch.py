@@ -10,17 +10,59 @@ from desktop_tactic_clock import FLOORS, STEPS
 class TacticReceipts:
     """Bind the two actual clicks to same-process Maa recognition, start and completion."""
 
-    def __init__(self, zone):
+    def __init__(self, zone, *, reject_failed_task=False, window=None):
         self.zone = zone
         self.rows = {}
         self.failed = False
+        self.reject_failed_task = reject_failed_task
+        self.window = window
+        self.failed_tasks = set()
+        self.failed_actions = set()
+
+    def _terminal(self, line):
+        """Optional Maa notifications may veto a success, never create one."""
+        end = b"task end: [cb_detail=" in line
+        task_failed = b"[msg=Tasker.Task.Failed]" in line
+        action_failed = b"[msg=Node.Action.Failed]" in line
+        task = end or task_failed or b"[msg=Tasker.Task.Succeeded]" in line
+        if not (task or action_failed or b"[msg=Node.Action.Succeeded]" in line):
+            return
+        stamp = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=self.zone).timestamp()
+        if self.window and not self.window[0] <= stamp <= self.window[1]:
+            return
+        raw = line.rstrip().split(b"[cb_detail=" if end else b"[details=", 1)[1]
+        if not raw.endswith(b"]"):
+            raise ValueError("Incomplete tactic terminal")
+        node = json.loads(raw[:-1])
+        if (task and node.get("entry") != "Desktop.TacticSubmit"
+                or not task and node.get("name") not in STEPS[1:]):
+            return
+        owner = node["task_id"]
+        if not _id(owner):
+            raise ValueError("Bad tactic task identity")
+        # Rotated segments may be read newest first. A later success must
+        # never overwrite an explicit failure belonging to the same task.
+        failed = node.get("reason") == "failed"
+        if task:
+            if task_failed or failed or node.get("status") == 4000:
+                self.failed_tasks.add(owner)
+        else:
+            aid = node["action_id"]
+            if not _id(aid):
+                raise ValueError("Bad tactic callback identity")
+            if action_failed or failed or (node.get("action_details") or {}).get("success") is False:
+                self.failed_actions.add((owner, aid, node["name"]))
 
     def observe(self, line, path):
         # Caller has already checked the PID. Keep file-local order even when
         # multiple notifications share a millisecond, including rotated logs.
-        if self.failed or not (b'Desktop.TacticPick' in line or b'Desktop.TacticConfirm' in line):
+        if self.failed:
             return
         try:
+            if self.reject_failed_task:
+                self._terminal(line)
+            if not (b'Desktop.TacticPick' in line or b'Desktop.TacticConfirm' in line):
+                return
             if b"[msg=Node.Recognition.Succeeded]" in line:
                 phase = "recognition"
             elif b"[msg=Node.Action.Starting]" in line:
@@ -54,7 +96,7 @@ class TacticReceipts:
                 raise ValueError("Bad tactic identity")
             at = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=self.zone).timestamp()
             self.rows[key] = (at, path, len(self.rows), node, owner)
-        except (IndexError, KeyError, TypeError, ValueError, OverflowError):
+        except (IndexError, KeyError, TypeError, ValueError, OverflowError, AttributeError, OSError):
             self.failed = True
 
     def valid(self, events):
@@ -72,6 +114,8 @@ class TacticReceipts:
                 aid, rid, task = event["action_id"], event["reco_id"], event["task_id"]
                 name = STEPS[1 + i % 2]
                 if event["name"] != name or not all(map(_id, (aid, rid, task))):
+                    return False
+                if task in self.failed_tasks or (task, aid, name) in self.failed_actions:
                     return False
                 if i % 2 and task != clicks[i-1][1]["task_id"]:
                     return False

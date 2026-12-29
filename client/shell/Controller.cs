@@ -521,23 +521,38 @@ internal sealed partial class Controller
         var file=Path.Combine(dir,"worker-exit.json");
         var data=new JsonObject{["session"]=session,["pid"]=pid,["exitCode"]=code};
         try {
-            File.WriteAllText(file+".tmp",data.ToJsonString());
+            // A leftover witness belongs to an earlier write. Preserve the conflict.
+            using(var temp=File.Open(file+".tmp",FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                temp.Write(Encoding.UTF8.GetBytes(data.ToJsonString()));
             File.Move(file+".tmp",file);
             return true;
         } catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) {
             return false;
         }
     }
-    static void CheckExit(string dir,JsonObject status,bool failed=false)
+    static void CheckExit(string dir,JsonObject status,bool failed=false,JsonObject? historyRequest=null)
     {
         status.Remove("exitUnconfirmed");
         if(status["state"]?.ToString() is not ("done" or "stopped"))return;
-        var record=Read(Path.Combine(dir,"worker-exit.json")) as JsonObject;
-        if(!failed&&record?.Count==3&&record["session"] is JsonValue sessionId&&
-           sessionId.TryGetValue<string>(out var id)&&id==Path.GetFileName(dir)&&
-           record["pid"] is JsonValue process&&process.TryGetValue<int>(out var pid)&&pid>0&&
-           status["pid"] is JsonValue original&&original.TryGetValue<int>(out var expected)&&pid==expected&&
-           record["exitCode"] is JsonValue result&&result.TryGetValue<int>(out int code)&&code==0)return;
+        try {
+            var request=historyRequest??Read(Path.Combine(dir,"request.json")) as JsonObject;
+            var text=historyRequest?["clientVersion"]?.ToString()??"";
+            if(text.StartsWith('v'))text=text[1..];
+            bool legacy=Version.TryParse(text,out var version)&&version.Build>=0&&version<new Version(0,8,0);
+            var flag=request?["workerExitRequired"];
+            if(legacy&&flag==null)return;
+            var file=Path.Combine(dir,"worker-exit.json");
+            if(!legacy&&(flag is not JsonValue required||!required.TryGetValue<bool>(out var enabled)||!enabled||
+                         request?["session"]?.ToString()!=Path.GetFileName(dir)||
+                         File.Exists(file+".tmp")||Directory.Exists(file+".tmp")))failed=true;
+            if(!failed&&Read(file) is JsonObject {Count:3} record&&record["session"] is JsonValue sessionId&&
+               sessionId.TryGetValue<string>(out var id)&&id==Path.GetFileName(dir)&&
+               record["pid"] is JsonValue process&&process.TryGetValue<int>(out var pid)&&pid>0&&
+               status["pid"] is JsonValue original&&original.TryGetValue<int>(out var expected)&&pid==expected&&
+               record["exitCode"] is JsonValue result&&result.TryGetValue<int>(out int code)&&code==0)return;
+        } catch(Exception e) when(e is ArgumentException or InvalidOperationException or JsonException) {
+            // JsonObject can first detect duplicate keys when its property map is accessed.
+        }
         status["unverified"]=true;
         status["exitUnconfirmed"]=true;
     }
@@ -572,7 +587,9 @@ internal sealed partial class Controller
                 pendingCapture=null;
                 throw;
             }
-            exitWriteFailed=!RecordExit(RunDir,session!,worker.Id,worker.ExitCode);
+            var code=worker.ExitCode;
+            // Record even a crash. A subsequent read must not override an observed failure.
+            exitWriteFailed=!RecordExit(RunDir,session!,worker.Id,code)||code!=0;
             worker.Dispose();worker=null;
             CloseStopChannel();
         }
@@ -614,8 +631,8 @@ internal sealed partial class Controller
             var record=Read(Path.Combine(dir,"status.json")) as JsonObject??new();
             if(req["session"]?.ToString()!=Path.GetFileName(dir))continue;
             record=Recovery.CheckHistory(record,req,Path.GetFileName(dir));
-            if(req["workerExitRequired"]!=null&&(session!=Path.GetFileName(dir)||worker==null))
-                CheckExit(dir,record,session==Path.GetFileName(dir)&&exitWriteFailed);
+            if(session!=Path.GetFileName(dir)||worker==null)
+                CheckExit(dir,record,session==Path.GetFileName(dir)&&exitWriteFailed,req);
             if(req["alphaModel"] is JsonValue modelId&&modelId.TryGetValue<string>(out var requested)&&
                (!AlphaModel.Matches(req,requested)||!AlphaModel.MatchesReport(record,requested))&&
                (record["state"]?.ToString()=="done"||record.ContainsKey("alphaModel")))record["unverified"]=true;

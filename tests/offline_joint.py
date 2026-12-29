@@ -12,6 +12,7 @@ SUITES = {
     "move_integrity": ["MoveIntegrity"],
     "drag_geometry": ["DragGeometry"],
     "ready_dispatch": ["DispatchTests"],
+    "full_hand": ["FullHandTests"],
     "task_stop": ["TaskStopTests"],
     "round_order": ["RoundOrderTests"],
     "ready_collisions": ["ReadyCollisionTests"],
@@ -163,7 +164,7 @@ def main():
     sys.path.insert(0, str(Path.cwd() / "tests"))
     names = [f"test_desktop_{module}.{case}" for module, cases in SUITES.items() for case in cases]
     names += ["test_alpha_challenger", "test_alpha_tempo", "test_alpha_joint_series",
-              "test_alpha_clock_series", "test_alpha_clock_policy.Quotes.test_one_based",
+              "test_ark_recording_inventory", "test_alpha_clock_series", "test_alpha_clock_policy.Quotes.test_one_based",
               "test_alpha_clock_policy.Quotes.test_ambiguous_or_absent",
               "test_ark_joint_progress", "test_joint_review", "test_ark_branch_rank.RecordTests",
               "test_ark_branch_audit.BranchAuditTests", "test_ark_split_rank.SplitTests",
@@ -171,7 +172,7 @@ def main():
               "test_ark_standard_fit.StandardFit"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 561)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 577)
 
 
 if __name__ == "__main__":

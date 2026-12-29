@@ -105,7 +105,7 @@ def receiver():
         if req.pop("reportTest", False):
             # Only the device launch and global device lock are replaced.
             # Verify owner identity, event delivery and actual terminal status.
-            req.update(mode="joint", style="court", clientVersion="v0.8.0")
+            req.update(mode="joint", style="court", clientVersion="v0.8.1")
             directory = Path(tmp)
             def wait_for_stop(_request, report, guard):
                 guard.check()

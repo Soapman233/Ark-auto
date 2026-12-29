@@ -160,7 +160,7 @@ class NativeTacticReceipts(unittest.TestCase):
                 done = dict(name=name,action_id=aid,reco_id=rid,node_id=nid,completed=True)
                 emit(at+.01,"PipelineTask node done [result="+dump(done)+f"] [task_id_={task}]")
 
-    def accepts(self, lines, *, strict=True, rotate=False):
+    def accepts(self, lines, *, strict=True, rotate=False, reject_failed_task=False):
         # Query the newer segment first to exercise rotation, not glob ordering.
         segments = (lines[5:],lines[:5]) if rotate else (lines,)
         files = {Path(f"maafw-{i}.log"):b"".join(v) for i,v in enumerate(segments)}
@@ -168,9 +168,72 @@ class NativeTacticReceipts(unittest.TestCase):
         errors, events = set(), []
         with patch.object(clock.audit,"open",lambda path,mode:BytesIO(files[path]),create=True):
             clock.audit.native_events(folder,42,timezone.utc,"adb",errors,tactics=events,
-                                      check_tactic_origin=True,check_tactic_receipts=strict)
+                                      check_tactic_origin=True,check_tactic_receipts=strict,
+                                      window=(self.rows[0]["t"],self.rows[-1]["t"]),
+                                      reject_failed_task=reject_failed_task)
         return not errors and clock.audit._tactic_chain(self.rows,events,clock.support.MULTI,
                            "band_bonus",{"map"},require_dispatch=True)
+
+    def terminal(self, tag="end", *, pid=42, offset=.85, task=700, **fields):
+        stamp = datetime.fromtimestamp(self.rows[1]["t"]-1+offset,timezone.utc)
+        body = dict(task_id=task,reason="completed")
+        if tag.startswith("Node."):
+            body.update(name=CONFIRM,action_id=903,reco_id=51003,action_details=dict(success=True))
+        else:
+            body.update(entry="Desktop.TacticSubmit",status=3000)
+        body.update(fields)
+        data = json.dumps(body,separators=(",",":"))
+        suffix = "task end: [cb_detail=" if tag=="end" else f"[msg={tag}] [details="
+        return f"[{stamp.isoformat(' ',timespec='milliseconds')}][INF][Px{pid}]{suffix}{data}]\n".encode()
+
+    def test_081_task_failure_overrules_an_independent_success(self):
+        success = self.terminal("Tasker.Task.Succeeded")
+        self.assertTrue(self.accepts(self.lines, reject_failed_task=True))
+        self.assertTrue(self.accepts(self.lines+[self.terminal(),success],reject_failed_task=True))
+        for bad in (self.terminal(status=4000), self.terminal(reason="failed"),
+                    self.terminal("Tasker.Task.Failed"), self.terminal("Tasker.Task.Succeeded",status=4000),
+                    self.terminal("Node.Action.Failed"), self.terminal("Node.Action.Failed",name=PICK,action_id=902),
+                    self.terminal("Node.Action.Succeeded",action_details=dict(success=False))):
+            with self.subTest(record=bad):
+                lines = self.lines+[bad,success]
+                self.assertTrue(self.accepts(lines))
+                self.assertFalse(self.accepts(lines,reject_failed_task=True))
+                self.assertFalse(self.accepts(lines,rotate=True,reject_failed_task=True))
+
+    def test_081_terminal_scope_in_rotated_segments(self):
+        unrelated = [self.terminal(status=4000,pid=43),self.terminal(status=4000,task=701),
+                     self.terminal(status=4000,entry="Desktop.TacticRead"),
+                     self.terminal("Tasker.Task.Failed",offset=-90),
+                     self.terminal("Node.Action.Failed",offset=90),
+                     self.terminal("Node.Action.Failed",task=701),
+                     self.terminal("Node.Action.Failed",action_id=908)]
+        self.assertTrue(self.accepts(self.lines+unrelated,rotate=True,reject_failed_task=True))
+
+    def test_081_earlier_task_failure_is_not_erased_by_later_task(self):
+        # Two complete tasks with independent identities. Feed the newer
+        # segment first, then the earlier terminal, as for rotated files.
+        events=[]
+        for task in (700,701):
+            for index, name in enumerate((PICK,CONFIRM)):
+                at=self.rows[1]["t"]-1+(.25,.75)[index]+3*(task-700)
+                events.append((at,dict(name=name,task_id=task,action_id=902+index+10*(task-700),
+                                       reco_id=51002+index+10*(task-700))))
+        newer=[]
+        for old in self.lines[2:]:
+            stamp=datetime.fromisoformat(old[1:24].decode()).replace(tzinfo=timezone.utc).timestamp()+3
+            line=old.replace(old[1:24],datetime.fromtimestamp(stamp,timezone.utc).isoformat(" ",timespec="milliseconds").encode(),1)
+            for before,after in ((b"700",b"701"),(b"5100",b"5101"),(b"5200",b"5201"),
+                                 (b"902",b"912"),(b"903",b"913")):
+                line=line[:25]+line[25:].replace(before,after)
+            newer.append(line)
+        for failed in (None,700,701,702):
+            log=TacticReceipts(timezone.utc,reject_failed_task=True)
+            for line in newer+[self.terminal(task=701,offset=3.85,status=4000 if failed==701 else 3000)]:
+                log.observe(line,"new")
+            for line in self.lines[2:]+[self.terminal(task=700, status=4000 if failed==700 else 3000),
+                                         self.terminal(task=702, status=4000 if failed==702 else 3000)]:
+                log.observe(line,"old")
+            self.assertEqual(log.valid(events),failed not in (700,701))
 
     def test_legacy_six_single_channel_mutations_fail_only_under_new_check(self):
         self.assertTrue(self.accepts(self.lines,strict=False))

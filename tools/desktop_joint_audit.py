@@ -101,12 +101,19 @@ def stamp(value):
     return datetime.fromtimestamp(value, timezone.utc).isoformat(timespec="milliseconds") if epoch(value) else None
 
 
+def _unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Ambiguous duplicate field")
+    return result
+
+
 def load(path, errors, tag):
     try:
-        data = json.loads(path.read_text("utf-8-sig"))
+        data = json.loads(path.read_text("utf-8-sig"), object_pairs_hook=_unique_object)
         if isinstance(data, dict):
             return data
-    except (OSError, UnicodeError, ValueError):
+    except (OSError, UnicodeError, ValueError, RecursionError):
         pass
     errors.add(tag)
     return {}
@@ -128,12 +135,12 @@ def read_rows(path, errors, worker=False):
                     continue
                 if line.strip():
                     try:
-                        row = json.loads(line)
+                        row = json.loads(line, object_pairs_hook=_unique_object)
                         if (not isinstance(row, dict) or
                                 ("decision" in row and not isinstance(row["decision"], str))):
                             raise ValueError
                         rows.append(row)
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         errors.add(tag + "Malformed")
     except (OSError, UnicodeError):
         errors.add(tag + "Unreadable")
@@ -313,7 +320,8 @@ def _check_ready_collisions(ready, peers, errors):
 
 def native_events(folder, pid, zone, device, errors, window=None, tactics=None, ready=None, supply=None,
                   *, reject_mumu_supply=False, timeline=None, check_shop_inputs=False, check_sales=False,
-                  check_ready_origin=False, check_tactic_origin=False, check_tactic_receipts=False):
+                  check_ready_origin=False, check_tactic_origin=False, check_tactic_receipts=False,
+                  reject_failed_task=False):
     """Count actual run_action records. Join lifecycle events only as supporting evidence."""
     clicks, other = [], []
     files = [*folder.glob("maafw*.log"), *folder.glob("maafw*.log.gz")]
@@ -327,7 +335,7 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
     tactic_receipts = None
     if check_tactic_receipts:
         from desktop_tactic_dispatch import TacticReceipts
-        tactic_receipts = TacticReceipts(zone)
+        tactic_receipts = TacticReceipts(zone, reject_failed_task=reject_failed_task, window=window)
     shop_ids = set()
     sale_done, sale_actions = {}, {}
     shop_names = tuple(f'"{name}"'.encode() for name, op in GESTURES.items() if op not in ("move", "equip"))
@@ -2432,6 +2440,11 @@ def _ready_origin(req, status, opening):
                          or record.get("deviceInputs") == 0) for record in (req, status)))
 
 
+def _offline_source(records):
+    return any(r.get("replay") or r.get("offline") or r.get("dryRun")
+               or r.get("mode") in ("replay", "offline") for r in records)
+
+
 def _command_source(rows, worker, status, errors):
     """A failed game can prove command use without proving a settlement."""
     if errors.intersection({
@@ -2441,8 +2454,7 @@ def _command_source(rows, worker, status, errors):
             "decisionsMalformed", "decisionsUnreadable", "workerLogMalformed", "workerLogUnreadable",
             "duplicateCommand", "missingCommandId", "deploymentRecovery"}):
         return False
-    if any(r.get("replay") or r.get("offline") or r.get("dryRun")
-           or r.get("mode") in ("replay", "offline") for r in worker):
+    if _offline_source(worker):
         return False
     if (not positive(status.get("actions")) or status["actions"] != sum(
             r.get("decision") == "prep" and "result" in r for r in rows)):
@@ -2510,8 +2522,7 @@ def audit_session(directory, *, seen_commands=None):
         errors.add("sessionMismatch")
     if any(not _identity(req.get(k)) or status.get(k) != req[k] for k in ("buildId", "clientVersion")):
         errors.add("buildMismatch")
-    replay = raw or any(item.get("replay") or item.get("offline") or item.get("dryRun")
-                        or item.get("mode") in ("replay", "offline") for item in [req, status, *rows])
+    replay = raw or _offline_source([req, status, *rows]) or _offline_source(worker)
     if replay or any(r.get("mode") != "auto" for r in rows):
         errors.add("notLive")
     entries = [r for r in rows if r.get("decision") in ENTRY]
@@ -2568,12 +2579,13 @@ def audit_session(directory, *, seen_commands=None):
     release = tuple(map(int, version.groups())) if version else ()
     if joint and not raw and release >= (0, 8, 0):
         # The worker cannot attest to what happens after the last log flush.
-        observed = load(path / "worker-exit.json", errors, "workerExit")
+        exit_record = load(path / "worker-exit.json", errors, "workerExit")
         if (req.get("workerExitRequired") is not True or not positive(status.get("pid"))
-                or set(observed) != {"session", "pid", "exitCode"}
-                or observed.get("session") != session or not positive(observed.get("pid"))
-                or observed["pid"] != status["pid"] or type(observed.get("exitCode")) is not int
-                or observed["exitCode"] != 0):
+                or (path / "worker-exit.json.tmp").exists()
+                or set(exit_record) != {"session", "pid", "exitCode"}
+                or exit_record.get("session") != session or not positive(exit_record.get("pid"))
+                or exit_record["pid"] != status["pid"] or type(exit_record.get("exitCode")) is not int
+                or exit_record["exitCode"] != 0):
             errors.add("workerExit")
             eligible = False
     if joint and not raw and release >= (0, 7, 9):
@@ -2629,7 +2641,8 @@ def audit_session(directory, *, seen_commands=None):
                                   reject_mumu_supply=reject_mumu_supply, timeline=timeline,
                                   check_shop_inputs=check_claims, check_sales=check_sales,
                                   check_ready_origin=strict_origin, check_tactic_origin=release >= (0,7,9),
-                                  check_tactic_receipts=release >= (0,8,0)) if eligible else ([], [])
+                                  check_tactic_receipts=release >= (0,8,0),
+                                  reject_failed_task=release >= (0,8,1)) if eligible else ([], [])
     settlement = (_settlement(terminal, status, rows, mode_id, errors, strict_timeline=strict_timeline)
                   if "noSettlement" not in errors else "missing")
     ordered, ids, start_rounds = [], [], []

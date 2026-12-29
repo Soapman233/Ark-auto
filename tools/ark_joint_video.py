@@ -135,7 +135,7 @@ def _manifest(root, cid, spec):
     return frames
 
 
-def load_rows(root, spec, labels):
+def load_rows(root, spec, labels, *, describe_frame=describe):
     """Require labels bound to a reviewed source, never infer them from file titles."""
     root = Path(root)
     regular(root, directory=True)
@@ -155,6 +155,7 @@ def load_rows(root, spec, labels):
             continue
         source, record = sources[cid], indices[cid][sec]
         digest = record["sha256"]
+        need("sha256" not in row or row["sha256"] == digest, "标注与原始画面不符")
         if digest in hashes:
             need(hashes[digest] == (cid,label), "重复帧跨越不同录像或标签")
             continue
@@ -165,7 +166,7 @@ def load_rows(root, spec, labels):
         hashes[digest] = (cid,label)
         rows.append(dict(cid=cid, second=sec, ms=record["ms"], sha256=digest, label=label,
                          match=identifier(source["match"]), creator=identifier(source["creator"]),
-                         sourceSha=source["sourceSha"], features=describe(image), signature=signature(image)))
+                         sourceSha=source["sourceSha"], features=describe_frame(image), signature=signature(image)))
     need(set(sources) == {r["cid"] for r in rows}, "存在没有有效标注的录像")
     return rows
 
