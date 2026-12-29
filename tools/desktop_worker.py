@@ -43,15 +43,30 @@ from desktop_core_guard import protect_core, observe_core_guard
 from desktop_prep_link import PrepLink
 
 
+def _unique_request(pairs):
+    record = dict(pairs)
+    if len(record) != len(pairs):
+        raise ValueError("单局请求存在重复字段，请重新启动本次任务")
+    return record
+
+
 def read_request(path):
     path = Path(path).absolute()
     session = path.parent.name
     if (not re.fullmatch(r"[A-Za-z0-9-]{1,80}", session)
             or path != RUNS / session / "request.json" or path.resolve(strict=True) != path):
         raise ValueError("单局请求路径无效")
-    req = json.loads(path.read_text(encoding="utf-8-sig"))
-    if req.get("session") != session:
+    req = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_request)
+    if not isinstance(req, dict) or req.get("session") != session:
         raise ValueError("请求编号与单局目录不一致")
+    version = re.fullmatch(r"v?([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})", str(req.get("clientVersion", "")))
+    if "clientVersion" in req and not version:
+        raise ValueError("无法确认发起本次任务的客户端版本")
+    if "runId" in req or (version and tuple(map(int,version.groups())) >= (0,8,2)):
+        identity = req.get("runId")
+        if (not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{32}",identity)
+                or not session.endswith("-"+identity[:6]) or req.get("workerExitRequired") is not True):
+            raise ValueError("无法核对本次任务的启动编号，未接管")
     from desktop_stop_channel import event_name
     event_name(req)
     return req
@@ -111,6 +126,8 @@ class Report:
                         clientVersion=req.get("clientVersion"), buildId=req.get("buildId"),
                         mode=req.get("mode"), pid=os.getpid(),
                         round=None, inferMs=None, actions=0, biases=0, rewardBiases=0)
+        if "runId" in req:
+            self.doc["runId"] = req["runId"]
         if req.get("mode") == "training" or req.get("start") == "trainingLesson":
             self.doc["model"] = "入门引导"
         else:

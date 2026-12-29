@@ -172,7 +172,7 @@ def main():
               "test_ark_standard_fit.StandardFit"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 577)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 581)
 
 
 if __name__ == "__main__":

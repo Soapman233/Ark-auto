@@ -73,7 +73,11 @@ try{
     Test-Receiver $two gate $owner
     $three=$owner.Arm('offline-003')
     Test-Receiver $three idle $owner
-    $four=$owner.Arm('offline-004') | ConvertFrom-Json -AsHashtable
+    $runId=[Guid]::NewGuid().ToString('N')
+    $four=$owner.Arm("20000101-120000-"+$runId.Substring(0,6)) | ConvertFrom-Json -AsHashtable
+    $four['runId']=$runId
+    $four['clientVersion']='v0.8.2'
+    $four['workerExitRequired']=$true
     $four['reportTest']=$true
     $four['ownerPid']=$PID
     $four['ownerCreatedUtcFileTime']=(Get-Process -Id $PID).StartTime.ToFileTimeUtc()

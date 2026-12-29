@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace as NS
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -14,6 +15,7 @@ KIT = APP / ".runtime/ark-full/ArkHarness"
 REPLAY = "--replay" in sys.argv
 sys.path.insert(0, str(APP / "tools"))
 import desktop_phase_watch as watch
+import desktop_text
 import ladder_vision as vision
 
 SCENE, HUD = "Screen.Scene", "Screen.PrepHud"
@@ -244,6 +246,97 @@ class PrepCacheTests(unittest.TestCase):
             with self.subTest(case=case):
                 self.assertEqual(replay(case, False), 1)
                 self.assertEqual(replay(case, True), 0 if case == "ready" else 1)
+
+
+class ProbeWarmupTests(unittest.TestCase):
+    keys = ("ORT_LOAD_CONFIG_FROM_MODEL", "ORT_INTRA_OP_NUM_THREADS", "ORT_INTER_OP_NUM_THREADS")
+
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ))
+        for key in self.keys:
+            os.environ.pop(key, None)
+        self.enterContext(patch.dict(sys.modules, {"maa.pipeline": NS(JOCR=NS, JNeuralNetworkClassify=NS)}))
+        self.events = []
+        self.failure = None
+        self.tasker = NS(post_recognition=self.post)
+
+    def record(self, name):
+        self.events.append((name, tuple(os.environ.get(k) for k in self.keys)))
+        if name == self.failure:
+            raise RuntimeError(name)
+
+    def post(self, kind, params, image):
+        self.record("post")
+        self.posted = kind, params, image
+
+        def wait():
+            self.record("wait")
+            return job
+
+        def get():
+            self.record("get")
+            return NS(nodes=[NS(recognition=True)])
+
+        job = NS(wait=wait, get=get)
+        return job
+
+    def test_catalog_before_wait_no_probe_detail_or_capture(self):
+        with desktop_text.probe_ocr(self.tasker) as evidence:
+            self.assertIsNone(evidence)
+            self.record("catalog")
+        self.record("screen")
+        cfg = ("1", "4", "1")
+        self.assertEqual(self.events, [("post", cfg), ("catalog", cfg), ("wait", cfg), ("screen", (None,)*3)])
+        kind, params, image = self.posted
+        self.assertEqual((kind, vars(params)), ("OCR", dict(roi=[0, 0, 64, 48], only_rec=True)))
+        self.assertEqual(image.shape, (96, 96, 3))
+        self.assertEqual(image.dtype, np.uint8)
+        self.assertFalse(image.any())
+
+    def test_optional_failures_and_catalog_exception(self):
+        for error in ("post", "wait", None):
+            for broken in (False, True):
+                with self.subTest(error=error, broken=broken):
+                    self.failure = error
+                    self.events.clear()
+
+                    def build():
+                        with desktop_text.probe_ocr(self.tasker):
+                            self.record("catalog")
+                            if broken:
+                                raise ValueError("invalid catalog")
+
+                    if broken:
+                        self.assertRaisesRegex(ValueError, "invalid catalog", build)
+                    else:
+                        build()
+                    self.assertEqual([name for name, _ in self.events],
+                                     ["post", "catalog"] + ([] if error == "post" else ["wait"]))
+                    self.assertFalse(any(k in os.environ for k in self.keys))
+
+    def test_custom_env_skips_post_and_foreign_changes_survive(self):
+        for key in self.keys:
+            with self.subTest(key=key), patch.dict(os.environ, {key: "7"}):
+                with desktop_text.probe_ocr(self.tasker):
+                    self.assertEqual(os.environ[key], "7")
+                self.assertEqual(os.environ[key], "7")
+                self.assertEqual(self.events, [])
+        with desktop_text.probe_ocr(self.tasker):
+            os.environ[self.keys[1]] = "6"
+        self.assertEqual([os.environ.get(k) for k in self.keys], [None, "6", None])
+
+    def test_worker_and_tutorial_still_require_detail(self):
+        self.assertTrue(desktop_text.warm(self.tasker, tutorial=True))
+        self.assertEqual(self.events, [(k, ("1", "3", "1")) for k in ("post", "wait", "get")])
+        self.events.clear()
+        self.failure = "get"
+        self.tasker.screen_recognizers = NS(resource=NS(get_node_data=lambda name: {
+            "recognition": {"type": "NeuralNetworkClassify",
+                            "param": {"model": "shop_faces.onnx", "labels": ["background"]}}}))
+        self.assertEqual(desktop_text.warm_joint(self.tasker), dict(shopWarm=False, nativeTextWarm=False))
+        self.assertEqual(self.events, [(k, cfg) for cfg in ((None, "1", None), ("1", "4", "1"))
+                                       for k in ("post", "wait", "get")])
+        self.assertFalse(any(k in os.environ for k in self.keys))
 
 
 if __name__ == "__main__":

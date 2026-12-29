@@ -135,6 +135,62 @@ class Replay(unittest.TestCase):
         with self.assertRaises(ValueError):
             replay.extractor("unknown")
 
+    @staticmethod
+    def dim_control(x=1166,y=102,r=8,*,cutout=True,cells=4):
+        image=np.full((720,1280,3),50,np.uint8)
+        image[19:37,628:690:2]=195
+        cv2.circle(image,(x,y),r,(110,)*3,-1,cv2.LINE_AA)
+        if cutout:
+            for sign in (-1,1):
+                cv2.line(image,(x-3,y-3*sign),(x+3,y+3*sign),(50,)*3,2,cv2.LINE_AA)
+        for i in range(cells):
+            left=x+(2+2*i)*r
+            image[y-r+2:y+r-1,left:left+2*r:3]=100
+        return image
+
+    def test_dim_cancel_requires_icon_text_and_title(self):
+        for r,x,y in ((8,1166,102),(9,1152,114)):
+            image=self.dim_control(x,y,r)
+            self.assertEqual(replay.describe_counter(image)[3],0)
+            row=replay.describe_cancel(image)
+            self.assertEqual((row[2],row[3],row[-1]),(0,2,1))
+            image[:55]=0
+            self.assertEqual(replay.describe_cancel(image)[-1],0)
+        for image in (self.dim_control(cutout=False),self.dim_control(cells=0),
+                      self.dim_control(cells=3),self.dim_control(1174,111,9)):
+            self.assertFalse(replay._cancel_control(image))
+        image=self.dim_control()
+        image[94:111,1182:1246,0]=180
+        self.assertFalse(replay._cancel_control(image))
+
+    def test_cancel_cannot_override_transition_or_counter(self):
+        image=self.dim_control()
+        image[312:388,644:810]=(15,65,230)
+        x=replay.describe_cancel(image)
+        self.assertTrue(x[0])
+        self.assertEqual((x[3],x[-1]),(0,0))
+        image=self.dim_control()
+        with patch.object(replay,"has_counter",return_value=True):
+            x=replay.describe_cancel(image)
+        self.assertEqual((x[3],x[-2],x[-1]),(0,2,0))
+        weights=np.zeros((len(x),4))
+        bias=np.zeros(4)
+        bias[replay.CLASSES.index("battle")]=1.
+        self.assertEqual(replay.classify((weights,bias),x),"battle")
+        self.assertEqual(replay.classify((weights,bias),replay.describe_cancel(image)),"unknown")
+
+    def test_cancel_model_requires_explicit_version_and_is_offline(self):
+        dest=self.root/"cancel"
+        report=replay.crossfit(self.root,self.recipe,self.labels,dest,cancel=True)
+        self.assertEqual(report["version"],replay.CANCEL_VERSION)
+        model=json.loads((dest/"first.json").read_bytes())
+        self.assertIs(replay.extractor(model["version"]),replay.describe_cancel)
+        self.assertEqual(len(replay.parameters(model)[0]),replay.BASE_DIM+2)
+        for change in (dict(version=replay.COUNTER_VERSION),dict(version=replay.VERSION),
+                       dict(canClick=True),dict(verifiedLive=True),dict(offline=False)):
+            with self.assertRaises(ValueError):
+                replay.parameters(dict(model,**change))
+
     def test_scan_outputs_only_review_suggestions(self):
         self.train()
         old=self.root/"old"

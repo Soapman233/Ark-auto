@@ -109,6 +109,39 @@ class TestFormationGuard(unittest.TestCase):
                 self.assertTrue(observe_core_guard(live,event))
                 self.assertEqual(event["coreGuard"]["status"],"confirmed")
 
+    def test_last_distinct_bond_member_with_empty_bench(self):
+        # Snow Hunter is not one of the four named core picks. Without her
+        # these six operators lose the Kjerag half of the completed lineup.
+        names="雪猎 角峰 哈洛德 拉普兰德 伺夜 斥罪"
+        for golden in (False, True):
+            for extra,expected in (("",True),(" 极光",False),(" 雪猎",False)):
+                live=roster("xiexu",names+extra)
+                self.assertNotIn("雪猎",live.style["core"])
+                for view in (live.model_state,live.observed):
+                    view["self"]["board"][0].update(card("雪猎",1,golden))
+                with self.subTest(golden=golden,extra=extra):
+                    self.assertEqual(protect_core(live),expected)
+                    self.assertEqual(live.backend.counts["sells"],int(not expected))
+                    if expected:
+                        self.assertEqual(live.row["coreGuard"]["reason"],"jointBondLoss")
+                        self.assertTrue(observe_core_guard(live,live.receipt()))
+
+    def test_non_core_member_does_not_override_unknown_or_recoverable_sales(self):
+        for case in ("spare","items","stale","boolean","conflict","funds","bench"):
+            live=roster("xiexu","雪猎 角峰 哈洛德 拉普兰德 伺夜 斥罪")
+            own=live.model_state["self"]
+            if case=="spare": own["hand"][0]=card("极光",10)
+            if case=="items": own["board"][3]["items"]=["item"]
+            if case=="funds": own["funds"]=3
+            if case=="stale": next(b for b in own["bonds"] if b["active"])["tier"]=99
+            if case=="boolean":
+                next(b for b in own["bonds"] if b["active"])["active"]=1
+            if case=="bench": live.bench()
+            with self.subTest(case=case):
+                original=deepcopy(live.command)
+                self.assertFalse(protect_core(live,conflicts={3:"哈洛德"} if case=="conflict" else {}))
+                self.assertEqual(live.command,original)
+
     def test_no_interference(self):
         for sid in CASES:
             for reason in ("spare","bench","waiting","funds","reconnect","off","incomplete","bad_count",

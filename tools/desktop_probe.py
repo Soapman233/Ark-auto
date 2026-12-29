@@ -273,15 +273,15 @@ def recognize(image, pc):
     for bundle in (["resource", "resource_pc"] if pc else ["resource"]):
         if not resource.post_bundle(KIT / bundle).wait().succeeded:
             raise RuntimeError("无法加载 ArkHarness 识别资源。")
-    reader = Reader(CATALOG, slots)
     tasker = Tasker()
     if not tasker.bind(resource, controller):
         raise RuntimeError("无法绑定本地画面。")
     tasker.screen_recognizers = SessionRecognizers(resource)
     # The WPF probe has its own short-lived process. Limit the native OCR
     # session here as well, without capturing another image or warming the shop.
-    from desktop_text import warm
-    warm(tasker, tutorial=True, ocr_threads=4)
+    from desktop_text import probe_ocr
+    with probe_ocr(tasker):
+        reader = Reader(CATALOG, slots)
 
     class Inspect(CustomRecognition):
         result, error = None, None

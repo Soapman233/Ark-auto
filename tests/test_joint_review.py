@@ -162,6 +162,76 @@ class JointReview(unittest.TestCase):
         with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
             self.check_current_review("v0.8.1")
 
+    def test_082_current_series(self):
+        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
+            self.check_current_review("v0.8.2")
+
+    def test_082_tactic_projection_preserves_types(self):
+        import desktop_joint_audit as audit
+        import test_desktop_tactic_dispatch as dispatch
+        sample = dispatch.NativeTacticReceipts()
+        sample.setUp()
+        rows = sample.rows[1:3]
+        def project():
+            return json.loads(json.dumps([{k:r[k] for k in WORKER_FIELDS if k in r} for r in rows],
+                                         sort_keys=True))
+        self.assertTrue(audit._same_tactic_projection(rows,project()))
+        for field in ("submitted", "actionId", "slot"):
+            changed = project()
+            if field == "submitted":
+                changed[0]["result"]["submitted"] = 1
+            elif field == "actionId":
+                check = changed[0]["result"]["tacticTiming"]["inputChecks"][0]
+                check["actionId"] = float(check["actionId"])
+            else:
+                changed[1]["result"]["slot"] = float(changed[1]["result"]["slot"])
+            self.assertEqual(audit._worker_trace(rows), audit._worker_trace(changed))
+            self.assertFalse(audit._same_tactic_projection(rows,changed))
+
+    def test_082_tactic_prediction_and_native_interval(self):
+        from datetime import timezone
+        import desktop_joint_audit as audit
+        import test_desktop_tactic_dispatch as dispatch
+        sample = dispatch.NativeTacticReceipts()
+        sample.setUp()
+        rows = sample.rows
+        draft = rows[1]
+        errors, events, bounds = set(), [], {}
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            (folder/"maafw-old.log").write_bytes(b"".join(sample.lines[:5]))
+            (folder/"maafw.log").write_bytes(b"".join(sample.lines[5:]))
+            audit.native_events(folder,42,timezone.utc,"adb",errors,tactics=events,
+                                window=(rows[0]["t"],rows[-1]["t"]), check_tactic_origin=True,
+                                check_tactic_receipts=True, reject_failed_task=True, tactic_bounds=bounds)
+        self.assertFalse(errors)
+        self.assertEqual(len(bounds),2)
+        def accepted(timing):
+            return audit._tactic_chain(rows,events,fixture.MULTI,"band_bonus",{"map"},
+                                       require_dispatch=True,bounds=timing)
+        self.assertTrue(accepted(bounds))
+        submit = min(at for at,e in events if e["name"]=="Desktop.TacticSubmit")
+        first,last = sorted(bounds)
+        edge = {first:(submit,bounds[first][1]), last:(bounds[last][0],draft["t"])}
+        self.assertTrue(accepted(edge))
+        self.assertFalse(accepted({first:(submit-.002,bounds[first][1]),last:edge[last]}))
+        self.assertFalse(accepted({first:edge[first],last:(bounds[last][0],draft["t"]+.002)}))
+        self.assertFalse(accepted({first:edge[first]}))
+        for probability in (0,1,0.5,False,-.001,1.001,float("nan"),None):
+            draft["alphaArk"]["probability"] = probability
+            self.assertEqual(accepted(bounds),type(probability) in (int,float) and 0 <= probability <= 1)
+        draft["alphaArk"]["probability"] = .5
+        if (ROOT/".runtime/ark-full/ArkHarness/harness/core/actions.py").is_file():
+            audit._kit_path()
+            from harness.core.actions import ACT
+            aid = ACT["CARD"]+draft["command"]["slot"]
+            draft["actionId"] = aid
+            self.assertTrue(accepted(bounds))
+            for bad in (aid-1,aid+1,float(aid),None):
+                draft["actionId"] = bad
+                self.assertFalse(accepted(bounds))
+                self.assertTrue(accepted(None))  # 081 did not check the optional policy fields.
+
     def test_080_current_series(self):
         with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
             self.check_current_review("v0.8.0")
@@ -342,6 +412,70 @@ class JointReview(unittest.TestCase):
                 if change == "unfinished":
                     (path.parent/"worker-exit.json.tmp").unlink()
 
+    def check_082_origin(self, root, version, build):
+        folder = root/NAMES[1]
+        request = folder/"request.json"
+        status = folder/"status.json"
+        path = folder/"live/alpha-ark/game00/decisions.jsonl"
+        saved = {f:f.read_bytes() for f in (request,status,path,folder/"worker.log")}
+        for value, expected in (("a"*32,None),("zz","readyOrigin"),("A"*32,"readyOrigin"),
+                                (None,"readyOrigin"),(True,"readyOrigin")):
+            with self.subTest(stopChannel=value):
+                request.write_text(json.dumps(dict(json.loads(saved[request]),stopChannel=value)),encoding="utf8")
+                result = progress.assess(root,version,build,check_entry=True)
+                self.assertEqual(result["reviewCandidate"],expected is None)
+                if expected:
+                    self.assertIn(expected,result["failures"][0]["flags"])
+        request.write_bytes(saved[request])
+        status.write_text(json.dumps(dict(json.loads(saved[status]),message="无法核对停止通道，已停止接管")),
+                          encoding="utf8")
+        result = progress.assess(root,version,build,check_entry=True)
+        self.assertEqual(result["lastSessions"], NAMES[2:])
+        self.assertIn("interruption",result["failures"][0]["flags"])
+        status.write_bytes(saved[status])
+        for value in (True,1,1.0,"true"):
+            rows = list(map(json.loads,saved[path].splitlines()))
+            prep = next(r for r in rows if r["decision"]=="prep" and r["action"]=="refresh")
+            prep["state"]["self"]["canReady"] = value
+            path.write_text("".join(json.dumps(r)+"\n" for r in rows),encoding="utf8")
+            self.write_projection(folder,rows,version)
+            result = progress.assess(root,version,build,check_entry=True)
+            self.assertEqual(result["reviewCandidate"],value is True)
+            if value is not True:
+                self.assertIn("clockMismatch",result["failures"][0]["flags"])
+        for f,contents in saved.items():
+            f.write_bytes(contents)
+
+    def check_082_run_id(self, root, version, build):
+        folder = root/NAMES[1]
+        files = ("request.json","status.json","worker-exit.json")
+        originals = {key:json.loads((folder/key).read_bytes()) for key in files}
+        ids = [json.loads((root/name/"request.json").read_bytes())["runId"] for name in NAMES]
+        self.assertEqual(len(set(ids)),3)
+        run_id = ids[1]
+        self.assertTrue(all(obj["runId"]==run_id for obj in originals.values()))
+        stale = run_id[:-1]+("a" if run_id[-1]!="a" else "b")
+        # Session, PID and short directory suffix are all unchanged.
+        variants = [((key,),value) for key in files for value in (None,stale)]
+        variants.extend((files,value) for value in (
+            None,run_id.upper(),run_id[:-1],run_id+"1",run_id[:-1]+"z",ids[0],1))
+        for changed,value in variants:
+            with self.subTest(changed=changed,run_id=value):
+                for key in changed:
+                    doc = originals[key].copy()
+                    if value is None:
+                        del doc["runId"]
+                    else:
+                        doc["runId"] = value
+                    (folder/key).write_text(json.dumps(doc),encoding="utf8")
+                result = progress.assess(root,version,build,check_entry=True)
+                self.assertEqual(result["lastSessions"], NAMES[2:])
+                self.assertFalse(result["reviewCandidate"])
+                self.assertIn("workerExit",result["failures"][0]["flags"])
+                for key in changed:
+                    (folder/key).write_text(json.dumps(originals[key]),encoding="utf8")
+        self.assertTrue(progress.assess(root,version,build,check_entry=True)["reviewCandidate"])
+
     def check_current_review(self, version):
         release = tuple(map(int, version.removeprefix("v").split(".")))
         with TemporaryDirectory() as tmp, patch.object(fixture, "MULTI", "mode_multi_funny"):
@@ -359,11 +493,16 @@ class JointReview(unittest.TestCase):
                     request.update(alphaModel=models.DEFAULT, alphaModelSha256=models.HASHES[models.DEFAULT])
                 if release >= (0, 8, 0):
                     request["workerExitRequired"] = True
+                if release >= (0, 8, 2):
+                    request["runId"] = name[-6:]+sha256(name.encode()).hexdigest()[:26]
                 (folder/"request.json").write_text(json.dumps(request), encoding="utf8")
                 status = json.loads((folder/"status.json").read_bytes())
                 if release >= (0, 8, 0):
+                    end = dict(session=name, pid=status["pid"], exitCode=0)
+                    if release >= (0, 8, 2):
+                        status["runId"] = end["runId"] = request["runId"]
                     (folder/"worker-exit.json").write_text(
-                        json.dumps(dict(session=name, pid=status["pid"], exitCode=0)), encoding="utf8")
+                        json.dumps(end), encoding="utf8")
                 status.update(clientVersion=version, buildId=build, modeId=fixture.MULTI, supplyPicks=0,
                               supplyHandoffs=0, minReadyMarginSec=2.5)
                 if release >= (0, 7, 4):
@@ -416,6 +555,9 @@ class JointReview(unittest.TestCase):
             clean = progress.assess(root, version, build, check_entry=True)
             self.assertTrue(clean["reviewCandidate"], clean)
             self.assertEqual(clean["readySummary"]["leastMargin"]["marginSec"], 2.5)
+            if release >= (0, 8, 2):
+                self.check_082_origin(root, version, build)
+                self.check_082_run_id(root, version, build)
             if release >= (0, 8, 0):
                 self.check_source(root, version, build)
                 self.check_exit(root, version, build)

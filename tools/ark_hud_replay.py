@@ -19,6 +19,8 @@ from ark_joint_video import CLASSES, UNKNOWN, check_splits, encoded, need, read
 
 VERSION = "ark-joint-hud-replay-v1"
 COUNTER_VERSION = "ark-joint-hud-replay-counter-v2"
+CANCEL_VERSION = "ark-joint-hud-replay-cancel-v3"
+VERSIONS = (VERSION, COUNTER_VERSION, CANCEL_VERSION)
 # Base HUD indicators plus an HSV histogram and BGR grid for each of two crops.
 BASE_DIM = 11 + 2*(12*3*3 + 14*5*3)
 PASSES = 4
@@ -94,9 +96,59 @@ def describe_counter(image):
     return np.append(x,2.*bool(not x[0] and not x[1] and has_counter(image)))
 
 
+def _cancel_icon(radius):
+    """A synthetic dark cross in a light disc at the two HUD scales."""
+    c=radius+3
+    icon=np.zeros((2*c+1,2*c+1),np.uint8)
+    cv2.circle(icon,(c,c),radius,255,-1,cv2.LINE_AA)
+    d=round(radius*.4)
+    for sign in (-1,1):
+        cv2.line(icon,(c-d,c-sign*d),(c+d,c+sign*d),0,2,cv2.LINE_AA)
+    return cv2.GaussianBlur(icon,(3,3),.7)
+
+
+CANCEL_ICONS=tuple((r,_cancel_icon(r)) for r in (8,9))
+
+
+def _cancel_control(image):
+    # The alliance panel dims the control. Normalized correlation survives
+    # dimming but also responds to a plain light disc. Check the cutout and
+    # four textured, neutral text cells to the right before using this cue.
+    roi=image[84:132,1128:1260]
+    gray=cv2.cvtColor(roi,cv2.COLOR_BGR2GRAY)
+    matches=[]
+    for r,icon in CANCEL_ICONS:
+        scores=cv2.matchTemplate(gray[:,:60],icon,cv2.TM_CCOEFF_NORMED)
+        _,score,_,(u,v)=cv2.minMaxLoc(scores)
+        matches.append((score,u+r+3,v+r+3,r))
+    score,x,y,r=max(matches)
+    if score<.75 or x+10*r>gray.shape[1]:
+        return False
+    ring=gray[y-5:y+6,x-5:x+6]
+    if ring[[0,5,5,10],[5,0,10,5]].mean()-ring[4:7,4:7].mean()<20:
+        return False
+    text=roi[y-r:y+r+1,x+2*r:x+10*r]
+    if np.ptp(text.astype(np.int16),axis=2).mean()>24:
+        return False
+    cells=np.split(gray[y-r:y+r+1,x+2*r:x+10*r],4,axis=1)
+    return all(cell.std()>10 and np.ptp(cell.mean(0))>15 for cell in cells)
+
+
+def describe_cancel(image):
+    x=describe_counter(image)
+    # A bright title on a dark header is required for this fallback. Never
+    # infer a ready button, override a counter, or act on a transition.
+    cancel=bool(not x[0] and not x[2] and not x[BASE_DIM] and
+                x[5]>.8 and x[9]>.85 and _cancel_control(image))
+    if cancel and not x[3]:
+        x[1]=x[3]=2
+        x[7:9]=x[6],1-x[6]
+    return np.append(x,float(cancel))
+
+
 def extractor(version):
-    need(version in (VERSION,COUNTER_VERSION),"未知的界面模型版本")
-    return describe_counter if version==COUNTER_VERSION else describe
+    need(version in VERSIONS,"未知的界面模型版本")
+    return (describe,describe_counter,describe_cancel)[VERSIONS.index(version)]
 
 
 def balanced(rows, replay):
@@ -140,8 +192,8 @@ def fit(rows, mode):
         tune = 1+(MAX_WEIGHT-1)*np.clip((.7-margin)/.7,0,1)
     def model(epoch):
         coef,bias = passes[epoch-1]
-        need(len(coef) in (BASE_DIM,BASE_DIM+1))
-        version=COUNTER_VERSION if len(coef)>BASE_DIM else VERSION
+        need(0<=len(coef)-BASE_DIM<len(VERSIONS))
+        version=VERSIONS[len(coef)-BASE_DIM]
         return dict(version=version,epoch=epoch,mode=mode,offline=True,canClick=False,verifiedLive=False,
                     classes=list(CLASSES),margin=MARGIN,coef=coef.tolist(),bias=bias.tolist(),
                     trainingSources=sorted({r["sourceSha"] for r in rows}))
@@ -149,11 +201,11 @@ def fit(rows, mode):
 
 
 def parameters(model):
-    need(model.get("version") in (VERSION,COUNTER_VERSION) and model.get("offline") is True and model.get("canClick") is False
+    need(model.get("version") in VERSIONS and model.get("offline") is True and model.get("canClick") is False
          and model.get("verifiedLive") is False and model.get("classes")==list(CLASSES)
          and model.get("margin")==MARGIN and model.get("epoch") in (1,PASSES))
     w,b = np.asarray(model["coef"],float),np.asarray(model["bias"],float)
-    expected=BASE_DIM+int(model["version"]==COUNTER_VERSION)
+    expected=BASE_DIM+VERSIONS.index(model["version"])
     need(w.shape==(expected,len(CLASSES)) and b.shape==(len(CLASSES),)
          and np.isfinite(w).all() and np.isfinite(b).all())
     return w,b
@@ -168,7 +220,7 @@ def classify(params,x):
     label=CLASSES[best]
     if (label=="readyButton" and not x[2]) or (label=="waiting" and not x[3]):
         return UNKNOWN
-    if label=="battle" and len(x)==BASE_DIM+1 and not x[-1]:
+    if label=="battle" and len(x)>BASE_DIM and not x[BASE_DIM]:
         return UNKNOWN
     if x[0] and label!="other":
         return UNKNOWN
@@ -203,13 +255,13 @@ def fold(rows, creator, mode):
                 first=evaluate(first,test),replay=evaluate(last,test))
 
 
-def crossfit(folder, recipe, labels, output, *, counter=False):
+def crossfit(folder, recipe, labels, output, *, counter=False, cancel=False):
     output=Path(output)
     need(not output.exists(),"请使用新的输出目录")
     raw, annotations = read(recipe),read(labels)
     spec=json.loads(raw)
     need(not spec.get("heldOutCreators"),"请先移走预留作者，避免重新拟合时混入")
-    version=COUNTER_VERSION if counter else VERSION
+    version=CANCEL_VERSION if cancel else COUNTER_VERSION if counter else VERSION
     rows=hud.load_rows(folder,spec,json.loads(annotations),describe_frame=extractor(version))
     mode=spec["mode"]
     creators=sorted({r["creator"] for r in rows})
@@ -287,6 +339,7 @@ def main():
     sub=arg.add_subparsers(dest="task", required=True)
     fit_arg=sub.add_parser("crossfit")
     fit_arg.add_argument("--counter",action="store_true",help="检查普通波次和首领战计数分隔符")
+    fit_arg.add_argument("--cancel",action="store_true",help="包含计数检查并识别暗光下的取消准备图标")
     for name in ("folder","recipe","labels","output"):
         fit_arg.add_argument(name,type=Path)
     score=sub.add_parser("temporal")
@@ -297,7 +350,7 @@ def main():
     pred.add_argument("image",type=Path)
     args=arg.parse_args()
     if args.task=="crossfit":
-        info=crossfit(args.folder,args.recipe,args.labels,args.output,counter=args.counter)
+        info=crossfit(args.folder,args.recipe,args.labels,args.output,counter=args.counter,cancel=args.cancel)
         print(json.dumps(dict(totals=info["totals"],history=info["history"],modelSha=info["modelSha"])))
     elif args.task=="temporal":
         result=temporal(args.folder,args.recipe,args.labels,args.test,args.fit_directory,args.output)

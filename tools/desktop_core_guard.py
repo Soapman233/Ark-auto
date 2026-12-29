@@ -427,18 +427,20 @@ def _joint_loss(live, own, uid, name, conflicts):
     if (not live.a.multi or live.command.get("name")!="sell" or conflicts
             or live.gd.mode_id!=live.state.mode_id or not 10<=live.state.round<=15
             or type(own["funds"]) is not int or not 0<=own["funds"]<=2
-            or any(own["hand"]) or any(own["temp"]) or name not in live.style["core"]):
+            or any(own["hand"]) or any(own["temp"]) or not name):
         return
     board, chess = own["board"], live.gd.raw["chess"]
     if (not can_derive_bonds(board, own["hand"], live.gd)
             or any(p.get("items") for p in board)
-            or sum(_name(chess,p)==name for p in board)!=1):
+            or sum(_name(chess,p)==name for p in board)!=1
+            or not any(p.get("uid")==uid and _name(chess,p)==name for p in board)):
         return
     def active(cards):
         return {b["bondId"]: b for b in derive_bonds(cards, live.gd, own["hand"]) if b["active"]}
     before=active(board)
     seen=[b for b in own["bonds"] if b and b.get("active")]
-    if (len(seen)!=len(before) or any(b.get("layerReadFailed") for b in seen)
+    if (len(seen)!=len(before) or any(b.get("layerReadFailed") or b.get("active") is not True
+            or type(b.get("count")) is not int or type(b.get("tier")) is not int for b in seen)
             or {b["bondId"]:(b.get("tier"),b.get("count")) for b in seen}
             != {k:(b["tier"],b["count"]) for k,b in before.items()}):
         return
@@ -448,7 +450,9 @@ def _joint_loss(live, own, uid, name, conflicts):
         return
     rest=[p for p in board if p["uid"]!=uid]
     if not _formed(live.style,rest,chess,active(rest)):
-        return "jointFormationLoss"
+        # A required bond may depend on a member outside the named core.
+        # Apply exactly the same no-spares and unchanged-roster checks.
+        return "jointFormationLoss" if name in live.style["core"] else "jointBondLoss"
 
 
 def _loss(live, own, uid, name, conflicts):

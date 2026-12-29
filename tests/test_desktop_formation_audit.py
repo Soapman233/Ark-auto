@@ -10,8 +10,8 @@ import test_desktop_joint_audit as logs
 import desktop_joint_audit as audit
 
 
-def receipt(sid, direct=False):
-    live = policy.roster(sid)
+def receipt(sid, direct=False, names=None):
+    live = policy.roster(sid,names)
     live.state.stage_id = "map"
     for view in (live.model_state, live.observed):
         view["match"].update(round=14, stageId=live.state.stage_id)
@@ -88,6 +88,21 @@ class FormationAudit(unittest.TestCase):
                 r = deepcopy(row)
                 change(r)
                 self.assertFalse(audit._core_evidence(r,[r],"sargon",policy.MODE))
+
+    def test_082_audit_recomputes_supporting_bond_loss(self):
+        for direct in (True,False):
+            row=receipt("xiexu",direct,"雪猎 角峰 哈洛德 拉普兰德 伺夜 斥罪")
+            self.assertEqual(row["coreGuard"]["reason"],"jointBondLoss")
+            self.assertTrue(audit._core_evidence(row,[row],"xiexu",policy.MODE))
+            for edit in (lambda r:r["coreGuard"].update(reason="jointFormationLoss"),
+                         lambda r:r["coreGuard"].update(name="角峰"),
+                         lambda r:r["state"]["self"]["hand"].__setitem__(0,policy.card("极光",11))):
+                changed=deepcopy(row)
+                edit(changed)
+                self.assertFalse(audit._core_evidence(changed,[changed],"xiexu",policy.MODE))
+            core=receipt("xiexu",direct)
+            core["coreGuard"]["reason"]="jointBondLoss"
+            self.assertFalse(audit._core_evidence(core,[core],"xiexu",policy.MODE))
 
     def test_equal_name_and_correct_counts_are_insufficient_if_still_formed(self):
         # Removing Lappland still leaves two unique required operators and

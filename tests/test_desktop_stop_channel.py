@@ -23,6 +23,37 @@ def request():
 
 
 class StopChannelTests(unittest.TestCase):
+    def test_run_id_is_required_before_start_and_echoed_in_status(self):
+        run_id = uuid.uuid4().hex
+        req = dict(request(), clientVersion="v0.8.2", workerExitRequired=True,
+                   session="20000101-010101-"+run_id[:6], runId=run_id)
+        with TemporaryDirectory() as tmp, patch.object(worker, "RUNS", Path(tmp)):
+            folder = Path(tmp)/req["session"]
+            folder.mkdir()
+            path = folder/"request.json"
+            path.write_text(json.dumps(req), encoding="utf8")
+            verified = worker.read_request(path)
+            report = worker.Report(folder, verified)
+            for state in ("starting","running","stopped"):
+                report.write(state, "offline")
+                self.assertEqual(json.loads((folder/"status.json").read_bytes())["runId"],run_id)
+            for edit in ({"runId":None},{"runId":run_id[:-1]}, {"runId":"F"*32}, {"runId":123},
+                         {"runId":"123456"+"d"*26 if run_id[:6]!="123456" else "a"*32},
+                         {"workerExitRequired":1},{"clientVersion":"v0.8.2.1"}):
+                path.write_text(json.dumps(dict(req,**edit)),encoding="utf8")
+                with self.assertRaises(ValueError):
+                    worker.read_request(path)
+            path.write_text('{"runId":"old",'+json.dumps(req)[1:], encoding="utf8")
+            with self.assertRaises(ValueError):
+                worker.read_request(path)
+            del req["runId"]
+            path.write_text(json.dumps(req),encoding="utf8")
+            with self.assertRaises(ValueError):
+                worker.read_request(path)
+            req["clientVersion"]="v0.8.1"
+            path.write_text(json.dumps(req),encoding="utf8")
+            self.assertEqual(worker.read_request(path),req)
+
     def test_only_scoped_event_names(self):
         req = request()
         self.assertEqual(channel.event_name(req), "Local\\ArkAuto.Stop.offline." + req["stopChannel"])
@@ -105,8 +136,13 @@ def receiver():
         if req.pop("reportTest", False):
             # Only the device launch and global device lock are replaced.
             # Verify owner identity, event delivery and actual terminal status.
-            req.update(mode="joint", style="court", clientVersion="v0.8.1")
-            directory = Path(tmp)
+            req.update(mode="joint", style="court")
+            directory = Path(tmp)/req["session"]
+            directory.mkdir()
+            path=directory/"request.json"
+            path.write_text(json.dumps(req),encoding="utf8")
+            with patch.object(worker,"RUNS",Path(tmp)):
+                req=worker.read_request(path)
             def wait_for_stop(_request, report, guard):
                 guard.check()
                 report.write("running", "offline")
@@ -119,6 +155,7 @@ def receiver():
             status = json.loads((directory/"status.json").read_bytes())
             assert code == 0 and status["state"] == "stopped" and status["message"] == "已收到停止请求"
             assert status["session"] == req["session"] and not (directory/"STOP").exists()
+            assert status["runId"] == req["runId"] and status["clientVersion"] == "v0.8.2"
             print("stopped", flush=True)
             return
         guard = worker.Guard(req, Path(tmp))

@@ -130,6 +130,40 @@ def attach(tasker,kit):
     return tasker.desktop_text
 
 
+@contextmanager
+def probe_ocr(tasker):
+    """Overlap only the probe's local catalog read with Maa's async blank OCR."""
+    from contextlib import suppress
+    import numpy as np
+    from maa.pipeline import JOCR
+    config=_ocr_config(4)
+    if any(k in os.environ for k in config):
+        yield
+        return
+    job=None
+    try:
+        # The warm-up is optional. Neither a failed nor an uninspected task
+        # supplies recognition evidence. Reader errors must still propagate.
+        with suppress(Exception):
+            os.environ.update(config)
+            blank=np.zeros((96,96,3),dtype=np.uint8)
+            job=tasker.post_recognition("OCR",JOCR(roi=[0,0,64,48],only_rec=True),blank)
+        try:
+            yield
+        finally:
+            if job is not None:
+                with suppress(Exception):
+                    job.wait()
+    finally:
+        for key,value in config.items():
+            if os.environ.get(key)==value:
+                os.environ.pop(key)
+
+
+def _ocr_config(threads):
+    return dict(ORT_LOAD_CONFIG_FROM_MODEL="1",ORT_INTRA_OP_NUM_THREADS=str(threads),ORT_INTER_OP_NUM_THREADS="1")
+
+
 def warm(tasker,*,tutorial=False,ocr_threads=3):
     """Initialize just the intended native model on the single-game worker.
 
@@ -143,7 +177,7 @@ def warm(tasker,*,tutorial=False,ocr_threads=3):
     if tutorial:
         if type(ocr_threads) is not int or ocr_threads not in (3,4):
             return False
-        config.update(ORT_LOAD_CONFIG_FROM_MODEL="1",ORT_INTRA_OP_NUM_THREADS=str(ocr_threads),ORT_INTER_OP_NUM_THREADS="1")
+        config=_ocr_config(ocr_threads)
     if any(k in os.environ for k in config) or "ORT_LOAD_CONFIG_FROM_MODEL" in os.environ:
         return False
     try:

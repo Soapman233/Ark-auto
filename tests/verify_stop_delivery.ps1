@@ -56,11 +56,12 @@ using Directory=MemoryFiles;
 using static Scenario;
 
 static class Program {
-    public const string Version="v0.8.1";
+    public const string Version="v0.8.2";
     public static string BuildId(string path)=>"test-build";
 }
 static class Scenario {
     public const string Root="memory-only",Session="20000101-000000-abc123";
+    public const string RunId="abc1230123456789abcdef0123456789";
     public static string Runs=>Path.Combine(Root,"runs/desktop");
     public static string Folder=>Path.Combine(Runs,Session);
     public static string StatusPath=>Path.Combine(Folder,"status.json");
@@ -76,7 +77,7 @@ static class Scenario {
     public static bool Yes(JsonObject row,string key)=>row[key]?.GetValue<bool>()==true;
     public static string State(JsonObject row)=>row["state"]?.ToString()??"";
     public static JsonObject Receipt(string state)=>new(){
-        ["session"]=Session,["device"]="pc",["mode"]="joint",["clientVersion"]=Program.Version,
+        ["session"]=Session,["runId"]=RunId,["device"]="pc",["mode"]="joint",["clientVersion"]=Program.Version,
         ["buildId"]=Program.BuildId(Root),["round"]=3,["actions"]=4,["pid"]=19,["state"]=state,
         ["updatedAt"]="2000-01-01T00:00:00+00:00",
         ["message"]=state switch{"stopped"=>"已收到停止请求","done"=>"本局已完成","error"=>"模拟异常",_=>"正在整备"}
@@ -150,6 +151,7 @@ class FakeWorker {
 }
 class Controller {
     public FakeWorker? worker=new();
+    public string? activeRunId=RunId;
     string? session=Session,lockFile=Marker,requestedAlpha;
     string runs=Runs;
     string RunDir=>Folder;
@@ -233,7 +235,7 @@ public class Shell {
     }
     static JsonObject Restart(){
         if(!Recovery.Reconcile(Root,(_,_)=>false))throw new InvalidOperationException("Reconcile");
-        return new Controller{worker=null}.Record();
+        return new Controller{worker=null,activeRunId=null}.Record();
     }
     static void Transports(bool channel,bool file){
         string name=$"channel={channel}/file={file}/";
@@ -420,19 +422,23 @@ public class Shell {
         MemoryFiles.Data[RequestPath]=request.ToJsonString();
         MemoryFiles.Data[StatusPath]=row.ToJsonString();
     }
-    static string ZeroExit()=>new JsonObject{["session"]=Session,["pid"]=19,["exitCode"]=0}.ToJsonString();
+    static string OldExit()=>new JsonObject{["session"]=Session,["pid"]=19,["exitCode"]=0}.ToJsonString();
+    static string ZeroExit()=>new JsonObject{["session"]=Session,["pid"]=19,["exitCode"]=0,["runId"]=RunId}.ToJsonString();
     static bool Disputed(JsonObject row)=>Yes(row,"unverified")&&Yes(row,"exitUnconfirmed");
     static void ExitRequirements(){
-        foreach(string version in new[]{"0.8.0",Program.Version,"v0.10.0","1.0.0"})
+        foreach(string version in new[]{"0.8.0","v0.8.1",Program.Version,"v0.10.0","1.0.0"})
         foreach(string? flag in new string?[]{null,"null","false","1","\"true\"","{}","[]","true"}){
             MemoryFiles.Reset();
             SetVersion(version,flag);
             var c=new Controller();
             var name=$"exit/require/{version}/{flag??"absent"}";
+            bool old=version is "0.8.0" or "v0.8.1";
+            if(old)c.activeRunId=null;
             bool bad=flag!="true";
             Check(name+"/active",Yes(c.Poll(),"active")&&!Yes(c.Record(),"unverified"));
             c.Exit();
-            Check(name+"/inactive",Disputed(c.Poll())==bad&&Disputed(c.Record())==bad&&MemoryFiles.Data[ExitPath]==ZeroExit());
+            Check(name+"/inactive",Disputed(c.Poll())==bad&&Disputed(c.Record())==bad&&
+                MemoryFiles.Data[ExitPath]==(old?OldExit():ZeroExit()));
             Check(name+"/history",Disputed(Restart())==bad);
         }
         foreach(string version in new[]{"v0.7.9","0.7.9"}){
@@ -442,7 +448,7 @@ public class Shell {
             Check("exit/pre080/"+version+"/no-requirement",!Yes(Restart(),"unverified"));
             SetVersion(version,"true");
             Check("exit/pre080/"+version+"/explicit",Disputed(Restart()));
-            MemoryFiles.Data[ExitPath]=ZeroExit();
+            MemoryFiles.Data[ExitPath]=OldExit();
             Check("exit/pre080/"+version+"/explicit-valid",!Yes(Restart(),"unverified"));
         }
     }
@@ -478,7 +484,7 @@ public class Shell {
         }
     }
     static void DuplicateKeys(){
-        foreach(string extra in new[]{"\"exitCode\":1","\"exitCode\":0","\"pid\":19","\"session\":\"wrong\"","\"\\u0065xitCode\":0"}){
+        foreach(string extra in new[]{"\"exitCode\":1","\"exitCode\":0","\"pid\":19","\"session\":\"wrong\"","\"\\u0065xitCode\":0","\"runId\":\"stale\""}){
             MemoryFiles.Reset();
             SetVersion(Program.Version,"true");
             var ui=StartFixture();
@@ -493,14 +499,47 @@ public class Shell {
         foreach(string id in new[]{"20000101-000001-abc124","20000101-000002-abc125"}){
             foreach(string path in new[]{RequestPath,StatusPath,ExitPath}){
                 var data=path==ExitPath?ZeroExit():MemoryFiles.Data[path];
-                MemoryFiles.Data[path.Replace(Session,id)]=data.Replace(Session,id);
+                MemoryFiles.Data[path.Replace(Session,id)]=data.Replace(Session,id).Replace(RunId,id[^6..]+RunId[6..]);
             }
         }
         var rows=new Controller{worker=null}.Records().OfType<JsonObject>().ToArray();
         Check("exit/duplicate/other-sessions",rows.Length==3&&rows.Count(Disputed)==1&&
             rows.Count(row=>State(row)=="done"&&!Yes(row,"unverified"))==2);
     }
+    static void RunIdentity(){
+        var other=RunId[..^1]+"0";
+        foreach(var path in new[]{RequestPath,StatusPath,ExitPath})
+        foreach(string? id in new string?[]{null,"",other,RunId.ToUpperInvariant(),RunId[..31],"0"+RunId[1..]}){
+            MemoryFiles.Reset();
+            SetVersion(Program.Version,"true");
+            var c=new Controller();
+            c.Exit();
+            Check("run/original/"+path+"/"+id,!Yes(c.Poll(),"unverified"));
+            var obj=JsonNode.Parse(MemoryFiles.Data[path])!.AsObject();
+            if(id==null)obj.Remove("runId");else obj["runId"]=id;
+            MemoryFiles.Data[path]=obj.ToJsonString();
+            Check("run/mismatch/"+path+"/"+id,Disputed(c.Poll())&&Disputed(c.Record())&&Disputed(Restart()));
+        }
+        MemoryFiles.Reset();
+        SetVersion(Program.Version,"true");
+        MemoryFiles.Data[ExitPath]=ZeroExit().Replace(RunId,other);
+        MemoryFiles.ExitWriteDenied=true;
+        var failed=new Controller();
+        failed.Exit(2);
+        Check("run/write-failure-old-pid",Disputed(failed.Poll())&&!MemoryFiles.Exists(ExitPath+".tmp")&&Disputed(Restart()));
+        MemoryFiles.Reset();
+        SetVersion(Program.Version,"true");
+        var replaced=new Controller();
+        replaced.Exit();
+        replaced.Poll();
+        foreach(var path in new[]{RequestPath,StatusPath,ExitPath})
+            MemoryFiles.Data[path]=MemoryFiles.Data[path].Replace(RunId,other);
+        Check("run/in-memory-identity",Disputed(replaced.Poll())&&Disputed(replaced.Record()));
+        // A complete, internally consistent directory swap is outside the cold check.
+        Check("run/cold-boundary",!Disputed(Restart()));
+    }
     public static string[] Run(){
+        RunIdentity();
         ExitWitness();
         ExitRequirements();
         ExitConflict();

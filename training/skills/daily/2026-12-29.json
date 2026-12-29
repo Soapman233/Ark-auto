@@ -1,0 +1,24 @@
+{
+  "date": "2026-12-29",
+  "checkedAt": "2026-12-29T20:02:37+08:00",
+  "status": "partial",
+  "lastSuccess": "2026-12-26",
+  "since": "2026-12-24",
+  "queries": [
+    "卫戍协议 教程",
+    "site:bilibili.com/video 卫戍协议 终极模拟 谢叙 角峰 初雪 站位 2026 12月",
+    "site:bilibili.com/video 卫戍协议 2026年12月 攻略 多人 抓牌 保护核心 N20",
+    "site:bilibili.com/video 卫戍协议 教程 2026年12月 电表倒转 高难 决策",
+    "site:bilibili.com/video/ \"卫戍协议\" after:2026-12-23 攻略 教学 谢叙 二本 阵容 终极模拟",
+    "site:bilibili.com/video/ \"卫戍协议\" after:2026-12-23 电表倒转 远见 四合院 规程",
+    "site:bilibili.com/video/ \"卫戍协议\" after:2026-12-23 运营 选牌 复奏 保血 多人"
+  ],
+  "verifiedBy": "仅核对公开检索摘要与已有索引，未播放新视频。",
+  "limitations": "B 站站内搜索接口返回 HTTP 412。站外检索日期筛选仍返回旧视频，直接打开两条候选页面未成功。本次未核实到窗口内的新分集，不更新成功日期或新增教程规则。",
+  "rechecked": [
+    "BV1sTkmzwEgA P1",
+    "BV1HiC1ztE9g P1",
+    "BV1D2Wp6kEni P1"
+  ],
+  "entries": []
+}

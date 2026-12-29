@@ -259,6 +259,30 @@ def build():
         fact('多人 终极模拟 二本谢叙 贾维 核心 出售 上场 成型',
              '贾维 12 局限时离线模拟中主线 2 胜，隐藏战 0 胜，未成型。跟踪 64 个核心牌实例，卖出 38 张，'
              '其中 9 张为金色、23 张此前未上场。需要在相同开局比较保留、上场与卖出后的结果。',roster)
+    run=ROOT/'runs/desktop/assessment082'
+    rewards=run/'kjerag-review/summary.json'
+    outcomes=run/'kjerag/summary.json'
+    if rewards.is_file() and outcomes.is_file():
+        assert checksum(rewards)=='d6f916f90abd64cb512342df46c2a96050e8cae44487a20b6454e934ed87f999'
+        assert checksum(outcomes)=='1cb3e1ca18733090762072d81c02c848ce30d208ae629647af8b46ec8d80abd1'
+        held=get(outcomes)['cohorts'][1]
+        picks=get(rewards)['new']
+        assert [picks[k] for k in ('n','changedChoices','received','fielded','soldBeforeField')]==[32,11,11,6,5]
+        assert [[held[arm][k] for k in ('n','main','hidden','alive','formed')]
+                for arm in ('baseline','candidate')]==[[32,16,4,24,0],[32,17,4,23,0]]
+        fact('多人 终极模拟 二本谢叙 角峰 谢拉格 免费选择 部署 保血',
+             '32 对新开局，持角峰时尝试免费补第二名异名谢拉格。改选 11 次均到账，6 次上场，5 次未上场便卖出。'
+             '主线 16→17、隐藏战均为 4、本席存活 24→23、成型均为 0。继续追踪部署路径，保留原策略。',rewards)
+    sweep=run/'roster-sweep/package.json'
+    surplus=run/'roster-sweep/package-surplus.json'
+    if sweep.is_file() and surplus.is_file():
+        assert checksum(sweep)=='b0d73ab4aba4a15eb169dda3a81f25d3fa3079d85d301fbb394c0d12441f2086'
+        assert checksum(surplus)=='a44ee78ba94e6fc04ff988091367344af4ef7d2c235cbe84263b9787c7b96b41'
+        targets=[get(p)['summary']['total'] for p in (sweep,surplus)]
+        assert [sum(t[k] for t in targets) for k in ('targets','breaks','protected','falseGuard')]==[192,113,113,0]
+        fact('多人 核心 卖出 拆阵 雪猎 谢拉格 保护',
+             '合成阵容中，角峰、初雪、雪猎恰好维持谢拉格时，卖雪猎可能拆阵。有其他异名成员且卖后仍成型时可保留原选。'
+             '两批 192 个售位中拦下 113 个拆阵动作，另外 79 个未误拦。仅核验特定后期条件。',sweep)
     lessons=[]
     skills={s['id'] for s in ops['skills']}
     for s in ops['skills']:
