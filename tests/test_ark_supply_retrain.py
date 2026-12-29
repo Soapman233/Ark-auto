@@ -8,6 +8,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
 try:
     import numpy as np
     import ark_supply_retrain as research
+    import ark_supply_replay_fit as repeat
 except ImportError as error:
     if error.name not in ("cv2","numpy"):
         raise
@@ -28,6 +29,46 @@ class Retrain(unittest.TestCase):
 
     def run_fit(self):
         return research.experiment(self.original,self.pool,self.held)
+
+    def test_archive_keeps_half_of_negative_class_across_recordings(self):
+        extras=self.pool+[dict(self.pool[0], match="R3")]
+        w=repeat._weights(self.original,extras)
+        np.testing.assert_allclose(w,[.25,.5,.0625,.125,.0625])
+        np.testing.assert_allclose(repeat._weights(self.original,[]),[.5,.5])
+
+    def test_second_pass_only_adds_new_development_miss(self):
+        for row,xy in zip(self.original+self.pool+self.held,
+                          [(0,0),(1,0),(.5,-1),(0,1),(0,0)],strict=True):
+            row["features"]=np.array(xy,dtype=float)
+        fit=repeat.experiment(self.original,self.pool,self.held)
+        first,second=fit["holdout"]["passes"]
+        self.assertEqual(first["added"],[self.pool[0]["sha256"]])
+        self.assertEqual(second["added"],[self.pool[1]["sha256"]])
+        self.assertEqual(second["total"],2)
+        self.assertFalse(fit["deployable"] or fit["canClick"])
+        for creator, group in fit["folds"].items():
+            held={r["sha256"] for r in self.pool if r["creator"]==creator}
+            self.assertFalse(any(held.intersection(p["added"]) for p in group["passes"]))
+        self.held[0]["features"]+=5.
+        self.assertEqual(fit["weights"],repeat.experiment(self.original,self.pool,self.held)["weights"])
+        with self.assertRaises((KeyError,ValueError)):
+            repeat.vision.predict(fit,self.held[0]["features"])
+
+    def test_no_extra_copy_if_unresolved_and_no_repeat_if_correct(self):
+        value=repeat.experiment(self.original,self.pool,self.held)
+        self.assertEqual(value["holdout"]["passes"][1]["added"],[])
+        self.assertEqual(value["holdout"]["passes"][1]["total"],1)
+        self.pool[0]["features"]*=0
+        clean=repeat.experiment(self.original,self.pool,self.held)
+        self.assertEqual(clean["weights"],research.vision.fit(self.original))
+        self.assertEqual(clean["holdout"]["passes"][1]["total"],0)
+
+    def test_replay_rejects_leakage_between_archive_and_development(self):
+        for key in ("creator","match","sourceSha","signature"):
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                self.setUp()
+                self.pool[0][key]=self.original[0][key]
+                repeat.experiment(self.original,self.pool,self.held)
 
     def test_train_on_misses_once_and_do_not_package(self):
         result = self.run_fit()

@@ -329,6 +329,20 @@ def build():
              '64 对新开局中，一律优先购买和部署时主线从 36 胜降至 31 胜。'
              '用 44 对旧开局训练的选择器保住 36 胜，本席存活 48→51，隐藏战 5→4，双羁绊成型均为 0。'
              '不要据此切换默认模型。下一轮单独对照整备期保留刚激活的羁绊。',routed)
+    fit=ROOT/'runs/vision/joint084/supply/reviewed.json'
+    if fit.is_file():
+        assert checksum(fit)=='8c4833a7a408a3482e2adba9c421afaf16fa540bdd826a5a7e71620ea1788da6'
+        replay=get(fit)
+        assert replay['weightEqual'] and not replay['deployable'] and not replay['independentStandardPositive']
+        assert [len(p['added']) for p in replay['holdout']['passes']]==[37,0]
+        assert not replay['originalInSample']['regressions']
+        for groups,size in ((list(replay['folds'].values()),161),([replay['holdout']],61)):
+            assert sum(g['frames'] for g in groups)==size
+            assert all(set(g['transitions'])<={'other->other','unknown->other'} for g in groups)
+        fact('多人 道具补给 录像 本人 战术页 权重 复训',
+             '五段旧录像按作者分组。在非补给类保留一半权重给原始归档，第一轮加 37 张错例，第二轮没有新错例。'
+             '原归档 5 张均未退化，按作者留出 161 张和宽屏 61 张非补给画面均判对。'
+             '同批复查不能证明本人轮次识别和入库成功，继续人工处理。',fit)
     lessons=[]
     skills={s['id'] for s in ops['skills']}
     for s in ops['skills']:
