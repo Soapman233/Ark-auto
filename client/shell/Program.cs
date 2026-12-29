@@ -49,7 +49,7 @@ internal static class Program
     }
     public static bool HasEngine(string root) =>
         new[]{"tools/desktop_worker.py","tools/desktop_control.py","tools/desktop_probe.py","tools/desktop_policy.py","tools/desktop_pivot.py","tools/desktop_clock.py","tools/ladder_adb.py",
-              "tools/desktop_capture.py","tools/desktop_core_guard.py","tools/desktop_recovery.py","tools/desktop_spectator.py","tools/desktop_solo_perf.py",
+              "tools/desktop_capture.py","tools/desktop_core_guard.py","tools/desktop_recovery.py","tools/desktop_spectator.py","tools/desktop_stop_channel.py","tools/desktop_policy_receipt.py","tools/desktop_solo_perf.py",
                 "tools/desktop_joint.py","tools/desktop_briefing.py","tools/desktop_terrain.py","tools/desktop_roster.py",
                 "tools/desktop_facing.py","tools/desktop_read_timing.py","tools/desktop_board_evidence.py",
                 "tools/desktop_shop_recovery.py","tools/desktop_rescan_budget.py","tools/desktop_shop_audit.py",
@@ -65,7 +65,7 @@ internal static class Program
                 "tools/desktop_prep_link.py",
                 "tools/desktop_lesson_board.py","tools/desktop_tutorial.py","tools/desktop_tutorial_board.py",
                 "tools/desktop_candidates.py","tools/desktop_candidates.mjs","tools/desktop_resolution.py","tools/desktop_operator_details.py",
-              "tools/desktop_draft.py","tools/desktop_opening.py","tools/desktop_rank.py","tools/desktop_tactic_clock.py","tools/desktop_reverse.py",
+              "tools/desktop_draft.py","tools/desktop_opening.py","tools/desktop_rank.py","tools/desktop_tactic_clock.py","tools/desktop_tactic_dispatch.py","tools/desktop_reverse.py",
               "tools/desktop_supply.py","tools/desktop_supply_view.py","tools/desktop_supply_clock.py","tools/desktop_supply_confirm.py",
               "tools/desktop_supply_rack.py","tools/desktop_supply_audit.py","tools/desktop_supply_native.py",
               "tools/desktop_mumu_supply_view.py","tools/desktop_mumu_supply_policy.py","tools/desktop_phase_watch.py",

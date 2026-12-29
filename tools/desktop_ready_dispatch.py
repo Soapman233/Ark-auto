@@ -19,6 +19,8 @@ def _id(value):
 class Dispatch:
     """One synchronous task, one armed recognition per step, never a retry."""
 
+    steps = _STEPS
+
     def __init__(self, check, clock, nested):
         self.check, self.clock, self.nested = check, clock, nested
         self.source = self.task = self.pending = self.matched = None
@@ -99,7 +101,7 @@ class Dispatch:
         self.presses += 1
 
     def on_event(self, context, phase, details):
-        if phase not in (_RECO, _ACTION) or details.get("name") not in _STEPS:
+        if phase not in (_RECO, _ACTION) or details.get("name") not in self.steps:
             return
         if self.error is not None:
             return
@@ -177,9 +179,9 @@ def window_checks(controller, dispatch):
 
 
 @contextmanager
-def watch(port, check, clock):
-    """Install only during this Ready call. In-memory ports lack native notifications."""
-    session = port.screen_recognizers
+def watch(port, check, clock, *, factory=Dispatch):
+    """Install only during the guarded call. Test ports may lack notifications."""
+    session = getattr(port, "screen_recognizers", None)
     nested = getattr(port, "context", None) is not None
     host = getattr(port.context, "tasker", None) if nested else port
     if not callable(getattr(type(host), "add_context_sink", None)):
@@ -188,7 +190,7 @@ def watch(port, check, clock):
         yield None
         return
     from maa.context import ContextEventSink
-    dispatch = Dispatch(check, clock, nested)
+    dispatch = factory(check, clock, nested)
 
     class Listener(ContextEventSink):
         def on_raw_notification(self, context, msg, details):

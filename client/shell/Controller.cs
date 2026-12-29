@@ -20,7 +20,7 @@ internal sealed partial class Controller
     Process? worker;
     SupplyHandoff? pendingCapture;
     string? session, lockFile, requestedAlpha;
-    bool stopping, probing, launching, briefing;
+    bool stopping, stopWriteUnconfirmed, probing, launching, briefing;
     internal bool CatalogOnly { get; }
     internal static bool HasPool(string root)=>File.Exists(Path.Combine(root,"client/data/pool.json"));
     internal const string JointToken="127.0.0.1:16384";
@@ -435,14 +435,20 @@ internal sealed partial class Controller
         requestedAlpha=alpha;
         req["session"]=session;
         var file=Path.Combine(RunDir,"request.json");
-        Save(file,req);
         var info=new ProcessStartInfo(python){WorkingDirectory=root,UseShellExecute=device=="pc",
             WindowStyle=ProcessWindowStyle.Hidden,CreateNoWindow=true};
         if(device=="pc")info.Verb="runas";
         foreach(var a in new[]{"-B","-u","-X","utf8",Path.Combine(root,"tools/desktop_worker.py"),"--request",file})info.ArgumentList.Add(a);
-        stopping=false;
+        stopping=stopWriteUnconfirmed=false;
         briefing=req["start"]?.ToString()=="jointBriefing";
         verified=null;
+        try {
+            ArmStopChannel(req);
+            Save(file,req);
+        } catch {
+            CloseStopChannel();
+            throw;
+        }
         try {
             if(approved!=null) {
                 File.Move(marker,Path.Combine(RunDir,"prior-stop"));
@@ -473,6 +479,7 @@ internal sealed partial class Controller
         } catch(Exception ex) {
             if(worker!=null)Stop();
             else {
+                CloseStopChannel();
                 Restore();
                 Save(Path.Combine(RunDir,"status.json"),new JsonObject{["session"]=session,["state"]="error",["message"]=ex.Message});
             }
@@ -492,8 +499,18 @@ internal sealed partial class Controller
         StopSampling();
         StopReview();
         if(worker==null)return;
+        // Both transports are per run. A successful send survives retries,
+        // but only a final worker report can confirm a stop.
+        var sentBefore=stopping&&!stopWriteUnconfirmed;
         stopping=true;
-        try { File.WriteAllText(Path.Combine(RunDir,"STOP"),""); }
+        var signaled=SignalStopChannel();
+        stopWriteUnconfirmed=!signaled&&!sentBefore;
+        try {
+            File.WriteAllText(Path.Combine(RunDir,"STOP"),"");
+            stopWriteUnconfirmed=false;
+        } catch(Exception e) when(!stopWriteUnconfirmed&&(e is IOException or UnauthorizedAccessException)) {
+            // The event or a previous send is still pending. Keep waiting for the receipt.
+        }
         finally { Restore(); }
     }
     JsonObject Status()
@@ -514,17 +531,21 @@ internal sealed partial class Controller
             if(row!=null)status=row;
         }
         if(session!=null)status=Recovery.CheckSession(status,session);
+        // Delivery is a live UI fact. Never trust or persist it as a worker receipt.
+        status.Remove("stopWriteUnconfirmed");
+        status.Remove("stopSent");
         if(worker!=null&&exited){
             if(pendingCapture!=null&&(stopping||worker.ExitCode!=2))pendingCapture=null;
             try {
                 Restore();
-                Recovery.Interrupt(RunDir,status,stopping);
+                Recovery.Interrupt(RunDir,status);
             } catch {
                 // Retry recovery with the same worker, never its capture permission.
                 pendingCapture=null;
                 throw;
             }
             worker.Dispose();worker=null;
+            CloseStopChannel();
         }
         if(requestedAlpha!=null&&status["state"]!=null&&!AlphaModel.MatchesReport(status,requestedAlpha)){
             // A launch error can precede the first worker report. Never use
@@ -535,8 +556,16 @@ internal sealed partial class Controller
         status["session"]=session;
         status["active"]=worker!=null;
         status["locks"]=Locks();
-        if(worker!=null && (stopping||status["message"]==null))
-            status["message"]=stopping?"已请求停止，等待进程退出…":briefing?"正在预热，请先不要匹配。":"正在校验整备画面和本局信息…";
+        if(worker!=null&&stopping){
+            if(stopWriteUnconfirmed){
+                status["stopWriteUnconfirmed"]=true;
+                status["message"]="停止请求未确认发送，控制进程可能仍在操作。请重试停止，确认退出前勿重复操作。";
+            }else{
+                status["stopSent"]=true;
+                status["message"]="已发送停止请求，等待控制进程确认退出。";
+            }
+        }else if(worker!=null&&status["message"]==null)
+            status["message"]=briefing?"正在预热，请先不要匹配。":"正在校验整备画面和本局信息…";
         return status;
     }
     internal SupplyHandoff? TakeCapture(JsonObject status)

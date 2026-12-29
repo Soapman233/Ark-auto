@@ -179,11 +179,13 @@ def _recorded(first, second, temp, *, scenario="normal"):
     from datetime import datetime
     from desktop_joint_audit import native_events, _tactic_chain
     errors, events = set(), []
-    native_events(Path(temp),os.getpid(),datetime.now().astimezone().tzinfo,"adb",errors,tactics=events)
+    native_events(Path(temp),os.getpid(),datetime.now().astimezone().tzinfo,"adb",errors,tactics=events,
+                  check_tactic_origin=True)
     assert not errors and len(events)==4,(errors,events)
     rows=[dict(t=events[0][0]-1,decision="starting battle",round=8),sample["decision"],sample["handoff"],
           dict(t=sample["handoff"]["t"]+1,decision="starting battle",round=9)]
-    assert _tactic_chain(rows,events,live.state.mode_id,live.state.band_id,{live.state.stage_id})
+    assert _tactic_chain(rows,events,live.state.mode_id,live.state.band_id,{live.state.stage_id},
+                         require_dispatch=True), (proof, events[2:])
     sample.update(native=events,verifiedTacticChain=True,syntheticRoundBoundaries=True)
     return sample
 
@@ -339,7 +341,8 @@ if __name__ == "__main__":
                     draftHash=sha256(Path(draft.__file__).read_bytes()).hexdigest())
         if hasattr(draft,"tactic_clock"):
             result["modules"]={name:sha256((APP/"tools"/name).read_bytes()).hexdigest() for name in
-                   ("desktop_tactic_clock.py","desktop_draft.py","desktop_prep_link.py","desktop_joint_audit.py")}
+                   ("desktop_tactic_clock.py","desktop_tactic_dispatch.py","desktop_draft.py",
+                    "desktop_ready_dispatch.py","desktop_prep_link.py","desktop_joint_audit.py")}
         for scenario in ("normal","delayed"):
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
                 result[scenario]=_recorded(*files[:2],folder,scenario=scenario)

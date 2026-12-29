@@ -52,6 +52,8 @@ def read_request(path):
     req = json.loads(path.read_text(encoding="utf-8-sig"))
     if req.get("session") != session:
         raise ValueError("请求编号与单局目录不一致")
+    from desktop_stop_channel import event_name
+    event_name(req)
     return req
 
 
@@ -328,11 +330,38 @@ class Guard:
         self.reason = None
         self._owner_lock = threading.Lock()
         self._owner_handle = None
+        self.stop_channel = None
         marker = "STOP-PC" if self.pc else "STOP-MUMU"
         self.markers = (directory / "STOP", ROOT / ".runtime" / marker)
 
+    def _poll_stop_channel(self):
+        channel = self.stop_channel
+        if channel is None:
+            return
+        try:
+            if not channel.signaled():
+                return
+            reason = "已收到停止请求"
+        except OSError:
+            reason = "无法核对停止通道，已停止接管"
+        self.reason = self.reason or reason
+        self.event.set()
+
+    def bind_stop_channel(self, req, resources):
+        from desktop_stop_channel import StopChannel
+        channel = self.stop_channel = StopChannel(req)
+        resources.callback(channel.close)
+        self._poll_stop_channel()
+        if not self.event.is_set():
+            # Independent of the foreground, filesystem and ADB watchdogs.
+            watcher = threading.Thread(target=self.watch, args=(self._poll_stop_channel, .05), daemon=True)
+            watcher.start()
+            resources.callback(watcher.join)
+            resources.callback(self.event.set)
+
     def check(self):
-        if any(marker.exists() for marker in self.markers):
+        self._poll_stop_channel()
+        if not self.reason and any(marker.exists() for marker in self.markers):
             self.reason = "已收到停止请求"
             self.event.set()
         # On PC, a focus change between watchdog polls must veto this input
@@ -348,6 +377,8 @@ class Guard:
         # original process synchronously at the input gate, without waiting.
         if not self.event.is_set():
             self._check_owner()
+        # Focus, file and owner probes may outlast one watchdog period.
+        self._poll_stop_channel()
         if self.event.is_set():
             raise RuntimeError(self.reason or "已停止")
 
@@ -770,6 +801,11 @@ class DesktopLive(PrepLink):
                 check["unavailableCore"] = self._missing_core
             row["styleCheck"] = check
         super().log(row)
+        if row.get("decision") == "prep" and self.req.get("mode") == "joint" and self.req.get("session"):
+            from desktop_policy_receipt import receipt
+            self._prep_index = getattr(self, "_prep_index", 0) + 1
+            envelope = receipt(row, self.req["session"], self._prep_index)
+            print(json.dumps({"policyReceipt": envelope}, ensure_ascii=False, default=str), flush=True)
         if self.reverse is not None:
             self.reverse.receipt(self,row)
         if self.clock is not None:
@@ -1296,6 +1332,8 @@ def _run_locked(req, directory, locks):
     exit_failed = False
     report.write("starting", "正在核对单局请求")
     try:
+        if "stopChannel" in req:
+            guard.bind_stop_channel(req, locks)
         guard.check()
         desktop_control.claim(locks, RUNS, ROOT)
         with guard.watch_owner(req.get("ownerPid"), req.get("ownerCreatedUtcFileTime")):
@@ -1317,6 +1355,7 @@ def _run_locked(req, directory, locks):
         report.error = str(exc)
     finally:
         guard.event.set()
+        guard._poll_stop_channel()
     if report.done:
         # The owner watcher also sets its Event on a normal exit. Only a
         # separate stop marker or reason should override a clean settlement.

@@ -158,6 +158,10 @@ class JointReview(unittest.TestCase):
         with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
             self.check_current_review("v0.7.5")
 
+    def test_079_current_series(self):
+        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
+            self.check_current_review("v0.7.9")
+
     def test_078_current_series(self):
         with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
             self.check_current_review("v0.7.8")
@@ -169,6 +173,17 @@ class JointReview(unittest.TestCase):
     def test_076_all_ready_inputs_need_native_dispatch_proof(self):
         with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
             self.check_current_review("v0.7.6")
+
+    def write_projection(self, folder, rows, version):
+        release = tuple(map(int, version.removeprefix("v").split(".")))
+        projection, seq = [], 0
+        for row in rows:
+            projection.append({k:row[k] for k in WORKER_FIELDS if k in row})
+            if release >= (0,7,9) and row.get("decision") == "prep":
+                from desktop_policy_receipt import receipt
+                seq += 1
+                projection.append(dict(policyReceipt=receipt(row, folder.name, seq)))
+        (folder/"worker.log").write_text("".join(json.dumps(x)+"\n" for x in projection), encoding="utf8")
 
     def check_dispatch(self, root, version, build):
         folder = root/NAMES[1]
@@ -192,8 +207,7 @@ class JointReview(unittest.TestCase):
             else:
                 checks[1].update(changes[fault])
             path.write_text("".join(json.dumps(r)+"\n" for r in rows), encoding="utf8")
-            (folder/"worker.log").write_text("".join(
-                json.dumps({k:r[k] for k in WORKER_FIELDS if k in r})+"\n" for r in rows), encoding="utf8")
+            self.write_projection(folder, rows, version)
             with self.subTest(fault=fault):
                 result = progress.assess(root, version, build, check_entry=True)
                 self.assertFalse(result["reviewCandidate"])
@@ -337,8 +351,7 @@ class JointReview(unittest.TestCase):
                                  remainingMs=proof["clickBudgetMs"]-i*300) for i in range(count)]
                         k += 2+count
                 path.write_text("".join(json.dumps(r)+"\n" for r in rows), encoding="utf8")
-                (folder/"worker.log").write_text("".join(
-                    json.dumps({k:r[k] for k in WORKER_FIELDS if k in r})+"\n" for r in rows), encoding="utf8")
+                self.write_projection(folder, rows, version)
             clean = progress.assess(root, version, build, check_entry=True)
             self.assertTrue(clean["reviewCandidate"], clean)
             self.assertEqual(clean["readySummary"]["leastMargin"]["marginSec"], 2.5)

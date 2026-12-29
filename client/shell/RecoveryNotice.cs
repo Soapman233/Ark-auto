@@ -100,7 +100,8 @@ public partial class Shell
             pendingSupply=(cause,row["round"]?.DeepClone());
             return;
         }
-        var masked=stopRequested&&ReportText(row,"message")=="已请求停止，等待进程退出…"&&row["stopReason"]==null;
+        var masked=stopRequested&&row["stopReason"]==null&&(ReportFlag(row,"stopWriteUnconfirmed")||
+            ReportFlag(row,"stopSent")||ReportText(row,"message")=="已请求停止，等待进程退出…");
         if(!(masked||PlainStop(row))||!SameSupplyRound(row))pendingSupply=null;
     }
 
@@ -151,6 +152,8 @@ public partial class Shell
                 return ("已停止","已收到结算回执，请在「运行记录」核对结果，勿重复操作。\n退出前记录　"+stop,false);
             var detail=reason.Length>0?reason:supply;
             if(stop.Length>0&&!detail.Contains(stop,StringComparison.Ordinal))detail+="\n"+stop;
+            if(stopping&&state=="error"&&s["stopReason"]==null)
+                return ("已停止","控制进程已退出，未收到停止回执。请核对本局画面，勿重复操作。"+PreviousSupply+detail,false);
             if(stopping||RequestedStop(reason)||RequestedStop(stop))
                 return ("已停止",StoppedAdvice+PreviousSupply+detail,false);
             var context=supply.StartsWith("道具补给由队友决策中，",StringComparison.Ordinal)
@@ -168,7 +171,9 @@ public partial class Shell
             return ("已停止",StoppedAdvice+"\n停止原因　"+reason,false);
         if(state is not ("done" or "stopped" or "error"))
             return ("待核对","任务已退出，未能核实结束回执。"+review,false);
-        if(stopping||s["stopReason"]!=null){
+        if(stopping&&state=="done"&&s["stopReason"]==null)
+            return ("待核对","已收到结算回执，未收到停止回执。"+review,false);
+        if((state=="stopped"&&stopping)||s["stopReason"]!=null){
             var cause=ReportText(s,"stopReason").Trim().TrimEnd('。');
             return ("已停止",(cause.Length>0?cause+"。":"已停止接管。")+
                 (state=="done"?"有结算回执，请在「运行记录」核对结果，勿重复操作。":review),false);
@@ -219,11 +224,29 @@ public partial class Shell
             };
     }
 
+    void StopUnconfirmed(string reason)
+    {
+        stopRequested=true;
+        stopping=captureAfterSupply=false;
+        Buttons();LampState("待核对");
+        Brief.Text="待核对";
+        Desc.Text="停止请求未确认发送，控制进程可能仍在操作。请重试停止，确认退出前勿重复操作。";
+        Desc.ToolTip=null;
+        CoreLine.Text="";
+        Log(Desc.Text+reason,"warn");
+    }
+
     void RenderRunDetails(JsonObject s,bool active)
     {
+        if(active&&ReportFlag(s,"stopWriteUnconfirmed")){
+            Brief.Text="待核对";Desc.Text=ReportText(s,"message");Desc.ToolTip=null;CoreLine.Text="";
+            return;
+        }
         if(active&&(stopRequested||PendingExit(s))){
             Brief.Text=stopRequested?"正在停止":"等待退出";
-            Desc.Text="控制进程尚未确认退出，请勿重复操作。";CoreLine.Text="";
+            Desc.Text=ReportFlag(s,"stopSent")?ReportText(s,"message"):"控制进程尚未确认退出，请勿重复操作。";
+            Desc.ToolTip=null;
+            CoreLine.Text="";
             return;
         }
         var plan=jointPlan;
@@ -250,6 +273,8 @@ public partial class Shell
         var notice=RecoveryNotice(status,stopping||stopRequested,runSession,runDevice,runMode,
             Program.Version,Program.BuildId(packageRoot));
         var supply=notice.Label!="待核对"&&SupplyCause(status)!="";
+        if(supply&&stopRequested&&!stopping&&ReportText(status,"state")=="error"&&status["stopReason"]==null)
+            notice=("待核对",notice.Advice,false);
         if(pendingSupply is {} previous&&PlainStop(status)&&CurrentRun(status)&&SameSupplyRound(status)){
             notice=("已停止",StoppedAdvice+PreviousSupply+previous.Text,false);
             supply=true;

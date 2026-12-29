@@ -313,7 +313,7 @@ def _check_ready_collisions(ready, peers, errors):
 
 def native_events(folder, pid, zone, device, errors, window=None, tactics=None, ready=None, supply=None,
                   *, reject_mumu_supply=False, timeline=None, check_shop_inputs=False, check_sales=False,
-                  check_ready_origin=False):
+                  check_ready_origin=False, check_tactic_origin=False):
     """Count actual run_action records. Join lifecycle events only as supporting evidence."""
     clicks, other = [], []
     files = [*folder.glob("maafw*.log"), *folder.glob("maafw*.log.gz")]
@@ -323,6 +323,7 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
     marker = f"[Px{pid}]".encode()
     peers = set() if check_ready_origin and window and ready is not None else None
     observed_action = False
+    tactic_starts = {}
     shop_ids = set()
     sale_done, sale_actions = {}, {}
     shop_names = tuple(f'"{name}"'.encode() for name, op in GESTURES.items() if op not in ("move", "equip"))
@@ -331,6 +332,17 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
             opener = gzip.open if path.suffix == ".gz" else open
             with opener(path, "rb") as stream:
                 for line in stream:
+                    if (check_tactic_origin and b"[msg=Node.Action.Starting]" in line and b"Desktop.Tactic" in line
+                            and line.split(b"]", 2)[-1].startswith(marker)):
+                        try:
+                            node = json.loads(line.split(b"[details=", 1)[1].rstrip()[:-1])
+                            if node["name"] in TACTIC_NODES[2:]:
+                                when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone).timestamp()
+                                if not positive(node["action_id"]) or node["action_id"] in tactic_starts:
+                                    raise ValueError("Bad tactic identifier")
+                                tactic_starts[node["action_id"]] = when, node
+                        except (IndexError, KeyError, TypeError, ValueError, UnicodeError):
+                            errors.add("tacticChain")
                     if (ready is not None and (b"[msg=Node.Action.Starting]" in line
                                                or b"PipelineTask node done [result=" in line)
                             and line.split(b"]", 2)[-1].startswith(marker)):
@@ -478,6 +490,20 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
         errors.add("deviceLogMissing")
     if peers is not None:
         _check_ready_collisions(ready, peers, errors)
+    if check_tactic_origin:
+        for when, event in tactics or ():
+            if event["name"] in TACTIC_NODES[2:]:
+                if not positive(event.get("action_id")):
+                    errors.add("tacticChain")
+                    continue
+                start, node = tactic_starts.pop(event["action_id"], (None, {}))
+                if (node.get("name") != event["name"] or start > when
+                        or not positive(node.get("task_id")) or not positive(node.get("reco_id"))):
+                    errors.add("tacticChain")
+                    continue
+                event.update(task_id=node["task_id"], reco_id=node["reco_id"])
+        if tactic_starts:
+            errors.add("tacticChain")
     if shop_ids and ready is not None and any(
             window[0] <= t <= window[1] and node["action_id"] in shop_ids for t, node in ready[0]):
         errors.add("deviceInputDuplicate")
@@ -843,7 +869,7 @@ def _tactic_point(detail, slot, confirm):
     return (a <= x <= point[0] < x+w <= a+width and b <= y <= point[1] < y+h <= b+height)
 
 
-def _tactic_chain(rows, native, mode, band, stages):
+def _tactic_chain(rows, native, mode, band, stages, *, require_dispatch=False):
     """Every selection needs native evidence and a matching return to preparation."""
     from desktop_tactic_clock import valid_clock
     rounds = {"mode_multi_funny":(3,9), "mode_multi_normal":(6,9),
@@ -888,6 +914,10 @@ def _tactic_chain(rows, native, mode, band, stages):
                            for r in rows[i+1:k])):
                 return False
             records = native[2*j:2*j+4]
+            if require_dispatch:
+                from desktop_tactic_dispatch import valid_inputs
+                if not valid_inputs(proof, [event for _, event in records[2:]]):
+                    return False
             for n,(at,event) in enumerate(records):
                 if (event["name"] != TACTIC_NODES[n] or event["success"] is not True or not epoch(at)
                         or not positive(event["action_id"]) or event["action_id"] in ids
@@ -2524,6 +2554,11 @@ def audit_session(directory, *, seen_commands=None):
     tactic_nodes, supply_nodes = [], []
     version = re.fullmatch(r"v?([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})", str(req.get("clientVersion", "")))
     release = tuple(map(int, version.groups())) if version else ()
+    if joint and not raw and release >= (0, 7, 9):
+        from desktop_policy_receipt import matches
+        if not matches(rows, worker, session):
+            errors.add("workerMismatch")
+            eligible = False
     if not raw and not release:
         errors.add("buildMismatch")
     verified_model = None
@@ -2571,7 +2606,7 @@ def audit_session(directory, *, seen_commands=None):
                                   tactic_nodes, native_ready, supply_nodes,
                                   reject_mumu_supply=reject_mumu_supply, timeline=timeline,
                                   check_shop_inputs=check_claims, check_sales=check_sales,
-                                  check_ready_origin=strict_origin) if eligible else ([], [])
+                                  check_ready_origin=strict_origin, check_tactic_origin=release >= (0,7,9)) if eligible else ([], [])
     settlement = (_settlement(terminal, status, rows, mode_id, errors, strict_timeline=strict_timeline)
                   if "noSettlement" not in errors else "missing")
     ordered, ids, start_rounds = [], [], []
@@ -2772,7 +2807,7 @@ def audit_session(directory, *, seen_commands=None):
                     errors.add("supplyChain")
     tactic_picks = sum(r.get("decision")=="tactic draft" and "tacticTiming" in obj(r.get("result")) for r in rows)
     if release >= (0,5,6) or tactic_picks or counts["tactic handoff"]:
-        if not _tactic_chain(rows,tactic_nodes,mode_id,band,stages):
+        if not _tactic_chain(rows,tactic_nodes,mode_id,band,stages,require_dispatch=release >= (0,7,9)):
             errors.add("tacticChain")
         for key,count in (("tacticPicks",tactic_picks),("tacticHandoffs",counts["tactic handoff"])):
             if type(status.get(key)) is not int or status[key]!=count:

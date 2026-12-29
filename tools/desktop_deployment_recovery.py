@@ -4,7 +4,7 @@ Runs outside the failed live router. It cannot retry the deployment, update
 the roster from a failed command, or authorize a second Ready attempt.
 """
 from copy import deepcopy
-from math import ceil
+from math import ceil, isfinite
 import re
 from time import perf_counter, sleep
 
@@ -45,6 +45,31 @@ def _same_round(live, error, key):
             return False
     ensure_clear(live)
     return True
+
+
+def _carry_deadline(live,error,key,guard):
+    """Retain time spent in recognition and unwinding the passive deployment."""
+    stamp=getattr(error,"_preflight_clock",None)
+    if type(stamp) is not tuple or len(stamp)!=6:
+        return False
+    owner,issued,state,turn,first,end=stamp
+    if owner is not live or issued is not error or state is not live.state or turn!=key:
+        return False
+    guard()
+    current=live.prep_deadline()
+    now=perf_counter()
+    if (not all(type(v) in (int,float) and isfinite(v) for v in (first,end,current,now))
+            or first>now or min(end,current)<=now or state is not live.state
+            or not _same_round(live,error,key)):
+        return False
+    if end<current:
+        live.start_prep_timer(key[1],first,end-first)
+    # start_prep_timer may save a checkpoint. Require the original round
+    # and read back the tighter clock before either recovery capture.
+    guard()
+    after=live.prep_deadline()
+    return (state is live.state and type(after) in (int,float) and isfinite(after)
+            and after<=min(current,end) and _same_round(live,error,key))
 
 
 def _verify_pair(live, error, key, guard, checks):
@@ -96,7 +121,7 @@ def recover(live,error,guard):
         if getattr(live,"_desktop_recovery",None)==key or not _same_round(live,error,key):
             return False
         live._desktop_recovery=key
-        if _remaining(live,guard)<=_MIN_READY+1:
+        if not _carry_deadline(live,error,key,guard) or _remaining(live,guard)<=_MIN_READY+1:
             return False
         view=_verify_pair(live,error,key,guard,checks)
         if not view or _remaining(live,guard)<=_MIN_READY:

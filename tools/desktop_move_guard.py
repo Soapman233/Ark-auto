@@ -75,6 +75,7 @@ def is_unsent(live,error):
     try:
         p, cmd, row = error.proof,live.command,live.row
         if (error._binding[0] is not error or error._binding[1] is not p
+                or error._binding[2] is not error._preflight_clock or error._preflight_clock[2] is not live.state
                 or error._owner is not live or row is not error._row or cmd is not error._command
                 or row.get("moveProof") is not p or row["command"] is not cmd or "result" in row
                 or not valid_no_input(p,cmd) or _snapshot(p,cmd) != error._snapshot):
@@ -269,6 +270,7 @@ class _Preflight:
         self.deadline = None
         self.first_hud_at = self.last_hud = None
         self.game = getattr(live.state, "game", None)
+        self.state = live.state
         self.row = getattr(live,"row",None) or {}
         self.command = getattr(live,"command",None)
         self.command_id = self.row.get("commandId")
@@ -323,6 +325,8 @@ class _Preflight:
         if not names or _request(live,during=True)!=p:
             return None
         reason,seconds = self.miss
+        if live.state is not self.state or self.last_hud != seconds or self.first_hud_at is None:
+            return None
         evidence = {k:p[k] for k in ("round","count","cap","stage","modeId","uid")}
         evidence.update(game=self.game,seconds=seconds,commandId=self.command_id,reason=reason,nodes=names)
         if not valid_no_input(dict(p,noInput=evidence),live.command):
@@ -330,9 +334,12 @@ class _Preflight:
         live.guard.check()
         error = DeploymentNotSent("部署前复核未通过，未触发拖动")
         error.reason,error.proof = reason,p
-        error._binding = (error,p)
         error._stamp,error._owner,error._row,error._command = _STAMP,live,live.row,live.command
         error._piece = live.track.hand[p["sourceIndex"]]
+        # Monotonic instants belong only to this live preflight. Never infer
+        # them from the integer seconds retained in the serialized proof.
+        error._preflight_clock = (live,error,self.state,(self.game,p["round"]),self.first_hud_at,self.deadline)
+        error._binding = (error,p,error._preflight_clock)
         p["noInput"] = evidence
         error._snapshot = _snapshot(p,live.command)
         if is_unsent(live,error):

@@ -6,6 +6,7 @@ pending selection is never resumed, and each gesture needs its own frame.
 import json
 import re
 import time
+from contextlib import nullcontext
 from types import SimpleNamespace
 import desktop_tactic_clock as tactic_clock
 from desktop_phase_watch import segment
@@ -161,6 +162,7 @@ class _Check:
         self.picked = self.confirmed = False
         self.window = tactic_clock.Window() if expected is None else expected.get("window")
         self.rejected = None
+        self.dispatch = None
 
     def verify(self, frame, step, started):
         value = tactic_clock.seconds(frame)
@@ -217,7 +219,10 @@ class _Check:
             return
         step = json.loads(argv.custom_recognition_param)
         try:
-            return self.inspect(Frame(context, argv.image), step)
+            box = self.inspect(Frame(context, argv.image), step)
+            if box and self.dispatch is not None:
+                self.dispatch.arm(step, argv.task_detail.task_id, box)
+            return box
         except Exception as exc:
             # Maa's Python bridge may swallow callback exceptions. Latch
             # before any later frame can cause an input on the same task.
@@ -229,6 +234,8 @@ class _Check:
 
 def _run(live, check, *, submit=False):
     from harness.screen.session import run, task_recognition
+    from desktop_ready_dispatch import watch
+    from desktop_tactic_dispatch import TacticDispatch
 
     def gate(name, action, **options):
         return dict(recognition="Custom", custom_recognition="ArkNavigation", custom_recognition_param=name,
@@ -246,7 +253,10 @@ def _run(live, check, *, submit=False):
             WAIT: dict(next=[READ], timeout=38000, rate_limit=300, pre_delay=0, post_delay=0),
             READ: gate(READ, "DoNothing", post_delay=0)}
     live.guard.check()
-    with task_recognition(live.tasker, "ArkNavigation", check):
+    listener = (watch(live.tasker, check, time.perf_counter, factory=TacticDispatch)
+                if submit else nullcontext())
+    with task_recognition(live.tasker, "ArkNavigation", check), listener as dispatch:
+        check.dispatch = dispatch
         result = run(live.tasker, entry, nodes)
     live.guard.check()
     if check.rejected is not None:
@@ -381,6 +391,8 @@ class JointDraftMixin:
         if not (job.finished("Draft.Submitted") and check.confirmed and clicks == [PICK, CONFIRM]):
             raise RuntimeError("战术选择未确认，停止重试")
         proof = check.window.receipt(expected["mode"],expected["round"])
+        if check.dispatch is not None:
+            check.dispatch.finish(job, proof)
         if not tactic_clock.valid_clock(proof,expected["mode"],expected["round"]):
             raise RuntimeError("战术选择读秒记录不一致，停止重试")
         self._joint_submitted = self.state.game, expected["round"]

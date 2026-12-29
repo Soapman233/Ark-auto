@@ -4,6 +4,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[多人限时经济模型与回执](docs/多人停止回执与限时训练-v0.7.9.md)记录两版 GPU 训练、配对检验与金色核心反例。脚本见 [训练](tools/alpha_tempo.py) 与 [复测](tools/alpha_joint_series.py)。实机证据单列，训练迭代不会自动替换客户端模型。
+
 [四席终极经济模型训练](docs/四席终极经济模型训练.md)使用 0.3.2 初始权重、三条探索轨迹和独立开局验证。训练代码见 [alpha_challenger.py](tools/alpha_challenger.py)。[0.7.8 本地复核](docs/多人补位与观战保护-v0.7.8.md)同时记录补位、观战与模型适用范围。
 
 [AlphaArk v0.3.2 接入评估](docs/AlphaArk-0.3.2接入评估.md) · 离线资料包<sup>本机</sup><!-- dist/AlphaArk-v0.3.2-offline.zip --> · [一键对照四席模拟](离线对照AlphaArk.cmd)　限本项目目录内运行，保留桌面版默认模型。

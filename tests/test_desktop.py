@@ -38,7 +38,11 @@ class DesktopTests(unittest.TestCase):
             directory.mkdir()
             path = directory / "request.json"
             path.write_text(json.dumps(PC), encoding="utf8")
-            self.assertEqual(worker.read_request(path), PC)
+            with self.assertRaisesRegex(ValueError, "停止通道"):
+                worker.read_request(path)
+            valid = dict(PC, stopChannel="a"*32)
+            path.write_text(json.dumps(valid), encoding="utf8")
+            self.assertEqual(worker.read_request(path), valid)
             report = worker.Report(directory, PC)
             report.observe(dict(decision="prep", decisionSource="style", preferredName="佩佩",
                                 result={"submitted":True}, round=5, inferMs=21))

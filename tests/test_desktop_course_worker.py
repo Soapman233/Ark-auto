@@ -7,6 +7,7 @@ mode. The worker must release it without moving to a target or claiming success.
 --native-deployment lets Maa normalize the archived 1920x1080 tutorial frames.
 The archived foreign frame is already 1280x720 and stays at that size.
 """
+from contextlib import ExitStack
 from hashlib import sha256
 import json
 import os
@@ -46,7 +47,7 @@ def run(*,deployment=False,native=False):
     sequence=list(dataset)
 
     original=Path.cwd()
-    with TemporaryDirectory() as tmp:
+    with TemporaryDirectory() as tmp, ExitStack() as owner:
         root=Path(tmp).resolve()
         folder=root/"runs/desktop"
         folder.mkdir(parents=True)
@@ -62,6 +63,19 @@ def run(*,deployment=False,native=False):
             _winapi.CloseHandle(handle)
         if deployment:
             req.update(firstDeployment=True,session="fixture-047")
+        # Supply the same live, per-session owner handle as the Windows UI.
+        import ctypes
+        from ctypes import wintypes
+        import uuid
+        from desktop_stop_channel import event_name
+        req["stopChannel"] = uuid.uuid4().hex
+        create = ctypes.WinDLL("kernel32", use_last_error=True).CreateEventW
+        create.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+        create.restype = wintypes.HANDLE
+        event = create(None, True, False, event_name(req))
+        if not event:
+            raise ctypes.WinError(ctypes.get_last_error())
+        owner.callback(_winapi.CloseHandle, event)
         session=folder/req["session"]
         session.mkdir()
         path=session/"request.json"

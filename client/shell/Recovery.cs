@@ -78,6 +78,13 @@ internal static partial class Recovery
             return new JsonObject{["session"]=session,["state"]="unknown",["unverified"]=true,
                 ["message"]="运行回执与启动信息不一致，请核对设备和版本。"};
         }
+        // Older shells synthesized this specific row on exit without a receipt.
+        // Correct the history view only, preserving the original file for audit.
+        if(status["state"]?.ToString()=="stopped"&&status["message"]?.ToString()=="已按请求停止。"&&
+           status["recoveredAt"]!=null&&status["stopReason"]==null){
+            status["state"]="interrupted";
+            status["message"]="控制进程已退出，未收到停止回执。请核对本局记录。";
+        }
         return status;
     }
 
@@ -94,13 +101,14 @@ internal static partial class Recovery
         File.Move(saved,File.Exists(marker)?saved+".superseded":marker);
     }
 
-    public static void Interrupt(string dir,JsonObject status,bool stopped=false)
+    public static void Interrupt(string dir,JsonObject status)
     {
         if(status["state"]?.ToString() is not (null or "starting" or "running"))return;
         var path=Path.Combine(dir,"status.json");
         status["session"]??=Path.GetFileName(dir);
-        status["state"]=stopped?"stopped":"interrupted";
-        status["message"]=stopped?"已按请求停止。":"控制进程已退出，未收到结算回执。";
+        // Never infer a stop receipt from UI intent or a successful transport write.
+        status["state"]="interrupted";
+        status["message"]="控制进程已退出，未收到结算回执。";
         status["recoveredAt"]=DateTimeOffset.Now.ToString("O");
         // Keep the worker timestamp, round and receipt counts as the last observation.
         var temp=path+".recover";

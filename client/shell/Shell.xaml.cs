@@ -69,7 +69,7 @@ public partial class Shell : Window
             MaxBtn.Content=WindowState==WindowState.Maximized?"\uE923":"\uE922";
             Frame.Margin=WindowState==WindowState.Maximized?new Thickness(7):new Thickness(0);
         };
-        Closing+=(_,_)=>{closing=true;poll.Stop();control?.Stop();};
+        Closing+=WindowClosing;
         poll.Tick+=async (_,_)=>await UpdateStatus();
         Loaded+=async (_,_)=>{
             try{
@@ -107,6 +107,24 @@ public partial class Shell : Window
                 if(preview)await Smoke();
             }catch(Exception ex){Fail(ex);}
         };
+    }
+    void WindowClosing(object? sender,System.ComponentModel.CancelEventArgs e){
+        if(e.Cancel)return;
+        if(running){
+            stopRequested=stopping=true;
+            captureAfterSupply=false;
+        }
+        try{control?.Stop();}
+        catch(Exception ex){
+            e.Cancel=true;
+            if(running){
+                StopUnconfirmed(ex.Message);
+                poll.Start();
+            }else Log("关闭前未能核对任务状态，窗口已保留。"+ex.Message,"warn");
+            return;
+        }
+        closing=true;
+        poll.Stop();
     }
     void Fail(Exception e){
         if(preview){Directory.CreateDirectory(PreviewDir);File.WriteAllText(Path.Combine(PreviewDir,"error.txt"),e.ToString());Application.Current.Shutdown(2);}
@@ -177,7 +195,7 @@ public partial class Shell : Window
         foreach(var n in navigation.Values)n.IsEnabled=!busy&&!running;
         Start.IsEnabled=!stopping&&!busy;
         ThemeButton.IsEnabled=!busy&&!running;
-        StartText.Text=stopping?"正在停止":running?(lessonActive?"停止辅助":awaitingJoint?"停止等待":"停止接管"):busy?"正在读取":Replay?"退出回放":CanLesson?"辅助入门":Guided?"重新读取":!Equipped?"设置引擎目录":"开始任务";
+        StartText.Text=stopping?"正在停止":running?(stopRequested?"重试停止":lessonActive?"停止辅助":awaitingJoint?"停止等待":"停止接管"):busy?"正在读取":Replay?"退出回放":CanLesson?"辅助入门":Guided?"重新读取":!Equipped?"设置引擎目录":"开始任务";
         StartIcon.Text=running?"\uE71A":busy?"\uE895":Replay?"\uE72B":Guided&&!CanLesson?"\uE72C":"\uE768";
         Start.Background=BrushOf(running?"#B13C34":"#0078D4");
         if(handoffSampling){
@@ -316,14 +334,19 @@ public partial class Shell : Window
         if(handoffSampling){StopHandoffSample();return;}
         if(busy||stopping||preview||closing)return;
         if(running){
-            stopRequested=stopping=true;Buttons();LampState("正在停止");
-            Log(awaitingJoint?"已请求停止等待。":"已请求停止，将保留当前对局。");
-            try{await Call("stop");}catch(Exception ex){
-                stopping=false;Buttons();LampState("待核对");Log("停止请求未能确认，请核对任务状态。"+ex.Message,"warn");
+            stopRequested=stopping=true;
+            captureAfterSupply=false;
+            Buttons();LampState("正在停止");
+            JsonNode? result;
+            try{result=await Call("stop");}
+            catch(Exception ex){StopUnconfirmed(ex.Message);return;}
+            if(result is JsonObject status&&ReportFlag(status,"active")&&ReportFlag(status,"stopSent")){
+                Log(ReportText(status,"message"));
+                RenderRunDetails(status,true);
             }
             return;
         }
-        captureAfterSupply=false;
+        stopRequested=captureAfterSupply=false;
         if(Replay){Reset();return;}
         if(CanLesson){await StartLesson();return;}
         if(Guided){await ReadMatch();return;}
@@ -399,6 +422,18 @@ public partial class Shell : Window
                 throw new InvalidDataException("缺少有效的进程状态。");
             if(!active&&!lessonActive){
                 await FinishRun(s);
+                return;
+            }
+            // A stop delivery warning takes precedence over prewarm and lesson progress.
+            var retryStop=ReportFlag(s,"stopWriteUnconfirmed");
+            if(active&&(retryStop||ReportFlag(s,"stopSent"))){
+                stopRequested=true;
+                stopping=!retryStop;
+                captureAfterSupply=false;
+                ObserveSupplyExit(s);
+                Buttons();
+                LampState(retryStop?"待核对":"正在停止");
+                RenderRunDetails(s,true);
                 return;
             }
             ObserveAttachment(s);

@@ -178,6 +178,26 @@ def build():
             fact("多人 标准模拟 杰西卡 莱塔尼亚 抓牌 购买 部署 合成 反售",
                  "40 个训练开局有 8 次可比的强制改购。按卡牌编号复核，7 次后来选择过出售，未见部署指令。"
                  "未核实卖出到账和最终持有情况。后续对照应先检查可执行的上场或合成计划。",follow)
+    clocks=ROOT/'runs/desktop/assessment079/receipts/clock/report.json'
+    if clocks.is_file():
+        assert checksum(clocks)=='a335e0bdb2e26e3080f58930433254bb138fa2952d368bf3caa7e0a1ae409c73'
+        arms=get(clocks)['all']
+        assert [arms[k]['firstCrossings'] for k in ('baseline','tempo','chain')]==[49,56,54]
+        assert [arms['chain'][f'trigger_{k}'] for k in ('buy','sell','equip')]==[40,6,8]
+        fact('多人 终极模拟 整备 预留 必选奖励 购买 卖出 装备 超时',
+             '76 个限时模拟开局里，0.3.2 有 49 个回合挤占就绪预留，chain-1 有 54 个。后者均在被迫领取奖励时首次越线，'
+             '之前是购买 40、卖出 6、装备 8 次。要在可选动作前核对奖励耗时，不能指望领奖时再退出。'
+             '模拟未完整复刻桌面预算，不能按实机超时计。',clocks)
+    protected=ROOT/'runs/desktop/assessment079/xiexu/protect/review.json'
+    if protected.is_file():
+        assert checksum(protected)=='88e51077fc9c205c08670e9b5bf0b8feb475f9d5f6e3789f7615c3180894f848'
+        review=get(protected)
+        assert review['counts']['paired']==12 and review['counts']['repeated']==31
+        assert [(review['all'][k]['teaching'],review['all'][k]['protected'])
+                for k in ('win','hidden','formed')]==[(8,6),(4,2),(0,0)]
+        fact('多人 终极模拟 二本谢叙 贾维 角峰 金色 核心 出售 撤下',
+             '贾维 12 对同开局，保护场上唯一金色核心、同回合重复提卖就结束整备，主线 8→6，隐藏战 4→2，成型均为 0。'
+             '重复提卖触发了 31 次提前结束。需跟踪撤下后的同一张手牌，并把是否出售和是否就绪分开评估。',protected)
     lessons=[]
     skills={s['id'] for s in ops['skills']}
     for s in ops['skills']:

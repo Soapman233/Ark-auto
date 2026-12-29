@@ -125,7 +125,7 @@ def trace_advantage(rewards, values, rounds, openings, decay=.975):
     return np.clip((advantage - advantage.mean()) / max(1e-6, advantage.std()), -3, 3)
 
 
-def fit(root, device, grouped=False, temporal=False):
+def fit(root, device, grouped=False, temporal=False, *, adaptation=None):
     sys.path.insert(0, str(coop.SOURCE / "training/econ/full/attn"))
     import numpy as np
     import torch
@@ -159,7 +159,7 @@ def fit(root, device, grouped=False, temporal=False):
     optim = torch.optim.AdamW(trainable, lr=0.000035, weight_decay=0.0)
     traces, games, values = [], [], []
     seeds = []
-    source = root.parent if grouped or temporal else root
+    source = adaptation.source if adaptation else root.parent if grouped or temporal else root
     for j in range(12 if grouped or temporal else 4):
         salt, i = divmod(j, 4)
         seed = SPLITS["train"][0] + i * 128
@@ -187,6 +187,8 @@ def fit(root, device, grouped=False, temporal=False):
             seeds.append(s)
             values.append(reward(rows[s]) - (0 if temporal else 0.35 * reward(ref[s])))
         run.steps = np.concatenate(selected)
+        if adaptation:
+            adaptation.prepare(run)
         traces.append(run)
     advantages = np.array(values)
     if grouped:
@@ -228,13 +230,25 @@ def fit(root, device, grouped=False, temporal=False):
         lp = tensor(run.logp[steps], torch.float32)
         if (old.gather(1, a).squeeze(1) - lp).abs().max().item() > 0.001:
             raise ValueError("Logged action probability disagrees with logits")
+        if adaptation and hasattr(adaptation, "project"):
+            # Check the original exploration distribution before conditioning
+            # both policies on the same usable set of actions.
+            mask = adaptation.project(run, steps, c, b)
+            if (not mask.gather(1, a).all() or (mask & ~b["cmask"]).any()
+                    or (mask.sum(1) < 2).any()):
+                raise ValueError("Selected action outside training projection")
+            b["cmask"] = mask
+            old = old.masked_fill(~mask, -1e9).log_softmax(1)
+            lp = old.gather(1, a).squeeze(1)
         return b, old, a, lp, tensor(run.adv[steps], torch.float32)
 
     total = sum(len(r.steps) for r in traces)
     info = dict(source=PT_HASH, engine=coop.digest(coop.ENGINE), device=device, games=len(games),
                 decisions=total, optimized=sum(p.numel() for p in trainable), epochs=[])
+    if adaptation:
+        info["adaptation"] = dict(adaptation.stats)
     print(info, flush=True)
-    for name in CANDIDATES:
+    for name in (adaptation.checkpoints if adaptation else CANDIDATES):
         batches = []
         for run in traces:
             order = run.steps[rng.permutation(len(run.steps))]
@@ -252,6 +266,8 @@ def fit(root, device, grouped=False, temporal=False):
             ratio = (cur.gather(1, a).squeeze(1) - lp).clamp(-12, 12).exp()
             gain = torch.minimum(ratio * adv, ratio.clamp(0.85, 1.15) * adv)
             loss = -gain.mean() + 0.4 * kl
+            if adaptation:
+                loss = loss + adaptation.penalty(run, steps, b, old, cur)
             optim.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(trainable, 0.6, error_if_nonfinite=True)

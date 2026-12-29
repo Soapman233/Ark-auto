@@ -19,7 +19,7 @@ from unittest.mock import Mock,patch
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"tests"))
-from test_desktop_move_unsent import replay,APP,KIT,OUT,MODE,guard
+from test_desktop_move_unsent import replay,APP,KIT,OUT,MODE,guard,fixture
 import desktop_recovery as rec
 import desktop_deployment_recovery as recovery
 import desktop_hud as hud
@@ -149,7 +149,103 @@ def replay_case(name,app,ctrl,resource,logs):
     print(name,sends,reason or "synthetic continuation",flush=True)
 
 
+def timed_refusal(pc=False, seconds=6, local=130., prior=None):
+    """Build the original exception through the real passive preflight path."""
+    proof,cmd=fixture()
+    proof.pop("noInput")
+    piece=NS(uid=proof["uid"],kind="chess",id=proof["id"])
+    slot=proof["sourceIndex"]
+    hand=[None]*10
+    hand[slot]=piece
+    track=NS(hand=hand,board={},deployed_chess_count=lambda:1,
+             _loc_by_uid=lambda uid:dict(area="hand",idx=slot,piece=piece))
+    state=NS(game=0,round=1,clock_round=1,prep_round=1,holdings_round=1,band_id="band",mode_id=MODE,
+             stage_id=proof["stage"],dirty_areas=[],reconnecting=False,shop_level_uncertain=False,
+             pending_action=None,pending_opening=None,pending_upgrade_round=None,pending_equipment_reward=None,
+             pending_mimic_recruit=None,end_round=None,layout_before=None,layout_step=None)
+    own=dict(deployField="normal",deployTiles=["9,4"],deployCount=1,deployCap=8,canReady=True,shop={},
+             board=[dict(row=1,col=2)],hand=[vars(p) if p else None for p in hand],funds=5,lp=12)
+    view=dict(self=own,match=dict(round=1,stageId=state.stage_id),config=dict(modeId=MODE))
+    app=NS(track=track,state=state,observed=deepcopy(view),model_state=view,guard=NS(pc=pc,check=Mock()),
+           reader=NS(mode_id_hint=MODE),gd=NS(mode_id=MODE,boss_round=14,hidden_round=15),
+           command=cmd,row=dict(command=cmd,round=1,commandId="f"*32,reserveSec=17.2 if pc else 16.5),
+           tasker=NS(screen_recognizers=NS(pending_facing=None)),a=NS(multi=True,start="attach"),
+           req=dict(modeId=MODE,mode="joint",device="pc" if pc else "adb",commander="band"),
+           facts=dict(command="move",screen="preparation",multi=True,holdingsApplied=True,start="current"),
+           multi_modes={MODE},backend=NS(turn=(0,1)),clock=Mock(),stop_event=None,deadline=local,
+           log=Mock(),ready_battle=Mock(),save=Mock())
+    app.prep_deadline=lambda:app.deadline
+    app.start_prep_timer=Mock(side_effect=lambda r,t,left:setattr(app,"deadline",min(app.deadline,t+left)))
+    p=app.row["moveProof"]=guard._request(app)
+    state.pending_action=dict(action="layout",round=1,areas=["hand","board"])
+    check=guard._Preflight(app,p)
+    if prior is not None:
+        check.hud(99.5,prior)
+    check.hud(100.,seconds)
+    check.missed("native_budget",seconds)
+    nodes=[]
+    for i,name in enumerate(guard._PASSIVE,1):
+        action=NS(name=name,action_id=i,success=True,action=NS(value="DoNothing"))
+        nodes.append(NS(node_id=i,name=name,completed=bool(name),action=action if name else None,recognition=None))
+    error=check.unsent(NS(succeeded=False,nodes=nodes),guard._ReviewStopped(),pc)
+    assert guard.is_unsent(app,error)
+    state.pending_action=None
+    state.dirty_areas=["hand","board"]
+    return app,error
+
+
 class Rejection(unittest.TestCase):
+    def test_late_six_and_earlier_poll_expire_before_recovery_reads(self):
+        for pc in (True,False):
+            for seconds,prior,now,expected in ((6,None,100.65,106.), (7,7,100.5,106.5)):
+                with self.subTest(pc=pc,seconds=seconds):
+                    live,error=timed_refusal(pc,seconds,prior=prior)
+                    with (patch.object(recovery,"perf_counter",return_value=now),
+                          patch.object(rec,"perf_counter",return_value=now),
+                          patch.object(recovery,"_frame") as frame):
+                        self.assertFalse(recovery.recover(live,error,live.guard.check))
+                        frame.assert_not_called()
+                    self.assertEqual(live.deadline,expected)
+                    self.assertEqual(live.log.call_args.args[0]["decision"],"deployment unverified")
+                    live.ready_battle.assert_not_called()
+                    self.assertTrue(guard.valid_no_input(error.proof,live.command))
+
+    def test_clock_cannot_be_replaced_or_lent_to_another_round(self):
+        for case in ("missing","changed","state","round","noop","notFinite","swapWhileSaving"):
+            with self.subTest(case=case):
+                live,error=timed_refusal(seconds=12)
+                if case=="missing": del error._preflight_clock
+                if case=="changed": error._preflight_clock=(*error._preflight_clock[:-1],120)
+                if case=="state": live.state=deepcopy(live.state)
+                if case=="round": live.state.round=2
+                if case=="noop": live.start_prep_timer=Mock()
+                if case=="notFinite": live.deadline=float("nan")
+                if case=="swapWhileSaving":
+                    def swap(*args):
+                        live.deadline=112.
+                        live.state=deepcopy(live.state)
+                    live.start_prep_timer=swap
+                with (patch.object(recovery,"perf_counter",return_value=100.65),
+                      patch.object(rec,"perf_counter",return_value=100.65),
+                      patch.object(recovery,"_verify_pair") as pair):
+                    self.assertFalse(recovery.recover(live,error,live.guard.check))
+                    pair.assert_not_called()
+                live.ready_battle.assert_not_called()
+
+    def test_keeps_earlier_local_cutoff_and_checks_after_save(self):
+        for local in (109.,130.):
+            live,error=timed_refusal(seconds=12,local=local)
+            live.state.check_prep_time=Mock()
+            live.save.side_effect=lambda:setattr(live,"deadline",105.)
+            with (patch.object(recovery,"perf_counter",return_value=100.65),
+                  patch.object(rec,"perf_counter",return_value=100.65),
+                  patch.object(recovery,"_verify_pair",return_value=live.observed) as pair):
+                self.assertFalse(recovery.recover(live,error,live.guard.check))
+                pair.assert_called_once()
+            self.assertEqual(live.start_prep_timer.call_count,int(local>112))
+            live.save.assert_called_once()
+            live.ready_battle.assert_not_called()
+
     def test_ordinary_error_or_unbound_error_never_authorizes_ready(self):
         for e in (RuntimeError("未拖动"),guard.DeploymentNotSent("未拖动")):
             app=Mock()
