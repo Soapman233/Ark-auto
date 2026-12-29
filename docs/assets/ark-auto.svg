@@ -1,51 +1,143 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1120 240" width="1120" height="240" role="img" aria-labelledby="title desc">
-  <title id="title">Ark Auto</title>
-  <desc id="desc">A mint route links three markers across a dark tactical board.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 352" width="1280" height="352" role="img" aria-labelledby="title desc">
+  <title id="title">Ark-Auto</title>
+  <desc id="desc">Arknights · Stronghold Protocol. A marked route climbs a tiled mountain toward an outpost against the setting sun.</desc>
   <defs>
-    <linearGradient id="bg" x2="1" y2=".5">
-      <stop stop-color="#0c1822"/><stop offset="1" stop-color="#133338"/>
+    <linearGradient id="sky" x1=".15" y1="0" x2=".85" y2="1">
+      <stop stop-color="#09151f"/><stop offset=".53" stop-color="#163640"/><stop offset="1" stop-color="#42777a"/>
     </linearGradient>
-    <linearGradient id="fade">
-      <stop stop-color="#fff" stop-opacity="0"/><stop offset=".5" stop-color="#fff"/>
+    <radialGradient id="haze">
+      <stop stop-color="#ffc575" stop-opacity=".75"/><stop offset="1" stop-color="#f6aa74" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="light" x2="0" y2="1">
+      <stop stop-color="#ffdf96"/><stop offset="1" stop-color="#f67c54"/>
     </linearGradient>
-    <mask id="edges"><path fill="url(#fade)" d="M400 0h720v240H400z"/></mask>
-    <pattern id="mesh" patternUnits="userSpaceOnUse" x="0" y="0" width="112" height="56">
-      <path d="M0 0 112 56M0 56 112 0" stroke="#80d5c5" stroke-opacity=".2"/>
-      <path d="M52 28h8m-4-4v8" stroke="#94d6c9" stroke-opacity=".45"/>
+    <linearGradient id="left">
+      <stop stop-color="#09171f"/><stop offset=".36" stop-color="#09171f" stop-opacity=".95"/>
+      <stop offset=".71" stop-color="#09171f" stop-opacity="0"/>
+    </linearGradient>
+    <pattern id="grid" width="108" height="54" patternUnits="userSpaceOnUse">
+      <path d="M0 0l108 54M0 54 108 0" fill="none" stroke="#9fead9" stroke-opacity=".15"/>
     </pattern>
+    <g id="cross" stroke="#a2f0d7" stroke-width="1.5"><path d="M-5 0H5M0-5V5"/></g>
     <g id="tile">
-      <path d="M-48 0 0 24 48 0v9L0 33-48 9z" fill="#0e242e"/>
-      <path d="M-48 0 0-24 48 0 0 24z" fill="#204d51" stroke="#488481"/>
+      <path d="M-51 0 0 25 51 0v80L0 105-51 80Z" fill="#102935"/>
+      <path d="M0 25 51 0v80L0 105Z" fill="#0a1c29"/>
+      <path d="M-51 0 0 25 51 0v4L0 29-51 4Z" fill="#35717a"/>
+      <path d="M-51 0 0-25 51 0 0 25Z" fill="currentColor" stroke="#73bdb1" stroke-width="1.2"/>
     </g>
-    <g id="unit">
-      <path d="M-37 0 0 19 37 0v10L0 29-37 10z" fill="#0e7773"/>
-      <path d="M-37 0 0-19 37 0 0 19z" fill="#74edd4" stroke="#c5fff3"/>
-      <path d="m-14 0 14-7 14 7-14 7z" fill="#103838"/>
+    <g id="pin">
+      <path d="M-19 0 0 10 19 0v6L0 16-19 6Z" fill="#167c77"/>
+      <path d="M-19 0 0-10 19 0 0 10Z" fill="#79ffe1"/>
+      <path d="M-6 0 0-3 6 0 0 3Z" fill="#103942"/>
     </g>
+    <g id="tower">
+      <path d="M-13 0v-58l13-7 14 7V0L0 7Z" fill="#163943"/>
+      <path d="M0-51 14-58V0L0 7Z" fill="#0b202b"/>
+      <path d="M-16-52v-10l16-8 17 8v10L0-44Z" fill="#0b212b"/>
+      <path d="M-16-62 0-70 17-62 0-54Z" fill="#43848a"/>
+      <path d="M-12-56-1-51m4 0 10-5" fill="none" stroke="#ffdd91" stroke-width="3"/>
+      <path d="M-8-38v17m5-15v17" stroke="#488990" stroke-width="2"/>
+    </g>
+    <!-- Geometric wordmark, independent of system fonts. -->
+    <path id="a" fill-rule="evenodd" d="M0 82 31 0h25l30 82H64l-5-16H26l-5 16ZM32 49h21L43 18Z"/>
   </defs>
-  <path fill="url(#bg)" d="M0 0h1120v240H0z"/>
-  <g mask="url(#edges)">
-    <path fill="url(#mesh)" d="M400 0h720v240H400z"/>
-    <use xlink:href="#tile" x="728" y="28"/><use xlink:href="#tile" x="784" y="56"/>
-    <use xlink:href="#tile" x="840" y="84"/><use xlink:href="#tile" x="896" y="112"/>
-    <use xlink:href="#tile" x="672" y="112"/><use xlink:href="#tile" x="728" y="140"/>
-    <use xlink:href="#tile" x="784" y="168"/><use xlink:href="#tile" x="840" y="196"/>
-    <use xlink:href="#tile" x="1008" y="112"/><use xlink:href="#tile" x="952" y="140"/>
-    <use xlink:href="#tile" x="896" y="168"/><use xlink:href="#tile" x="1064" y="140"/>
-    <path d="m504 252 224-112 112-56 112 56 168-84" stroke="#65ebd1" stroke-width="3" stroke-dasharray="7 5" fill="none"/>
-    <use xlink:href="#unit" x="728" y="130"/><use xlink:href="#unit" x="840" y="74"/>
-    <path d="M915 130l37-19 37 19v10l-37 19-37-19z" fill="#b96e33"/>
-    <path d="M915 130l37-19 37 19-37 19z" fill="#ffbb68" stroke="#ffe1b7"/>
-    <path d="M938 130l14-7 14 7-14 7z" fill="#503623"/>
-    <path d="M952 113V66m-7 0h14" fill="none" stroke="#ffcb87" stroke-width="2"/>
-    <circle cx="952" cy="54" r="5" fill="#ffbb68"/>
+  <path fill="url(#sky)" d="M0 0h1280v352H0z"/>
+  <ellipse fill="url(#haze)" cx="1076" cy="145" rx="285" ry="205"/>
+  <circle cx="1076" cy="147" r="106" fill="url(#light)"/>
+  <g stroke="#ffdfa7" fill="none" stroke-opacity=".44">
+    <circle cx="1076" cy="147" r="115"/>
+    <path d="M1076 21v19m0 213v20m-127-126h18m218 0h18"/>
+    <path stroke-dasharray="2 7" d="M1076 0v21M706 147h239m262 0h73"/>
   </g>
-  <g fill="none" stroke="#76edd4" stroke-width="9" stroke-linejoin="round">
-    <path d="M105 61 156 90V148L105 178 54 148V90Z"/>
-    <path d="M78 134v-29l27-16 27 16m-54 0 54 30-27 16"/>
+  <path fill="#f1cc9d" opacity=".55" d="m781 123 201-5 77 5zm336-33 95-5 68 3v2zm-4 57 167-6v6z"/>
+  <path fill="#487176" d="M398 221 690 87l80 62 78-34 34 11 37-19 52 34 18-4 50 23 63-11 46-30 55 23 77-39v249H398Z"/>
+  <path fill="#2b545d" d="M452 193 698 129l55 18 53-32 73 54 45-7 128 43 126-55 23 7 79-31v226H452Z"/>
+  <path fill="#183743" d="m435 217 226-68 71 36 22-2 50 30 61-22 85 28 185-29 101-20 44-15v197H435Z"/>
+  <path fill="#0b202b" d="m488 222 171-12 139 38 157-17 102 4 155-44 68 18v143H488Z"/>
+  <path fill="url(#grid)" d="M310 352 806 166l474 40v146Z"/>
+  <g color="#25505a">
+    <use xlink:href="#tile" x="993" y="184"/>
+    <use xlink:href="#tile" x="939" y="211"/>
+    <use xlink:href="#tile" x="1047" y="211"/>
+    <use xlink:href="#tile" x="1155" y="211"/>
+    <use xlink:href="#tile" x="777" y="238"/>
+    <use xlink:href="#tile" x="885" y="238"/>
+    <use xlink:href="#tile" x="993" y="238"/>
+    <use xlink:href="#tile" x="1101" y="238"/>
+    <use xlink:href="#tile" x="1209" y="238"/>
+    <use xlink:href="#tile" x="723" y="265"/>
+    <use xlink:href="#tile" x="831" y="265"/>
+    <use xlink:href="#tile" x="939" y="265"/>
+    <use xlink:href="#tile" x="1047" y="265"/>
+    <use xlink:href="#tile" x="1155" y="265"/>
+    <use xlink:href="#tile" x="669" y="292"/>
+    <use xlink:href="#tile" x="777" y="292"/>
+    <use xlink:href="#tile" x="885" y="292"/>
+    <use xlink:href="#tile" x="993" y="292"/>
+    <use xlink:href="#tile" x="1101" y="292"/>
+    <use xlink:href="#tile" x="1209" y="292"/>
   </g>
-  <g font-family="Arial, Helvetica, sans-serif">
-    <text x="198" y="136" font-size="78" font-weight="800" letter-spacing="-3" fill="#f1fbfb">ARK<tspan fill="#76edd4"> AUTO</tspan></text>
-    <text x="203" y="171" fill="#b0c9cd" font-size="15" font-weight="bold" letter-spacing="4">STRONGHOLD PROTOCOL</text>
+  <g color="#346c70">
+    <use xlink:href="#tile" x="993" y="147"/>
+    <use xlink:href="#tile" x="939" y="174"/>
+    <use xlink:href="#tile" x="1047" y="174"/>
+    <use xlink:href="#tile" x="993" y="201"/>
+  </g>
+  <g fill="#143743">
+    <path d="m927 170 65-33 68 33v14l-68 34-65-33Z"/>
+    <path fill="#0b212d" d="m992 203 68-33v14l-68 34Z"/>
+    <path fill="#467c7d" d="m927 170 65-33 68 33-68 33Z"/>
+    <use xlink:href="#tower" x="994" y="148"/>
+    <path d="M994 84V40" stroke="#0d2630" stroke-width="4"/>
+    <path d="M996 42c25 8 35-7 58 3l-10 7 10 9c-21-8-33 7-58 0Z" fill="#80ffdb"/>
+    <path d="m949 168 44-22 45 22v14l-45 23-44-23Z" fill="#0d2630"/>
+    <path d="m949 168 44-22 45 22-45 23Z" fill="#2c5d65"/>
+    <use xlink:href="#tower" x="950" y="170"/>
+    <use xlink:href="#tower" x="1036" y="170"/>
+    <use xlink:href="#tower" x="993" y="192"/>
+  </g>
+  <g color="#173642">
+    <use xlink:href="#tile" x="723" y="319"/>
+    <use xlink:href="#tile" x="831" y="319"/>
+    <use xlink:href="#tile" x="939" y="319"/>
+    <use xlink:href="#tile" x="1047" y="319"/>
+    <use xlink:href="#tile" x="1155" y="319"/>
+    <use xlink:href="#tile" x="1263" y="319"/>
+    <use xlink:href="#tile" x="885" y="346"/>
+    <use xlink:href="#tile" x="993" y="346"/>
+    <use xlink:href="#tile" x="1101" y="346"/>
+  </g>
+  <path d="m624 369 207-104 54 27 93-46" stroke="#7dffdf" stroke-width="4" stroke-dasharray="10 6" fill="none"/>
+  <use xlink:href="#pin" x="723" y="314"/><use xlink:href="#pin" x="831" y="260"/>
+  <use xlink:href="#pin" x="885" y="287"/>
+  <path fill="#83ffe4" d="m986 242-21 1 12 13Z"/>
+  <path d="m1161 351 48-59-54-27-36-18" stroke="#ffcb80" stroke-width="3" stroke-dasharray="7 6" fill="none"/>
+  <path fill="#ffd084" d="m1111 244 20 1-7 11Z"/>
+  <path fill="url(#left)" d="M0 0h1280v352H0Z"/>
+  <g fill="none" stroke="#b3e4de" opacity=".5">
+    <path d="M42 40h18M51 31v18m1178 0V31m-9 9h18M42 312h18m-9-9v18"/>
+    <path stroke-dasharray="2 8" d="M656 40h246M51 68v216"/>
+    <use xlink:href="#cross" x="788" y="80"/><use xlink:href="#cross" x="875" y="40"/>
+    <use xlink:href="#cross" x="686" y="150"/>
+  </g>
+  <g transform="translate(92 102)" font-family="Arial,DejaVu Sans,sans-serif" font-weight="bold">
+    <g fill="#79efd5">
+      <path d="M0-14 17-24 34-14V6L17 16 0 6Z"/>
+      <path d="M6 3v-14l11-6 11 6v6l-11-6-5 3v8l5 3v6Zm22-5V3l-7 4V1l-6-3v-6Z" fill="#0a1921"/>
+    </g>
+    <text x="51" y="2" font-size="19" letter-spacing="5" fill="#cce4e5">ARKNIGHTS</text>
+    <g transform="translate(0 38) skewX(-8) scale(.96)" fill="#f0faf6">
+      <use xlink:href="#a"/>
+      <path fill-rule="evenodd" d="M94 0h54l16 16v24l-13 12 17 30h-25l-15-27h-12v27H94Zm22 18v19h21l5-5v-9l-5-5Z"/>
+      <path d="M177 0h22v32h7l23-32h25l-31 40 32 42h-27l-22-32h-7v32h-22Z"/>
+      <path fill="#ffc879" d="M260 33h42v16h-42Z"/>
+      <g fill="#79efd5">
+        <use xlink:href="#a" x="309"/>
+        <path d="M402 0h22v59l5 5h19l5-5V0h22v66l-16 16h-41l-16-16Z"/>
+        <path d="M483 0h72v19h-25v63h-22V19h-25Z"/>
+        <path fill-rule="evenodd" d="M580 0h43l16 16v50l-16 16h-43l-16-16V16Zm11 18-5 5v36l5 5h21l5-5V23l-5-5Z"/>
+      </g>
+    </g>
+    <text x="0" y="169" font-size="23" letter-spacing="5" fill="#cce4e5">STRONGHOLD PROTOCOL</text>
   </g>
 </svg>

@@ -1,82 +1,89 @@
 <p align="center">
-  <img src="docs/assets/ark-auto.svg" alt="Ark Auto · Stronghold Protocol" width="100%">
-</p>
-
-<h1 align="center">Ark-Auto · 卫戍助手</h1>
-
-<p align="center">
-  《明日方舟》卫戍协议的 Windows 桌面助手。查看流派、比较抓牌策略，逐回合核对决策和执行结果。
+  <img src="docs/assets/ark-auto.svg" width="100%" alt="Ark-Auto · Arknights · Stronghold Protocol">
 </p>
 
 <p align="center">
-  <a href="https://github.com/Soapman233/Ark-auto/actions/workflows/offline.yml"><img src="https://github.com/Soapman233/Ark-auto/actions/workflows/offline.yml/badge.svg?branch=main" alt="离线检查"></a>
-  <img src="https://img.shields.io/badge/Windows-x64-2563a9?style=flat-square" alt="Windows x64">
-  <img src="https://img.shields.io/badge/UI-WPF-116861?style=flat-square" alt="WPF">
-  <img src="https://img.shields.io/badge/多人验收-待通过-a65b12?style=flat-square" alt="多人验收待通过">
+  <strong>English</strong> &nbsp;·&nbsp; <a href="README.zh-CN.md">简体中文</a>
 </p>
 
 <p align="center">
-  <a href="#从源码启动">从源码启动</a> · <a href="training/skills/KNOWLEDGE.md">运营知识库</a> · <a href="training/skills/SOURCES.md">教程索引</a> · <a href="CHANGELOG.md">开发进度</a> · <a href="RELEASING.md">正式版验收条件</a>
+  <a href="https://github.com/Soapman233/Ark-auto/actions/workflows/offline.yml"><img src="https://github.com/Soapman233/Ark-auto/actions/workflows/offline.yml/badge.svg?branch=main" alt="Offline checks"></a>
+  <img src="https://img.shields.io/badge/Windows-x64-196577?style=flat" alt="Windows x64">
+  <img src="https://img.shields.io/badge/WPF-.NET%209-216157?style=flat" alt="WPF on .NET 9">
 </p>
+
+**Ark-Auto** is a Windows companion for **Stronghold Protocol** in *Arknights*. Look up a lineup, see which operators to keep, and find a fallback when the shop won't give you the cards you need.
+
+[Quick start](#quick-start) · [Strategy notes](#strategy-notes) · [Model experiments](#model-experiments) · [Contribute](#contribute)
 
 > [!IMPORTANT]
-> **当前仅提供开发源码。** [0.8.9 本地候选](docs/多人补给与刷新复核-v0.8.9.md)修复开启试评后可能提前就绪的问题。PC 预检会提示读秒不清，MuMu 标准多人刷新前会再次核价。经济模型默认 AlphaArk 0.3.2，可切换至 0.3.0。道具补给请手动处理。多人连续实机验收为 **0/3**，暂不建议公开匹配。通过验收并人工复核后才会发布正式版。
+> **Source only.** A fresh build opens the read-only strategy library. The desktop UI and most strategy notes are in Simplified Chinese. There is no official installer yet.
 
-## 先看流派，再看证据
+## Quick start
 
-| 想了解什么 | 入口 |
-| --- | --- |
-| 禁用盟约、借用和指挥官改变时，哪些阵容还能玩？ | [流派目录](client/data/styles.json)收录复奏四合院、二本谢叙、迅捷萨尔贡、远见经济等 15 个条目，包含核心牌、转阵和风险 |
-| 电表倒转什么时候能启动？ | [开局与保血](training/notes/opening.md) · [经济条件](training/notes/economy.md) · [同一开局的两种结局](training/notes/reverse.md) |
-| 模型建议是否被执行，是否按时就绪？ | [多人回执核验](docs/多人就绪与核心手牌-v0.5.7.md) · [PC 机密商店](docs/机密商店与多人验收-v0.5.8.md) · [MuMu 道具补给](docs/MuMu整备与道具补给-v0.5.9.md) · [连续三局测试](tests/test_joint_review.py) |
-| 整局录像能训练什么？ | [界面与轮次](docs/多人界面与轮次训练.md) · [从错例复训到开战转场核对](docs/多人录像复训与连续性核验-v0.8.1.md) |
-| 攻略里的结论能否用于高难？ | [运营知识库](training/skills/KNOWLEDGE.md)区分教程主张、离线实验和失败反例，原视频可按分集追溯 |
+For a quick look without installing anything, open the [lineup catalog](client/data/styles.json) or [tutorial index](training/skills/SOURCES.md).
+
+To run the desktop library, install Git and the .NET 9 SDK on Windows x64. Open PowerShell and run the following commands. You can leave the game and emulator closed.
+
+```powershell
+git clone https://github.com/Soapman233/Ark-auto.git
+Set-Location Ark-auto
+.\client\build.cmd
+.\.runtime\native-client\ArkAuto.exe
+```
+
+Keep the executable inside the checkout. You can reopen it without rebuilding. The library needs no model weights, Python environment, or web server.
+
+**Try it** — Search for `Mon3tr` and select `复奏四合院`. The guide recommends holding cheap pairs early. If you're still missing two or more core operators, forcing the full lineup can cost you fights. Look under **转阵** for alternatives and **攻略来源** for the original guides.
 
 <p align="center">
-  <img src="docs/assets/library-source.png" alt="从源码启动的只读流派库，展示复奏四合院的核心干员、分阶段打法与攻略来源" width="848">
+  <img src="docs/assets/library-source.png" alt="The desktop library with a searchable lineup list on the left and core operators, stage-by-stage advice, risks and sources on the right" width="848">
 </p>
 
-<details>
-<summary>查看本地完整构建的模型选项与离线成绩</summary>
+## Strategy notes
 
-![0.5.9 完整构建中的流派试评和训练结果](docs/assets/library-059.png)
+| Question | Where to look |
+| --- | --- |
+| What should I buy in the first few rounds? | [Opening decisions](training/notes/opening.md) covers when to preserve health and when to save gold. |
+| When can the economy loop sustain itself? | [Economy conditions](training/notes/economy.md) and [two outcomes from the same opening](training/notes/reverse.md) show how free refreshes and action limits affect the result. |
+| Where did a recommendation come from? | The [knowledge base](training/skills/KNOWLEDGE.md) separates guide claims, experiments, and counterexamples. The [source index](training/skills/SOURCES.md) links to individual video parts. |
 
-当前完整构建可[选择 AlphaArk 0.3.2 或 0.3.0](docs/基础模型选择-v0.7.4.md)，支持有条件地启用 squad-10。13 流派的 alliance-13 只记录经济候选评分。截图中的成绩来自离线模拟，各阵容的实机表现还需逐项验证。
-
-</details>
-
-## 从源码启动
-
-**只想看攻略**可以直接打开[教程索引](training/skills/SOURCES.md)。已克隆仓库的用户也可用 Python 3.12 查询随源码保存的知识库，无需连接游戏。
+With Python 3.12, you can search the saved notes from the repository root. This example looks up the economy loop by its Chinese name.
 
 ```powershell
 python -B -X utf8 tools/ark_knowledge.py query 电表倒转
 ```
 
-**打开只读流派库**需要 Windows x64、Git 和 .NET 9 SDK。在 PowerShell 中运行以下命令。无需安装模拟器、下载模型或启动网页服务。
+<details>
+<summary>Optional setup for the local card pool</summary>
+
+With Python 3.12 and Node.js 24 installed, close the client, run both commands, then reopen it.
 
 ```powershell
-git clone https://github.com/Soapman233/Ark-auto.git
-cd Ark-auto
-.\client\build.cmd
-.\启动卫戍助手.cmd --source
+python setup.py
+node client/build-data.mjs
 ```
 
-下次可直接双击 `.runtime\native-client\ArkAuto.exe`。新克隆默认打开只读流派库，支持搜索和查阅攻略来源，不生成本局推荐，也不接管游戏。
+The setup script downloads a pinned simulator archive and checks its SHA-256 digest. You can also pass the archive path to `setup.py`. This step builds local card data. Live controls require a separate runtime and model weights, which are excluded from the repository.
 
-**可选的本地卡池**需要 Python 3.12 和 Node.js 24。按顺序运行 `python setup.py` 和 `node client/build-data.mjs`，然后重新打开客户端。前者会下载并校验固定版本的上游压缩包。已有对应压缩包时可用 `python setup.py 文件路径` 从本地安装。卡池生成后，若缺少实机引擎，客户端会显示「设置引擎目录」。
+</details>
 
-本仓库不附带实机引擎、游戏资源、个人训练权重或原始对局记录。
+## Model experiments
 
-## 开发与复核
+The library has **15 entries**. With the full local runtime, **13** can help break ties between cards that cost the same when the selected mode and available alliances allow it. The other two are research notes. The automated economy loop is a separate solo experiment for N10–N20.
 
-- [录像识别训练](docs/录像识别训练.md)支持从本地整局录像筛选补给画面，逐帧标注后按录制者和对局分别验证。[公开视频候选](training/vision/多人整局录像候选.md)列出初筛资料，本机已有的五段录像用于独立的界面与轮次研究。
-- [当前改动](CHANGELOG.md) 和 [多人稳定性路线图](docs/多人稳定性路线图.md) 记录已解决的问题、待验证场景与验收口径。
-- [参与开发](CONTRIBUTING.md) 说明如何在没有模拟器的环境里运行测试。[实验记录](DEVELOPMENT.md)保留历次单人和多人对照，标注「本机」的文件需要本地存档。
-- [提交异常](https://github.com/Soapman233/Ark-auto/issues/new?template=bug.md) 或 [补充流派与反例](https://github.com/Soapman233/Ark-auto/issues/new?template=strategy.md) 时，请移除账号、设备标识和原始日志。
+| Component | What it does in a full local build |
+| --- | --- |
+| [AlphaArk](docs/基础模型选择-v0.7.4.md) | Supplies the base economy policy. Choose 0.3.2 (default) or 0.3.0 for a run. |
+| [squad-10](DEVELOPMENT.md) | Can change a purchase decision in supported multiplayer setups. |
+| [alliance-13](docs/多人补给与刷新复核-v0.8.9.md) | Scores alternative choices across 13 lineups and records suggestions for review. |
+| [Replay training](docs/录像识别训练.md) | A separate tool for labeling local footage and testing screen recognition on held-out recordings. |
 
-## 项目与依赖
+> [!WARNING]
+> **Multiplayer validation is pending.** Avoid public matchmaking. Automation can put your account at risk and affect teammates. Handle supply picks manually. Runs that require this step do not count toward validation. A release requires three consecutive multiplayer runs on the same build, device type, and mode. Each run must finish without intervention from round one through the results screen and pass human review. [Release criteria](RELEASING.md)
 
-本项目为非官方研究工具，与游戏运营方无隶属关系。自动操作可能触发游戏限制并影响队友。请遵守游戏规则，优先使用离线环境。
+## Contribute
 
-感谢 [Stronghold Protocol](https://github.com/sganggs/Stronghold-Protocol) 的模拟引擎、[ArkHarness](https://github.com/ArkStrongholdRL/ArkHarness) 的桌面控制接口、[MaaFramework](https://github.com/MaaXYZ/MaaFramework) 的识别与输入框架，以及 [AlphaArk](https://github.com/Archettto/alpha-ark) 的策略研究。参见[依赖来源与使用范围](THIRD_PARTY.md)。
+Start with the [offline checks](CONTRIBUTING.md), [changelog](CHANGELOG.md), or [multiplayer roadmap](docs/多人稳定性路线图.md). You can [report a bug](https://github.com/Soapman233/Ark-auto/issues/new?template=bug.md) or [share a strategy and a counterexample](https://github.com/Soapman233/Ark-auto/issues/new?template=strategy.md) in English or Chinese. Please omit account details, device identifiers, raw screenshots, and full logs.
+
+Ark-Auto is an unofficial community project. Thanks to [Stronghold Protocol](https://github.com/sganggs/Stronghold-Protocol), [ArkHarness](https://github.com/ArkStrongholdRL/ArkHarness), [MaaFramework](https://github.com/MaaXYZ/MaaFramework), and [AlphaArk](https://github.com/Archettto/alpha-ark). See [third-party notices](THIRD_PARTY.md).
