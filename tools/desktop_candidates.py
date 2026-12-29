@@ -109,11 +109,17 @@ class DesktopSidecar(Sidecar):
         if fallback:
             kw["jointShopField"] = list(fallback.slots)
         fill = None
-        if joint and not profile and left is None and not fallback:
+        # The read-only preview shares the base logits. An executable specialist
+        # still owns its entire decision and cannot request this fallback.
+        if (joint and left is None and not fallback
+                and (not profile or profile[2].get("plan") == "alliance-13")):
             fill = desktop_replacement.prepare(self, state, kw)
             if fill:
                 kw["jointFillBeforeRemoval"] = True
         result = super().request(op, state, **kw)
+        # Only the local scorer below can produce an evaluated preview.
+        if "alliance13" in result:
+            raise SidecarError("试评来源无法核实，请手动接管")
         proposal = result.pop("squadProposal",None)
         if profile:
             result = profile[0].choose(profile[1],state,kw["phase"],result,proposal)

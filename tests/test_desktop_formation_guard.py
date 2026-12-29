@@ -265,6 +265,53 @@ class TestFormationGuard(unittest.TestCase):
                     change(bad)
                     self.assertFalse(_formation_evidence(bad,[prior,bad],"assist",MODE))
 
+    def test_full_xiexu_formation_needs_current_turn_withdrawal_of_exact_twin(self):
+        def instance():
+            live=roster("xiexu")
+            own=live.model_state["self"]
+            own["bandId"]=live.state.band_id="band_bond"
+            live.state.stage_id=live.model_state["match"]["stageId"]="act3autochess_m01"
+            tiles=layout_tiles(DATA.stage(live.state.stage_id),"normal")
+            for p,k in zip(own["board"],tiles):
+                p["row"],p["col"]=map(int,k.split(","))
+            own.update(deployField="normal",deployTiles=tiles)
+            own["hand"][9]=card("角峰",9)
+            live.observed=deepcopy(live.model_state)
+            live.backend.benched.add(9)
+            live.row["replacementWindow"]=dict(uid=1,count=len(own["board"]),cap=len(own["board"]),
+                                               source="sell",spare=False)
+            return live
+
+        live=instance()
+        self.assertTrue(protect_core(live))
+        self.assertEqual(live.backend.counts["sells"],0)
+        self.assertEqual(live.command,dict(name="end"))
+        row=live.receipt()
+        self.assertTrue(observe_core_guard(live,row))
+        prev=deepcopy(row["state"])
+        pos=prev["self"]["board"][-1]
+        pos.update(prev["self"]["hand"][9])
+        prev["self"]["hand"][9]=None
+        to=dict(area="hand",idx=0)
+        move=dict(decision="prep",round=11,commandId="withdraw",state=prev,
+                  command=dict(name="move",uid=9,to=to,dir="RIGHT"),
+                  alphaArk=dict(ok=True,action=dict(kind="bench",uid=9,to=to)),
+                  result=dict(submitted=True,stageId=prev["match"]["stageId"],name="角峰",
+                              row=pos["row"],col=pos["col"],handSlot=9))
+        self.assertTrue(_formation_evidence(row,[move,row],"xiexu",MODE))
+        for earlier in ([],[move,dict(decision="reconnect",round=11)],[dict(move,round=10)],
+                        [dict(move,result=dict(move["result"],handSlot=0))]):
+            self.assertFalse(_formation_evidence(row,earlier+[row],"xiexu",MODE))
+        for change in (lambda x:x.backend.benched.clear(),
+                       lambda x:x.row["replacementWindow"].update(spare=True),
+                       lambda x:x.model_state["self"].update(funds=5),
+                       lambda x:x.model_state["self"]["hand"][9].update(card("初雪",9)),
+                       lambda x:x.model_state["self"]["hand"][9].update(items=["item"])):
+            candidate=instance()
+            change(candidate)
+            candidate.observed=deepcopy(candidate.model_state)
+            self.assertFalse(protect_core(candidate))
+
     def test_hidden_same_turn_locked_copy_requires_independent_receipt(self):
         for bench in (False,True):
             live,prior=hidden("帕拉斯",lock=True,bench=bench)

@@ -78,7 +78,36 @@ def classify(e):
     return finish("unknown","no_complete_page")
 
 
-def extract(frame, reader, *, client):
+def _prompt(frame):
+    return any("确认选择" in row.text for i in range(6)
+               for row in frame.rows("Bounty.MultiName0",
+                   roi=[173+(i%3)*342,307+(i//3)*297,289,62]))
+
+
+def review_phase(frame, snapshot):
+    """Return only a conclusive display label, never turn or action evidence.
+
+    Return-to-decision wins over any conflict. A hard blocker precludes
+    even a confirmation hint, whereas a turn banner may coexist with one.
+    """
+    if frame.hit("Screen.ReturnToDecision"):
+        return "return_to_decision"
+    if snapshot.get("round") is not None and _number(snapshot["round"],14) is None:
+        return "conflict"
+    # Inspect the expensive obstruction group last. Its direct children
+    # populate the same Frame cache used by the subsequent individual reads.
+    for k in BLOCKERS:
+        if k not in ("Scene.Obstruction","Screen.OperatorDetailsVisible","Bounty.MultiTurn") and frame.hit(k):
+            return "conflict"
+    frame.first_hit("Scene.Obstruction")
+    if frame.hit("Scene.Obstruction") or frame.hit("Screen.OperatorDetailsVisible"):
+        return "conflict"
+    if not frame.hit("Supply.Screen") and not frame.hit("Screen.PrepHud"):
+        return "conflict" if frame.hit("Bounty.MultiTurn") or _prompt(frame) else "unknown"
+    return None
+
+
+def extract(frame, reader, *, client, snapshot=None):
     """Use only a caller-provided offline Frame and Reader. Never request a screenshot."""
     img = frame.image
     if (client != "mumu" or getattr(img,"shape",None) != (720,1280,3)
@@ -87,7 +116,7 @@ def extract(frame, reader, *, client):
     import desktop_mumu_supply_view as mu
     from harness.screen.state import screen_snapshot
     from harness.screen.read import integer
-    snap = screen_snapshot(frame)
+    snap = screen_snapshot(frame) if snapshot is None else snapshot
     flags = {key:frame.hit(key) for key in NODES}
     # OCR on a recognition-only name node with a local override. Never run an action node.
     def text(roi):
@@ -101,9 +130,7 @@ def extract(frame, reader, *, client):
         seconds = mu.seconds(frame)
     if flags["Screen.PrepHud"]:
         prep_seconds = integer(frame.text("Screen.PrepSeconds",min_score=.95))
-    check_prompt = any("确认选择" in row.text for i in range(6)
-                       for row in frame.rows("Bounty.MultiName0",
-                           roi=[173+(i%3)*342,307+(i//3)*297,289,62]))
+    check_prompt = _prompt(frame)
     return dict(client=client,screen=snap["screen"],round=snap.get("round"),anchored=snap["canReady"],
                 flags=flags,title=title if title in ("道具补给","战术决策","机密商店") else None,
                 fold=fold if fold=="收起" else None, peerText=peer if peer in PEER else None,

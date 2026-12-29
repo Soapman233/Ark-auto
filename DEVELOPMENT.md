@@ -4,6 +4,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[多人补给与刷新复核](docs/多人补给与刷新复核-v0.8.9.md)记录复奏试评与补位、低金撤回同卡、同帧核价、补给交接和录像复训。四个作者组中的五段录像重复训练后，观战模型新增三张准备误拒。16 对新四人终极开局没有触发跨轮保阵，保留现有决策模型。[复训核对](tools/ark_ready_repeat.py) · [本地结果](docs/多人补给与刷新复核-v0.8.9.md#录像能反复训练什么)<!-- runs/desktop/assessment089/README.md -->
+
 [多人确认与补位计时](docs/多人确认与补位计时-v0.8.8.md)记录四种规程的中断提示、PC 弹窗回放、刷新核价、补给记录归属和末轮延迟对照。五段旧录像补标 400 帧，按作者留出评估。[阶段识别复训](tools/ark_ready_video_refit.py) · [弹窗筛查](tools/ark_ready_prompts.py) · [二本谢叙换人后续对照](tools/alpha_bond_hold_review.py)
 
 [多人首轮恢复与就绪回执](docs/多人首轮恢复与就绪回执-v0.8.7.md)记录 7 组部署回放、29 组商店复查、2,436 个收官条件与 145 个录像时间点。[就绪诊断](tools/desktop_ready_failure.py) · [阶段识别复训](tools/ark_ready_video_fit.py) · [配对换人审计与训练](tools/alpha_bond_exchange_fit.py)

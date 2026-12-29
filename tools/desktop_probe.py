@@ -177,7 +177,22 @@ def readiness(scene, mode, rnd, stage):
     return True, "已识别整备页。需查看禁用盟约时，请手动打开本局信息再读取。"
 
 
-def inspect_frame(frame, reader):
+def clock_warning(frame, mode, rnd):
+    """Only a warning for the currently displayed PC frame. Never a deadline."""
+    rounds = mode.get("rounds")
+    spec = rounds.get(str(rnd)) if isinstance(rounds,dict) else None
+    limit = spec.get("prepTime") if isinstance(spec,dict) else None
+    text = frame.text("Screen.PrepSeconds",min_score=.95)
+    if (type(rnd) is not int or not 1 <= rnd <= 15 or type(limit) is not int
+            or not 0 < limit <= 215 or not isinstance(text,str)
+            or not re.fullmatch("[0-9]{1,3}",text) or int(text)>limit):
+        return "unreadable"
+    if int(text)<=5:
+        return "short"
+    return None
+
+
+def inspect_frame(frame, reader, *, pc_clock=False):
     import desktop_spectator
     from desktop_training import read_frame, TRAINING
     from harness.screen.state import screen_snapshot
@@ -233,9 +248,14 @@ def inspect_frame(frame, reader):
     mode_id = mode.get("modeId")
     kind = ("joint" if mode_id and mode_id.startswith("mode_multi_") else
             "solo" if mode_id and mode_id.startswith("mode_single_") else None)
-    return dict(ok=True, scene=scene, ready=ready, mode=kind, modeId=mode_id, round=rnd, stageId=stage,
+    result = dict(ok=True, scene=scene, ready=ready, mode=kind, modeId=mode_id, round=rnd, stageId=stage,
                 commander=None, disabled=sorted(set(disabled)), static=mode.get("inactiveBondIds") or [],
                 scope=scope, known=scope == "full", owned=owned, message=message)
+    if pc_clock and ready and kind=="joint" and scene=="preparation":
+        warning=clock_warning(frame,mode,rnd)
+        if warning:
+            result["clockWarning"]=warning
+    return result
 
 
 def check_portrait(result, commander):
@@ -246,7 +266,7 @@ def check_portrait(result, commander):
         result["message"] = "未识别到指挥官头像。请收起遮挡面板后重读，当前识别库未覆盖全部指挥官。"
 
 
-def recognize(image, pc):
+def recognize(image, pc, *, check_clock=False):
     """Bind OCR to a single offline frame, never to a device with input support."""
     from maa.custom_recognition import CustomRecognition
     from maa.resource import Resource
@@ -288,7 +308,7 @@ def recognize(image, pc):
 
         def analyze(self, context, argv):
             try:
-                self.result = inspect_frame(Frame(context, argv.image), reader)
+                self.result = inspect_frame(Frame(context, argv.image), reader, pc_clock=pc and check_clock)
             except Exception as exc:
                 self.error = exc
             return self.AnalyzeResult((0, 0, 1, 1), {})
@@ -336,7 +356,7 @@ def main():
         image = pc_screenshot(args.token)
     else:
         image = decode_frame(adb_screenshot(args.token))
-    result = recognize(image, pc)
+    result = recognize(image, pc,check_clock=args.device=="pc")
     if args.image:
         result["ready"] = False
         result["message"] = "离线截图仅供复盘。" + result["message"]

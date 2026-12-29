@@ -1619,6 +1619,22 @@ class AuditTests(unittest.TestCase):
                     self.assertEqual(report["continuous"], not blocked)
                     self.assertEqual(report["readyReceipts"], 14)
 
+    def test_joint_supply_receipts_are_bound_to_their_controller(self):
+        folder=Path(self.tmp.name)
+        stamp=datetime.fromtimestamp(START+5,ZONE).isoformat(" ",timespec="milliseconds")
+        for pc,mode in ((False,"standard"),(False,"abyss"),(True,"abyss")):
+            for node,op in (("Draft.Supply","Custom"),("Supply.ClickSlot","Click"),
+                            ("Supply.SendConfirm","LongPress")):
+                for pid in (42,420):
+                    details=dict(action=op,name=node,success=True)
+                    line=f"[{stamp}][INF][Px{pid}][TaskBase::run_action] [result="+json.dumps(details)+"]\n"
+                    (folder/"maafw.log").write_text(line,encoding="utf8")
+                    errors=set()
+                    native_events(folder,42,ZONE,"pc" if pc else "adb",errors,(START,START+4),
+                                  supply_until=START+6,reject_mumu_supply=mode=="standard")
+                    blocked=pid==42 and (mode=="standard" or (pc and node!="Draft.Supply"))
+                    self.assertEqual(errors,{"supplyChain"} if blocked else set())
+
     def test_062_supply_non_inputs_and_other_drafts_do_not_count(self):
         folder = Path(self.tmp.name)
         lines = []

@@ -480,7 +480,7 @@ internal static class SupplyReviewData
            elapsed!=session.ElapsedMs||!Flag(data,"partial",session.Partial))throw Invalid();
         var frames=new List<Frame>();
         var signals=new List<Signal>();
-        int previous=0,time=0,scanned=0,prompts=0,preps=0;
+        int previous=0,time=0,scanned=0,prompts=0,preps=0,lastPrompt=-1;
         foreach(var node in rows){
             if(node is not JsonObject row||row["taken"] is not JsonArray {Count: <=3} taken)throw Invalid();
             int index=Count(row,"index",reads-(session.Partial?1:0)),ms=Count(row,"readMs",Math.Min(elapsed,44999));
@@ -517,7 +517,7 @@ internal static class SupplyReviewData
             bool bound=!row.ContainsKey("session")||row["session"] is JsonValue sid&&
                        sid.TryGetValue<string>(out var source)&&source==session.Id;
             if((allFrames||prompt)&&!bound)throw Invalid();
-            if(bound&&prompt)prompts++;
+            if(bound&&prompt){prompts++;lastPrompt=frames.Count;}
             if(bound&&phase=="preparation")preps++;
             var detail=prompt?"仅识别到文字，无法确认道具到账":!bound?"会话编号不符":phase=="unscanned"?"未抽检，需核对原图":
                        slots.Count==0?"暂无已核实占位":"已核实占用第 "+string.Join("、",slots)+" 格";
@@ -529,8 +529,31 @@ internal static class SupplyReviewData
         if(scanned!=reviewed)throw Invalid();
         var partial=session.Partial?"　末次读取未保存。":"";
         var mode=allFrames?"已逐帧分析":"已抽检";
+        // The timeline can locate a later picture, never confirm ownership
+        // or delivery. Don't join separate reads across scope or clock gaps.
+        string locate="未定位确认文字，请查看原图。";
+        if(lastPrompt>=0){
+            var first=signals[lastPrompt];
+            string at=$"末次提示 +{first.Ms/1000.0:0.000} 秒";
+            locate=at+"，之后未定位整备。";
+            var seen=new HashSet<string>(frames.Take(lastPrompt+1).Select(f=>f.Sha));
+            for(int i=lastPrompt+1;i<signals.Count;i++){
+                var s=signals[i];
+                var prior=signals[i-1];
+                if(!frames[i].Bound||first.Context==null||s.Context!=first.Context||
+                   s.Index!=prior.Index+1||s.Ms<=prior.Ms||s.Ms-prior.Ms>=2000||
+                   !seen.Add(frames[i].Sha)||s.Phase is "unscanned" or "unknown" or "conflict"){
+                    locate=at+"，之后有记录间隔或未核对画面。";
+                    break;
+                }
+                if(s.Phase=="preparation"){
+                    locate=at+$"，后续整备 +{s.Ms/1000.0:0.000} 秒。";
+                    break;
+                }
+            }
+        }
         return new(session,$"{mode} {reviewed} 张　可查 {frames.Count(f=>f.Bound)} 张　采样 {elapsed/1000.0:0.0} 秒"+partial+
-                   $"\n确认文字 {prompts} 张 · 整备 {preps} 张。请核对本人回合、选中格、确认和装备栏变化。",
+                   $"\n确认文字 {prompts} 张 · 整备 {preps} 张。{locate}\n请核对本人回合、选中格、确认和装备栏变化。提示文字不能证明入库。",
                    MarkFocus(frames,signals));
     }
 
@@ -774,8 +797,8 @@ public partial class Shell
             int index=timeline.SelectedIndex;
             int pos=review?.NextFocus(index)??-1;
             next.IsEnabled=!busy&&pos>=0&&pos!=index;
-            next.Content=pos<0?(review==null?"下一处待查":"未标出待查帧"):
-                         pos==index?"已选中唯一待查帧":
+            next.Content=pos<0?(review==null?"下一处待查":"暂无定位标记"):
+                         pos==index?"已选中标记帧":
                          pos<index?"回到首处待查":"下一处待查";
             show.IsEnabled=!busy&&photo.Source==null&&review?.Matches(Selected(),index,Current())==true;
             previous.IsEnabled=CanPage()&&review!.Adjacent(index,-1)>=0;

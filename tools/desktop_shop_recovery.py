@@ -5,6 +5,7 @@ neither a purchase receipt nor evidence that an operator joined the roster.
 """
 from copy import copy
 from math import isfinite
+from time import perf_counter
 
 from desktop_rescan_budget import full_window
 import desktop_shop_field
@@ -395,6 +396,118 @@ def _check_refresh_quote(live):
                                                (seen.get("refreshPrice"), price)))
                 or (type(free) is int and free > 0 and price != 0)):
             raise RuntimeError("刷新报价、店级或余额与本轮决策不符，未执行交易")
+
+
+_QUOTE = "Desktop.RefreshQuote"
+_REJECTED = "Desktop.RefreshRejected"
+
+
+def _visible_refresh(frame, expected):
+    """Read the button independently of Reader.control_price's tactic cache."""
+    from harness.screen.read import expanded_shop_level, screen_integer
+    rnd, level, funds, price = expected
+    if (screen_integer(frame, "Round.Number", r"回合([0-9]+)") != rnd
+            or screen_integer(frame, "Screen.Funds") != funds):
+        return False
+    seen_level = expanded_shop_level(frame)
+    if seen_level is not None and seen_level != level:
+        return False
+    digit = screen_integer(frame, "Screen.RefreshPrice")
+    free = frame.hit("Shop.FreeRefresh")
+    return (price == 0 and free and digit in (None, 0)) or (price == digit == 1 and not free)
+
+
+def _standard_refresh(live):
+    return (live.clock is not None and live.state.mode_id == "mode_multi_funny"
+            and live.req.get("mode") == "joint" and live.req.get("device") == "adb")
+
+
+class _RefreshQuote:
+    """One standard MuMu refresh. The callback shares the native click frame."""
+    def __init__(self, live, tasker):
+        self._shop_owner, self.reader, self.tasker = live, live.reader, tasker
+        self.turn, self.expected_round = _shop_turn(live.state), live.state.round
+        self.row, self.command = live.row, live.row["commandId"]
+        self.reserve = live.row["reserveSec"]
+        self.empty = (live.track.deployed_chess_count() == 0 and
+                      all(v["self"].get("deployCount") == 0 for v in (live.observed, live.model_state)))
+        self.deadline = live.prep_deadline()
+        self.quote = self._quote()
+        self.attempted = self.approved = False
+
+    def _quote(self):
+        live = self._shop_owner
+        own = live.model_state["self"]
+        return live.state.round, own["shop"]["level"], own["funds"], own["shop"]["refreshPrice"]
+
+    def _current(self):
+        live = self._shop_owner
+        live.guard.check()
+        deadline = live.prep_deadline()
+        return (_standard_refresh(live) and live.tasker is self.tasker
+                and self.tasker.screen_recognizers.desktop_wait_owner is live
+                and live.reader is self.reader and self.reader.mode_id_hint == self.turn[2]
+                and self.turn == _shop_turn(live.state) and live.row is self.row
+                and live.row.get("commandId") == self.command and live.row.get("reserveSec") == self.reserve
+                and self.command in live._desktop_shop_submitted and live.row.get("command") == live.command
+                and live.command.get("name") in ("refresh", "g.refresh") and self._quote() == self.quote
+                and type(deadline) in (int, float) and isfinite(deadline) and deadline <= self.deadline)
+
+    def analyze(self, context, argv):
+        import json
+        from desktop_shop import _shop_window
+        from harness.screen.native import Frame
+        kind = json.loads(argv.custom_recognition_param)
+        if kind == _REJECTED:
+            return (0, 0, 1, 1) if self.attempted and not self.approved else None
+        if kind != _QUOTE or self.attempted:
+            return None
+        self.attempted = True
+        self._shop_started = perf_counter()
+        if argv.image.shape != (720, 1280, 3) or not self._current():
+            return None
+        frame = Frame(context, argv.image)
+        if not _shop_window(self, frame, False) or not _visible_refresh(frame, self.quote):
+            return None
+        live = self._shop_owner
+        _check_refresh_quote(live)
+        if not self._current():
+            return None
+        left = min(self._shop_clock[2], live.prep_deadline()) - perf_counter()
+        if left <= 5 or (left <= self.reserve and not self.empty):
+            return None
+        self.approved = True
+        return (0, 0, 1, 1)
+
+
+def refresh_task(live, task, tasker, entry, override):
+    """Keep the original action, target and navigation. Reject stale HUDs before input."""
+    if not _standard_refresh(live):
+        return task(tasker, entry, override)
+    from harness.screen.session import task_recognition
+    links = tasker.screen_recognizers.resource.get_node_data("Scene.RackAccess")["next"]
+    if override or not links or links[0].get("name") != "Scene.Command" or not links[0].get("anchor"):
+        raise RuntimeError("刷新入口已变化，未提交交易")
+    gate = _RefreshQuote(live, tasker)
+    options = {
+        "Shop.RefreshKnown": dict(recognition="And",
+                                  all_of=["Shop.FreezeEnabledColor", "Scene.RackVisible", _QUOTE]),
+        "Scene.RackAccess": dict(next=[links[0], _REJECTED, *links[1:]]),
+        _QUOTE: dict(recognition="Custom", custom_recognition="ArkShopControl",
+                     custom_recognition_param=_QUOTE),
+        _REJECTED: dict(recognition="Custom", custom_recognition="ArkShopControl",
+                        custom_recognition_param=_REJECTED, action="StopTask",
+                        pre_delay=0, post_delay=0, max_hit=1),
+    }
+    with task_recognition(tasker, "ArkShopControl", gate):
+        result = task(tasker, entry, options)
+    if not gate.approved:
+        raise RuntimeError("未能核实当前刷新价格、余额或时限，已停止刷新，请核对商店")
+    if not gate._current():
+        raise RuntimeError("刷新回执与当前整备不符，请手动核对商店")
+    now = perf_counter()
+    live.start_prep_timer(gate.expected_round, now, max(0, gate._shop_clock[2] - now))
+    return result
 
 
 def _carry_paid(live, result):
@@ -808,6 +921,10 @@ class ShopRecovery:
         self._check_repeat_refresh()
         _check_refresh_quote(self)
         desktop_shop_window.dispatch(self, "refresh")
+        session = getattr(getattr(self, "tasker", None), "screen_recognizers", None)
+        if (_standard_refresh(self) and session is not None
+                and getattr(session, "desktop_wait_owner", None) is not self):
+            raise RuntimeError("未能绑定当前多人刷新任务，未提交交易")
         return super().io_refresh()
 
     def io_level(self):

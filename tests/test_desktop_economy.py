@@ -185,6 +185,60 @@ class PaidRefreshTests(unittest.TestCase):
         t.io_refresh()
         self.assertEqual(t.sent,1)
 
+    def test_native_refresh_frame_must_confirm_the_same_quote(self):
+        from desktop_shop_recovery import _QUOTE, _REJECTED, _RefreshQuote
+
+        for case in ("paid","free","cacheFree","cachePaid","zero","round","level","both","blank",
+                     "expired","expiredDuringOcr","changedOwner","changedCommand","training"):
+            with self.subTest(case=case):
+                t=self.proposed(int(case not in ("free","cacheFree")))
+                t.req.update(device="adb")
+                t.reader=NS(mode_id_hint=t.state.mode_id)
+                session=NS(desktop_wait_owner=t)
+                t.tasker=NS(screen_recognizers=session)
+                t._desktop_shop_submitted={t.row["commandId"]}
+                gate=_RefreshQuote(t,t.tasker)
+                now=[0.]
+                def text(name,**kw):
+                    if name=="Screen.RefreshPrice" and case=="expiredDuringOcr":
+                        now[0]=28.
+                    return {"Screen.PrepSeconds":"11" if case=="expired" else "30",
+                            "Round.Number":"回合7" if case=="round" else "回合6",
+                            "Screen.Funds":"0" if case=="zero" else "8",
+                            "Screen.RefreshPrice":"" if case in ("free","cachePaid","blank") else "1"}[name]
+                frame=NS(text=text,first_hit=lambda key:"Shop.LevelBadge."+("3" if case=="level" else "2"),
+                         rows=lambda *a,**kw:[NS(text="入门协议" if case=="training" else "标准模拟",score=.99)],
+                         hit=lambda key:key=="Shop.FreeRefresh" and case in ("free","cachePaid","both"))
+                if case=="changedOwner":session.desktop_wait_owner=None
+                if case=="changedCommand":t.row["commandId"]="f"*32
+                arg=NS(custom_recognition_param=json.dumps(_QUOTE),image=NS(shape=(720,1280,3)))
+                with patch("harness.screen.native.Frame",return_value=frame), \
+                     patch("desktop_shop.perf_counter",side_effect=lambda:now[0]), \
+                     patch("desktop_shop_recovery.perf_counter",side_effect=lambda:now[0]):
+                    allowed=case in ("paid","free")
+                    self.assertEqual(bool(gate.analyze(None,arg)),allowed)
+                    self.assertIsNone(gate.analyze(None,arg))  # never authorize a retry
+                    arg.custom_recognition_param=json.dumps(_REJECTED)
+                    self.assertEqual(bool(gate.analyze(None,arg)),not allowed)
+                    self.assertEqual(t.sent,0)
+
+    def test_only_standard_mumu_refresh_uses_native_quote(self):
+        from desktop_shop_recovery import refresh_task
+        for device,mode in (("pc","mode_multi_funny"),("adb","mode_multi_abyss")):
+            t=self.proposed()
+            t.req.update(device=device)
+            t.state.mode_id=mode
+            task=Mock(return_value="original")
+            self.assertEqual(refresh_task(t,task,None,"Shop.RequestRefresh",None),"original")
+            task.assert_called_once_with(None,"Shop.RequestRefresh",None)
+        t=self.proposed()
+        t.req.update(device="adb")
+        t.tasker=NS(screen_recognizers=NS(desktop_wait_owner=None))
+        with patch("desktop_shop_window.perf_counter",return_value=0),self.assertRaisesRegex(
+                RuntimeError,"绑定当前多人"):
+            t.io_refresh()
+        self.assertEqual(t.sent,0)
+
     def test_unresolved_refresh_survives_nonsettling_receipts(self):
         for name,receipt in (("freeze",dict(action="freeze",clicked=True)),
                              ("move",dict(submitted=True)), ("equip",dict(submitted=True)),

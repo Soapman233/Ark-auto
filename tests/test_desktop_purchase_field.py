@@ -144,6 +144,72 @@ class PurchaseFieldTests(unittest.TestCase):
         self.assertEqual(w.row["state"]["self"]["deployField"], "normal")
         return calls[0][1]
 
+    def test_sidecar_cannot_supply_local_preview(self):
+        side = self.fx.dc.Sidecar
+        request = side.request
+        def injected(*args, **kwargs):
+            raw = request(*args, **kwargs)
+            raw["alliance13"] = dict(plan="alliance-13", accepted=False, score="bad")
+            return raw
+        with self.model("econ-v0.3.2") as sc:
+            self.predict(self.worker(sc, False, 20.077))
+            w = self.worker(sc, False, 20.077)
+            with patch.object(side, "request", injected), self.assertRaisesRegex(
+                    self.fx.dc.SidecarError, "试评来源"):
+                self.predict(w)
+
+    def test_passive_preview_preserves_pc_purchase_fallback(self):
+        import desktop_replacement as replacement
+        import desktop_squad as squad
+        import desktop_policy_receipt as receipts
+        styles = json.loads((APP / "client/data/styles.json").read_bytes())
+        with self.model(VERSIONS[1]) as sc, patch.object(squad, "perf_counter", return_value=0.):
+            for sid, funds, seconds, scored in (("court", 4, 21., 0), ("precision", 6, 24.1, 1)):
+                view = normal_board()
+                view["self"].update(bandId="band_bonus", funds=funds)
+                view["config"]["modeId"] = "mode_multi_abyss"
+                view["match"]["round"] = 6
+                pairs = []
+                for enabled in (False, True):
+                    with patch.object(sys.modules[__name__], "normal_board", return_value=view):
+                        w = self.worker(sc, True, seconds)
+                    w._shop_open = True
+                    w.req.update(style=sid, alliance13=enabled, round=6)
+                    w.style = next(x for x in styles if x["id"] == sid)
+                    w.state.round = w.state.prep_round = w.state.clock_round = w.state.holdings_round = 6
+                    w.backend.turn = (0, 6)
+                    w.report = NS(doc={})
+                    w.report.write = lambda *args, **kw: w.report.doc.update(kw)
+                    w.squad10 = squad.load(w.req, w.style, w.report)
+                    raw = self.predict(w)
+                    result = w.row["alphaArk"]
+                    self.assertEqual(w.command["name"], "move")
+                    self.assertEqual(raw["action"], {"kind": "buy", "idx": 1})
+                    self.assertEqual(w.report.doc.get("alliance13Scored", 0), scored if enabled else 0)
+                    self.assertTrue(replacement.valid_record(w.row, "pc"))
+                    self.assertEqual(receipts.receipt(w.row, "test", 1)["source"], "fillBeforeBuy")
+                    pairs.append((raw["count"], raw["probability"], raw["fieldBackup"],
+                                  w.command, w.row["reserveSec"], result["fillBeforeBuy"]))
+                self.assertEqual(*pairs)
+                if scored:
+                    self.assertIs(result["alliance13"]["accepted"], False)
+                    for edit in (dict(sha256="invalid"),dict(score=True),dict(score=float("inf")),
+                                 dict(style="unknown"),dict(round=6.0)):
+                        bad=deepcopy(w.row)
+                        bad["alphaArk"]["alliance13"].update(edit)
+                        self.assertFalse(replacement.valid_record(bad, "pc"))
+                    for key, change in (("config",dict(modeId="mode_multi_normal")),
+                                        ("self",dict(bandId="band_bond"))):
+                        bad=deepcopy(w.row)
+                        bad["state"][key].update(change)
+                        self.assertFalse(replacement.valid_record(bad, "pc"))
+                    result["alliance13"]["accepted"] = True
+                    self.assertFalse(replacement.valid_record(w.row, "pc"))
+                else:
+                    self.assertEqual(raw["squadProposal"]["skip"], "noProposal")
+                    result["squad10"] = dict(accepted=True)
+                    self.assertFalse(replacement.valid_record(w.row, "pc"))
+
     def test_real_purchase_window(self):
         import desktop_replacement
         for version in VERSIONS:

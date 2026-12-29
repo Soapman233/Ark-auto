@@ -79,9 +79,11 @@ export function squadProposal(req,m,ps,candidates,logits,best){
 // native bridge has already assigned each executable field its legal tile.
 export function shopField(req,candidates,logits,best){
   const own=req.state.self,original=candidates[best].act;
-  if(req.jointCandidateGuard!==true||req.phase!=='econ'||req.squad10||
-      !openingModes.has(req.state.config.modeId))return;
   const fill=req.jointFillBeforeRemoval===true;
+  const previewBuy=fill&&req.squad10?.plan==='alliance-13'&&original.kind==='buy'&&
+    req.state.config.modeId==='mode_multi_abyss'&&own.bandId==='band_bonus';
+  if(req.jointCandidateGuard!==true||req.phase!=='econ'||(req.squad10&&!previewBuy)||
+      !openingModes.has(req.state.config.modeId))return;
   if(fill){
     if(req.jointShopField||!(own.deployCount>0&&own.deployCount<own.deployCap))return;
     if(original.kind==='buy'){
@@ -120,7 +122,8 @@ if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===entry.href){
     '  if(alternative)return {value,count:candidates.length,probability:alternative.probability,',
     '    action:alternative.action,candidateGuard:alternative.candidateGuard,openingGuard:alternative.openingGuard};',
     '  if(req.squad10)return {value,probability,action:candidates[logits.indexOf(max)].act,count:candidates.length,',
-    '    squadProposal:squadProposal(req,m,ps,candidates,logits,logits.indexOf(max))};',
+    '    squadProposal:squadProposal(req,m,ps,candidates,logits,logits.indexOf(max)),',
+    '    fieldBackup:req.jointFillBeforeRemoval?shopField(req,candidates,logits,logits.indexOf(max)):undefined};',
     '  if(req.jointFillBeforeRemoval)return {value,probability,action:candidates[logits.indexOf(max)].act,count:candidates.length,',
     '    fieldBackup:shopField(req,candidates,logits,logits.indexOf(max))};',
     '  if(req.jointShopField)return {value,probability,action:candidates[logits.indexOf(max)].act,count:candidates.length,',

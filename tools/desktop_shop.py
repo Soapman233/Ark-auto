@@ -299,6 +299,9 @@ def _install(shop):
     def guarded_task(tasker, entry, override=None):
         order = joint_order(tasker) if entry == "Shop.Buy" else None
         owner = getattr(getattr(tasker,"screen_recognizers",None),"desktop_wait_owner",None)
+        if entry == "Shop.RequestRefresh" and owner is not None:
+            from desktop_shop_recovery import refresh_task
+            return refresh_task(owner, task, tasker, entry, override)
         if entry == "Shop.Buy" and owner is not None and order is None:
             raise RuntimeError("未能绑定本局多人选卡任务，已停止接管")
         if order is not None:

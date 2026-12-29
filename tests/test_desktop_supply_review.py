@@ -494,6 +494,50 @@ if find_spec("PIL") is not None:
 
 
 class SceneTests(unittest.TestCase):
+    def test_short_review_only_projects_definitive_non_action_labels(self):
+        from types import SimpleNamespace
+        import itertools
+        for flags in itertools.product((False,True),repeat=5):
+            back,grid,prep,turn,prompt=flags
+            for block in (None,*scene.BLOCKERS[1:]):
+                active=dict.fromkeys(scene.NODES,False)
+                active.update({"Screen.ReturnToDecision":back,"Supply.Screen":grid,
+                               "Screen.PrepHud":prep,"Bounty.MultiTurn":turn})
+                if block:
+                    active[block]=True
+                frame=SimpleNamespace(hit=active.__getitem__,first_hit=active.get,
+                                      rows=lambda *a,**kw:[SimpleNamespace(text="确认选择")] if prompt else [])
+                short=scene.review_phase(frame,self.obs)
+                if short is None:
+                    self.assertTrue(grid or prep)
+                    continue
+                self.assertIn(short,{"unknown","return_to_decision","conflict"})
+                row=dict(self.obs,flags=active,confirmationPrompt=prompt,cards=self.obs["cards"] if grid else [])
+                self.assertEqual(review._label(short),review.phase_info(row))
+
+    def test_short_review_keeps_possible_confirmation_and_return_priority(self):
+        from unittest.mock import Mock
+        frame=Mock()
+        for active in ({"Supply.Screen","Bounty.MultiTurn"},{"Screen.PrepHud"}):
+            frame.hit.side_effect=active.__contains__
+            self.assertIsNone(scene.review_phase(frame,{}))
+        self.assertEqual(scene.review_phase(frame,dict(round=15)),"conflict")
+        frame.hit.side_effect={"Screen.ReturnToDecision","Battle.Active"}.__contains__
+        self.assertEqual(scene.review_phase(frame,dict(round=15)),"return_to_decision")
+        frame.rows.assert_not_called()
+
+    def test_pc_clock_is_only_a_read_warning(self):
+        from desktop_probe import clock_warning
+        from unittest.mock import Mock
+        mode={"rounds":{"1":{"prepTime":65}}}
+        for text,expected in [("", "unreadable"), ("65",None),("66","unreadable"),("6", None),
+                              ("5","short"),("0","short"),("5s","unreadable"),(None,"unreadable")]:
+            frame=Mock()
+            frame.text.return_value=text
+            self.assertEqual(clock_warning(frame,mode,1),expected)
+            frame.text.assert_called_once_with("Screen.PrepSeconds",min_score=.95)
+        self.assertEqual(clock_warning(frame,mode,2),"unreadable")
+
     def setUp(self):
         flags=dict.fromkeys(scene.NODES,False)
         flags["Supply.Screen"]=True

@@ -220,7 +220,7 @@ def ready_only(row):
     return _margin(row, direct=True) and not _margin(row)
 
 
-def _withdrawn(rows, view):
+def _withdrawn(rows, view, *, rnd=15, band=BAND):
     """Rebuild AlphaArk's same-turn hand exclusions from direct move receipts."""
     from desktop_move_audit import _receipts, _MissingProof
     hand = {p["uid"]:p["id"] for p in view["self"]["hand"] if p}
@@ -228,12 +228,12 @@ def _withdrawn(rows, view):
     for row in rows:
         cmd = row.get("command") or {}
         uid = cmd.get("uid")
-        if (row.get("round")!=15 or row.get("decision")!="prep" or row.get("decisionSource")
+        if (row.get("round")!=rnd or row.get("decision")!="prep" or row.get("decisionSource")
                 or cmd.get("name")!="move" or uid not in hand or (cmd.get("to") or {}).get("area")!="hand"):
             continue
         state = row["state"]
         if (state["match"]["stageId"]!=view["match"]["stageId"] or state["config"]["modeId"]!=MODE
-                or state["self"]["bandId"]!=BAND or not row.get("commandId")
+                or state["self"]["bandId"]!=band or not row.get("commandId")
                 or _removal(cmd,state["self"],uid)!=row["alphaArk"]["action"]
                 or not any(p["uid"]==uid and p["id"]==hand[uid] for p in state["self"]["board"])):
             continue

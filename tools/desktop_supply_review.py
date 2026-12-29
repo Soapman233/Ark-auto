@@ -557,13 +557,17 @@ def analyze(sid, *, manifest_sha=None):
     return dict(**info,reviewed=reviewed,frames=rows,message=message)
 
 
+def _label(phase, *, seconds=None, taken=None, hint=False):
+    labels={"peer":"队友决策中","supply_unknown":"补给轮次待核对","unknown":"画面待核对",
+            "return_to_decision":"回到决策提示","conflict":"其他页面或提示冲突","preparation":"整备画面"}
+    return dict(phase=phase,label=labels[phase],seconds=seconds,taken=taken or [],promptHint=hint)
+
+
 def phase_info(row):
     """Keep ambiguous turns and short-lived prompts visible without inferring a selection."""
     from desktop_supply_scene import classify
     info=classify(row)
     phase=info["state"]
-    labels={"peer":"队友决策中","supply_unknown":"补给轮次待核对","unknown":"画面待核对",
-            "return_to_decision":"回到决策提示","conflict":"其他页面或提示冲突","preparation":"整备画面"}
     taken=[]
     if phase=="peer":
         taken=[c["idx"]+1 for c in row["cards"] if c["soldOut"]]
@@ -575,8 +579,7 @@ def phase_info(row):
           and row.get("anchored") is False and row["flags"]["Supply.Screen"]
           and not any(row["flags"][key] for key in ("Screen.PrepHud","Rest.Text","Prep.ReadyText"))
           and set(info["reasons"]) <= {"confirmation_or_unchecked","Bounty.MultiTurn"})
-    return dict(phase=phase,label=labels[phase],seconds=info["seconds"] or info["prepSeconds"],taken=taken,
-                promptHint=hint)
+    return _label(phase, seconds=info["seconds"] or info["prepSeconds"], taken=taken, hint=hint)
 
 
 def offline_reader():
@@ -593,7 +596,8 @@ def offline_reader():
     from maa.tasker import Tasker
     from harness.screen.native import Frame, OfflineController
     from harness.screen.read import Reader, CATALOG
-    from desktop_supply_scene import extract, decode_png
+    from harness.screen.state import screen_snapshot
+    from desktop_supply_scene import extract, decode_png, review_phase
 
     class Passive(OfflineController):
         attempts=0
@@ -611,7 +615,11 @@ def offline_reader():
             self.count+=1
             try:
                 require(np.array_equal(argv.image,self.expected))
-                self.row=extract(Frame(context,argv.image),reader,client="mumu")
+                frame=Frame(context,argv.image)
+                snap=screen_snapshot(frame)
+                phase=review_phase(frame,snap)
+                self.row=(_label(phase) if phase else
+                          phase_info(extract(frame,reader,client="mumu",snapshot=snap)))
             except Exception as exc:
                 self.error=exc
             return self.AnalyzeResult((0,0,1,1),{})
@@ -637,7 +645,7 @@ def offline_reader():
         if inspect.error:
             raise inspect.error
         require(memory.attempts==0 and result.succeeded and inspect.count==1 and inspect.row)
-        return phase_info(inspect.row)
+        return inspect.row
     return scan
 
 

@@ -439,6 +439,29 @@ def build():
              '重复看同局录像时先按作者留出整局，再分开统计陌生页面和相似画面。五段录像补标 400 帧，'
              '39 档字形复核在 190 张明确留片中判对 186 张、拒判 4 张，10 张模糊留片有 2 张误作其他页面。'
              '稀疏去重后 61 张明确留片判对 60 张。没有新局盲测，识别结果不能授权点击。',dense)
+    cross=ROOT/'runs/desktop/assessment089/training/summary.json'
+    if cross.is_file():
+        assert checksum(cross)=='b4c648f14a1bf2b439829a20189185a112dc941e91f2f6d7a9ea9e9fe8e6d8fb'
+        seen,fresh=get(cross)['cohorts']
+        assert [seen['paired'],fresh['paired']]==[1,16]
+        assert [seen[a]['formed'] for a in ('baseline','candidate')]==[0,1]
+        for arm in ('baseline','candidate'):
+            assert not seen[arm]['main'] and not seen[arm]['hidden']
+            assert [fresh[arm][k] for k in ('layouts','ever','main','hidden','alive')]==[208,0,6,1,11]
+        fact('多人 四人终极 二本谢叙 角峰 奥斯塔 跨轮 满员 成型',
+             '跨轮保阵要同时看下一轮和最终战果。旧样本第 9 轮保住奥斯塔后，第 10 轮升本又要卖角峰。'
+             '每轮保护可以保住这局最后整备的阵容，仍未获胜。16 对新模拟每组 208 次整备末均未严格成型，'
+             '两组主线均胜 6 局、隐藏战均胜 1 局。缺少成型后的有效对照，未启用跨轮改选。',cross)
+    residual=ROOT/'runs/desktop/assessment089/supply/verified.json'
+    if residual.is_file():
+        assert checksum(residual)=='6cbd49795bc9233aa53093db3a289a61f72cc171d4e8c0310f13a009852a20f2'
+        proof=get(residual)
+        assert proof['offline'] and not any(proof[k] for k in ('canClick','receiptVerified','deviceInputs'))
+        assert [proof[k] for k in ('uniqueFrames','alignedOld','freshIndices','reviewed','residual','peerAndResidual')]==[2448,399,2049,26,5,3]
+        assert proof['full']=={'other':26}
+        fact('多人 补给 轮到你选 确认选择 队友 录像 识别',
+             '识别本人补给前先核实页面和当前操作权。五段旧录像的 2448 张画面中，复核的 26 张相似画面均为其他页面。'
+             '5 张在本人提示消失后仍显示确认文字，其中 3 张已轮到队友。这些只作反例，不能据此推断入库或补点。',residual)
     lessons=[]
     skills={s['id'] for s in ops['skills']}
     for s in ops['skills']:

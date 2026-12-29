@@ -168,6 +168,8 @@ $members.Add(@'
         foreach(var (name,error,tip) in new[]{("swap",swap,"勿重复拖动"),("blocked",blocked,"勿重复购买"),
                                                 ("paid","付费刷新后余额和货格未变化，已阻止再次付费，请核对商店","勿重复刷新"),
                                                 ("unread","刷新报价或余额未核实，未执行交易","已在刷新前停止"),
+                                                ("native","未能核实当前刷新价格、余额或时限，已停止刷新，请核对商店","已在刷新前停止"),
+                                                ("nativeResult","刷新回执与当前整备不符，请手动核对商店","勿重复刷新"),
                                                 ("conflict","刷新报价、店级或余额与本轮决策不符，未执行交易","已在刷新前停止"),
                                                 ("popup",popup,"勿重复购买")}){
             var ui=SupplyWindow();

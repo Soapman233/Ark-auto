@@ -417,7 +417,44 @@ def _formed(style, board, chess, bonds):
     return False
 
 
-def _joint_loss(live, own, uid, name, conflicts):
+def _locked_twin(live, own, uid, name, withdrawn):
+    """A just-benched exact copy cannot refill its namesake this turn."""
+    if (live.style["id"]!="xiexu" or live.state.mode_id!="mode_multi_abyss"
+            or own.get("bandId")!="band_bond" or name!="角峰"
+            or live.command!=dict(name="sell",uid=uid)
+            or len(own["board"])!=own["deployCount"] or own["deployCount"]!=own["deployCap"]):
+        return False
+    window=live.row.get("replacementWindow") or {}
+    if (window.get("source")!="sell" or window.get("spare") is not False
+            or not all(type(window.get(k)) is int and window[k]==v for k,v in (
+                ("uid",uid),("count",own["deployCount"]),("cap",own["deployCap"])))):
+        return False
+    copies=[p for p in own["hand"] if p is not None]
+    target=[p for p in own["board"] if p.get("uid")==uid]
+    if len(copies)!=1 or len(target)!=1:
+        return False
+    q=copies[0]
+    if (q.get("kind")!="chess" or q.get("items")!=[] or q["id"]!=target[0]["id"]
+            or type(q.get("uid")) is not int or q["uid"]<=0
+            or any(p["uid"]==q["uid"] for p in own["board"])
+            or not _variant(live.gd.raw["chess"],q)):
+        return False
+    if withdrawn is None:
+        if live.backend.turn!=(live.state.game,live.state.round):
+            return False
+        withdrawn=live.backend.benched
+    if not isinstance(withdrawn,set) or q["uid"] not in withdrawn:
+        return False
+    from harness.core.bond_derive import can_derive_bonds, derive_bonds
+    hand=own["hand"]
+    for board in (own["board"],[p for p in own["board"] if p["uid"]!=uid]):
+        if (not can_derive_bonds(board,hand,live.gd)
+                or derive_bonds(board,live.gd,hand)!=derive_bonds(board,live.gd,[None]*len(hand))):
+            return False
+    return True
+
+
+def _joint_loss(live, own, uid, name, conflicts, *, withdrawn=None):
     """Only stop a late, otherwise irreversible removal from a formed roster.
 
     No spare pieces, open slots or inferred alternatives. AlphaArk excludes
@@ -431,7 +468,8 @@ def _joint_loss(live, own, uid, name, conflicts):
             or (not bench and live.command != dict(name="sell",uid=uid))
             or live.gd.mode_id!=live.state.mode_id or not 10<=live.state.round<=15
             or type(own["funds"]) is not int or not 0<=own["funds"]<=2
-            or any(own["hand"]) or any(own["temp"]) or not name):
+            or any(own["temp"]) or not name
+            or (any(own["hand"]) and not _locked_twin(live,own,uid,name,withdrawn))):
         return
     board, chess = own["board"], live.gd.raw["chess"]
     if (not can_derive_bonds(board, own["hand"], live.gd)

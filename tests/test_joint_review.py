@@ -184,6 +184,12 @@ class JointReview(unittest.TestCase):
                 patch.object(sys.modules[__name__], "NAMES", names):
             self.check_current_review("v0.8.5")
 
+    def test_089_current_series(self):
+        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
+        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
+                patch.object(sys.modules[__name__], "NAMES", names):
+            self.check_current_review("v0.8.9")
+
     def test_088_current_series(self):
         names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
         with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
@@ -687,6 +693,38 @@ class JointReview(unittest.TestCase):
                     (folder/key).write_text(json.dumps(originals[key]),encoding="utf8")
         self.assertTrue(progress.assess(root,version,build,check_entry=True)["reviewCandidate"])
 
+    def check_supply_handoff(self,root,version,build):
+        from datetime import datetime
+        folder=root/NAMES[1]
+        status=json.loads((folder/"status.json").read_bytes())
+        updated=datetime.fromisoformat(status["updatedAt"])
+        path=folder/"live/alpha-ark"
+        trace=path/"maa/maafw.supply.log"
+        rows=list(map(json.loads,(path/"game00/decisions.jsonl").read_bytes().splitlines()))
+        first,last=rows[0]["t"],rows[-1]["t"]
+        self.assertGreater(updated.timestamp(),last)
+        try:
+            for name,kind,ok,when,blocked in (
+                ("Draft.Supply","Custom",False,first+2,True),
+                ("Draft.Supply","Custom",True,first+2,True),
+                ("Supply.ClickSlot","Click",True,last+.001,True),
+                ("Supply.SendConfirm","LongPress",True,updated.timestamp(),True),
+                ("Draft.Supply","Custom",False,updated.timestamp()+1,False),
+                ("Supply.ConfirmSlot","DoNothing",True,last,False),
+                ("Draft.Submitted","DoNothing",True,first+1,False)):
+                with self.subTest(node=name,success=ok,when=when):
+                    details=dict(name=name,action=kind,success=ok,action_id=400000001)
+                    ts=datetime.fromtimestamp(when,updated.tzinfo).isoformat(" ",timespec="milliseconds")
+                    trace.write_text(f"[{ts}][INF][Px{status['pid']}][TaskBase::run_action] [result="+
+                                     json.dumps(details)+"]\n",encoding="utf8")
+                    result=progress.assess(root,version,build,check_entry=True)
+                    self.assertEqual(result["reviewCandidate"],not blocked)
+                    self.assertEqual(result["current"],1 if blocked else 3)
+                    if blocked:
+                        self.assertIn("supplyChain",result["failures"][0]["flags"])
+        finally:
+            trace.unlink(missing_ok=True)
+
     def check_current_review(self, version):
         release = tuple(map(int, version.removeprefix("v").split(".")))
         with TemporaryDirectory() as tmp, patch.object(fixture, "MULTI", "mode_multi_funny"):
@@ -766,6 +804,8 @@ class JointReview(unittest.TestCase):
             clean = progress.assess(root, version, build, check_entry=True)
             self.assertTrue(clean["reviewCandidate"], clean)
             self.assertEqual(clean["readySummary"]["leastMargin"]["marginSec"], 2.5)
+            if release >= (0,8,9):
+                self.check_supply_handoff(root,version,build)
             if release >= (0, 8, 5):
                 self.check_085_receipts(root, version, build)
             if release >= (0, 8, 3):

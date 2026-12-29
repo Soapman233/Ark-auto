@@ -396,6 +396,21 @@ public static class ReviewTests
         Check(focusedReview.Summary.Contains("确认文字 1 张 · 整备 0 张")&&
               focusedReview.Frames[0].Slots.Contains("无法确认道具到账"),"prompt alone is not a receipt");
         var paired=Review(focused,Shot(2,500,"preparation"));
+        Check(paired.Summary.Contains("后续整备 +")&&paired.Summary.Contains("不能证明入库"),
+              "locate later preparation without inferring a receipt");
+        var secondPrompt=Shot(2,500,"conflict");
+        secondPrompt["promptHint"]=true;
+        Check(Review(Shot(1,0,"preparation"),secondPrompt).Summary.Contains("之后未定位整备"),
+              "an earlier preparation cannot satisfy the last prompt");
+        Check(Review(focused,Shot(2,2000,"preparation")).Summary.Contains("记录间隔")&&
+              Review(focused,Shot(3,500,"preparation")).Summary.Contains("记录间隔")&&
+              Review(focused,Shot(2,500,"unscanned"),Shot(3,750,"preparation")).Summary.Contains("未核对画面"),
+              "gap, skipped read and unchecked interval");
+        foreach(var phase in new[]{"unknown","conflict"})
+            Check(Review(focused,Shot(2,500,phase),Shot(3,750,"preparation")).Summary.Contains("未核对画面"),
+                  "intervening phase " + phase);
+        Check(Review(Shot(1,0,"preparation")).Summary.Contains("未定位确认文字"),
+              "preparation alone");
         Check(paired.Summary.Contains("确认文字 1 张 · 整备 1 张")&&paired.Summary.Contains("请核对本人回合")&&
               paired.Summary.Contains("装备栏变化")&&!paired.Summary.Contains("已到账"),"review clues require inspection");
         var unrelated=Shot(2,500,"preparation");

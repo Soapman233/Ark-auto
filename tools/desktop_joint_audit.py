@@ -337,7 +337,7 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
                   *, reject_mumu_supply=False, timeline=None, check_shop_inputs=False, check_sales=False,
                   check_ready_origin=False, check_tactic_origin=False, check_tactic_receipts=False,
                   reject_failed_task=False, tactic_bounds=None, strict_tactics=False, ordered_tactics=False,
-                  check_ready_status=False, briefing_wait=None):
+                  check_ready_status=False, briefing_wait=None, supply_until=None):
     """Count actual run_action records. Join lifecycle events only as supporting evidence."""
     clicks, other = [], []
     files = [*folder.glob("maafw*.log"), *folder.glob("maafw*.log.gz")]
@@ -448,6 +448,21 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
                             continue
                         details = json.loads(line.split(b"[result=", 1)[1].rstrip()[:-1])
                         name = details["name"]
+                        # A standard MuMu Draft.Supply callback always hands
+                        # off or aborts. Even a failed Custom action may be
+                        # the only remaining record when the worker exits.
+                        if (supply_until is not None and window and (device=="pc" or reject_mumu_supply)
+                                and (name in MUMU_SUPPLY_INPUTS or name=="Draft.Supply")
+                                and line.split(b"]",2)[-1].startswith(marker)):
+                            when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone).timestamp()
+                            if window[0] <= when <= max(window[1],supply_until):
+                                if name=="Draft.Supply":
+                                    if reject_mumu_supply and details.get("action")=="Custom":
+                                        errors.add("supplyChain")
+                                elif (details.get("action")==MUMU_SUPPLY_INPUTS[name]
+                                      and details.get("success") is True):
+                                    errors.add("supplyChain")
+                            continue
                         if (briefing_wait is not None and window and name in (
                                 "Multi.LaunchPrivate", "Multi.ReadyGuest", "Multi.OpenSearch", "Multi.StartSearch")
                                 and details.get("success") is True and details.get("action") == "Click"
@@ -1720,9 +1735,20 @@ def _formation_evidence(row, records, style_id, mode):
                 or any(b and b.get("active") and (b["active"] is not True
                        or not positive(b["tier"]) or not positive(b["count"])) for b in own["bonds"])):
             return False
-        live = SimpleNamespace(a=SimpleNamespace(multi=True), gd=gd, style=style,
+        withdrawn=set()
+        if any(own["hand"]):
+            from desktop_final_guard import BREAKS, _withdrawn
+            index=next(i for i,r in enumerate(records) if r is row)
+            earlier=[]
+            for previous in reversed(records[:index]):
+                if (previous.get("decision") in BREAKS or previous.get("screen")=="disconnect"
+                        or previous.get("round")!=rnd):
+                    break
+                earlier.append(previous)
+            withdrawn=_withdrawn(earlier,state,rnd=rnd,band="band_bond")
+        live = SimpleNamespace(a=SimpleNamespace(multi=True), gd=gd, style=style,row=row,
                                state=SimpleNamespace(mode_id=mode,round=rnd), command=proposal)
-        return _joint_loss(live, own, uid, name, {}) == summary["reason"]
+        return _joint_loss(live, own, uid, name, {},withdrawn=withdrawn) == summary["reason"]
     except (ImportError, OSError, KeyError, ValueError, TypeError, AttributeError, IndexError, StopIteration):
         return False
 
@@ -2949,6 +2975,7 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
                                   tactic_bounds=tactic_bounds, strict_tactics=release >= (0,8,4),
                                   ordered_tactics=release >= (0,8,5),
                                   check_ready_status=release >= (0,8,5),
+                                  supply_until=updated_at if release >= (0,8,9) else None,
                                   briefing_wait=480 if release >= (0,8,5) and fresh and
                                   req.get("start") == "jointBriefing" else None) if eligible else ([], [])
     settlement = ("missing" if "noSettlement" in errors else
@@ -3149,6 +3176,9 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
     if (release >= (0,6,2) and device == "adb" and mode_id == "mode_multi_funny"
             and any(r.get("decision") in ("supply observed","supply draft","supply handoff",
                                          "supply grid unsupported") for r in rows + worker)):
+        errors.add("supplyChain")
+    if (device=="pc" and release >= (0,8,9)
+            and any(r.get("decision")=="supply observed" for r in rows+worker)):
         errors.add("supplyChain")
     supply_picks = sum(r.get("decision")=="supply draft" and "supplyTiming" in obj(r.get("result")) for r in rows)
     if supply_nodes or counts["supply draft"] or counts["supply handoff"] or release >= (0,5,8):

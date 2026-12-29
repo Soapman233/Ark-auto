@@ -83,13 +83,27 @@ def decision(live):
         _live.reset(token)
 
 
+def _passive(live, view):
+    """Only the verified score-only attachment can coexist with a base purchase fallback."""
+    model, req = live.squad10, live.req
+    if model is None:
+        return not req.get("alliance13")
+    from desktop_alliance import Preview, MODE, BAND
+    s = live.state
+    return (type(model) is Preview and req.get("alliance13") is True
+            and req.get("squad10", False) is False and model.game == s.game
+            and model.key == (MODE, BAND, s.stage_id) == (s.mode_id, s.band_id, s.stage_id)
+            and req.get("style") == model.style["id"] == live.style["id"]
+            and model.latest == (s.game, s.round, view["self"]["lp"]))
+
+
 def _current(live, view):
     from desktop_recovery import _eligible
     s, own, hud = live.state, view["self"], live.observed["self"]
     actual = live.track.to_screen(include_overflow=True)["self"]
     return (_eligible(live) and live.clock.pc is live.guard.pc
-            and not live.req.get("alliance13") and not live.req.get("finishLayoutOnly")
-            and live.squad10 is None and live.reverse is None
+            and _passive(live, view) and not live.req.get("finishLayoutOnly")
+            and live.reverse is None
             and live.model_state == view and s.round == s.clock_round == view["match"]["round"]
             and s.stage_id == view["match"]["stageId"] and view["config"]["modeId"] == s.mode_id
             and s.mode_id == live.reader.mode_id_hint == live.gd.mode_id
@@ -120,7 +134,7 @@ def prepare(sc, view, options):
         previous = _previous_sale(live)
         own, s, backend = view["self"], live.state, live.backend
         if (not isinstance(live.clock, JointClock) or not live.a.multi or live.sc is not sc
-                or live.squad10 is not None or live.req.get("alliance13") or live.req.get("finishLayoutOnly")
+                or live.req.get("finishLayoutOnly")
                 or s.round in (live.gd.boss_round, live.gd.hidden_round) or own["deployField"] != "normal"
                 or not 0 < own["deployCount"] < own["deployCap"] <= 12 or len(own["hand"]) != 10
                 or not any(p and p.get("kind") == "chess" for p in own["hand"])
@@ -134,6 +148,7 @@ def prepare(sc, view, options):
     ensure_clear(live)
     live.guard.check()
     return SimpleNamespace(live=live, view=deepcopy(view), deadline=live.prep_deadline(), previous=previous,
+                           preview=live.squad10,
                            seq=sc.seq+1, sc=sc, turn=backend.turn, counts=backend.counts.copy(),
                            benched=set(backend.benched), fielded=set(backend.fielded))
 
@@ -348,6 +363,17 @@ def _chain_limit(buy, move):
     return round(buy - 12 + move + 2.2, 1)
 
 
+def _preview_record(record, original, rnd, view):
+    from desktop_alliance import BAND, HASH, IDS, MODE
+    return (isinstance(record, dict) and record.get("plan") == "alliance-13"
+            and view["config"]["modeId"] == MODE and view["self"]["bandId"] == BAND
+            and record.get("sha256") == HASH and record.get("style") in IDS
+            and type(record.get("score")) in (float, int) and isfinite(record["score"])
+            and record.get("accepted") is False and record.get("original") == original
+            and type(record.get("round")) is int and record["round"] == rnd and record.get("phase") == "econ"
+            and original.get("kind") == "buy")
+
+
 def valid_record(row, device, *, strict=True, previous=None):
     """Reconcile one fallback against the recorded hand, target and budget."""
     from desktop_shop_field import field_candidate
@@ -362,6 +388,9 @@ def valid_record(row, device, *, strict=True, previous=None):
             issued = row["proposedCommand"]
         seconds, move = detail["leftSec"], detail["moveSec"]
         if (key=="fillBeforeBuy") != (original["kind"]=="buy"):
+            return False
+        if "alliance13" in result and ("afterSale" in detail or not _preview_record(
+                result["alliance13"], original, row["round"], row["state"])):
             return False
         if strict and (device not in ("pc","adb") or not _original(own, original)
                        or own.get("canReady") is not True or own["deployCount"] <= 0
@@ -412,9 +441,16 @@ def choose(plan, view, result):
             or result.get("ok") is not True or plan.view != view or not _current(live,view)
             or plan.turn != backend.turn or plan.counts != backend.counts
             or backend.fielded != plan.fielded or backend.benched != plan.benched
-            or not _original(view["self"], original) or live.squad10 is not None
+            or not _original(view["self"], original) or live.squad10 is not getattr(plan, "preview", None)
             or any(k in result for k in ("squad10","openingGuard","candidateGuard","shopField"))):
         raise RuntimeError("补位候选与原始决策不符")
+    if live.squad10 is not None:
+        # No new authority for sales, withdrawals, or a chain following a sale.
+        # A preview can have no further proposal after it has scored once.
+        if original["kind"] != "buy" or getattr(plan, "previous", None):
+            return result
+        if "alliance13" in result and not _preview_record(result["alliance13"], original, live.state.round, view):
+            raise RuntimeError("试评记录与原始购买不符")
     deadline, _ = live._joint_ready_bounds()
     if deadline != plan.deadline:
         raise RuntimeError("补位时限已变化")

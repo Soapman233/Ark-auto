@@ -155,6 +155,7 @@ SUITES = {
         "test_ready_061_budget_and_identity",
         "test_ready_062_round_limit_rejects_impossible_hud_and_initial_budget",
         "test_062_mumu_supply_input_without_text_rows",
+        "test_joint_supply_receipts_are_bound_to_their_controller",
         "test_062_supply_non_inputs_and_other_drafts_do_not_count",
         "test_live_recovery_without_text_rows_breaks_continuity",
         "test_live_recovery_polling_and_failed_actions_are_not_completed_recoveries",
@@ -184,10 +185,10 @@ def main():
               "test_ark_joint_progress", "test_joint_review", "test_ark_branch_rank.RecordTests",
               "test_ark_branch_audit.BranchAuditTests", "test_ark_split_rank.SplitTests",
               "test_ark_paid_risk.PaidRiskTests", "test_ark_purchase_features.PurchaseTests",
-              "test_ark_standard_fit.StandardFit"]
+              "test_ark_standard_fit.StandardFit", "test_ark_ready_repeat"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 660)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 670)
 
 
 if __name__ == "__main__":
