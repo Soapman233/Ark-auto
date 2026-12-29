@@ -343,6 +343,30 @@ def build():
              '五段旧录像按作者分组。在非补给类保留一半权重给原始归档，第一轮加 37 张错例，第二轮没有新错例。'
              '原归档 5 张均未退化，按作者留出 161 张和宽屏 61 张非补给画面均判对。'
              '同批复查不能证明本人轮次识别和入库成功，继续人工处理。',fit)
+    retention=ROOT/'runs/desktop/assessment085/keep-audit/summary.json'
+    alternate=retention.parents[1]/'alternative/result.json'
+    selector=retention.parents[1]/'retention-model/evaluation.json'
+    if retention.is_file() and alternate.is_file() and selector.is_file():
+        assert checksum(retention)=='8a118521399848037f446c6ada6b42b5dd317a977b1ad43df5311be0662e6851'
+        assert checksum(alternate)=='041b2b9a76184a49d72383dda7c4415041c127ef99e203c8e9eb601166fc4b50'
+        assert checksum(selector)=='ab49fce399e2c225a7f5b0d6add58e583f8b6dc3e804a34cbab1bf64726f305d'
+        samples=get(retention)
+        assert [[r[k] for k in ('jobs','triggered','hits','retained')]
+                for r in (samples['replay'],samples['fresh'])]==[[21,21,31,31],[64,7,12,12]]
+        totals=get(alternate)['totals']
+        assert [[r['win'] for r in group] for group in totals]==[[7,3,7],[31,32,31]]
+        assert [r['hidden'] for r in totals[1]]==[9,8,8]
+        fact('多人 终极模拟 二本谢叙 谢拉格 叙拉古 卖出 保留 整备',
+             '本轮补齐三名异名成员后若拟出售其中一名，先看余时、可买牌及空位。'
+             '直接结束整备保住 43 次羁绊，但 21 个失效开局的主线从 7 胜降至 3 胜。'
+             '另 64 对仅 7 对触发，主线 31→32，隐藏战 9→8。避免把刚激活设成无条件结束整备的信号。',retention)
+        result=get(selector)
+        assert not result['deployable'] and not result['independent'] and result['reused']['triggered']==7
+        assert result['reused']['scores']==dict(win=31,alive=47,hidden=9,formed=0)
+        fact('多人 二本谢叙 保留 抓牌 余时 改选 复训',
+             '跳过拆阵出售后按原模型分数重选，问题组主线 7 胜，复查组主线 31 胜、隐藏战 8 胜。'
+             '用 21 组训练的选择器在同批 64 局复查里主线 31、存活 47、隐藏 9、成型 0。'
+             '只在后续新开局验证，暂不更换默认模型。',selector)
     lessons=[]
     skills={s['id'] for s in ops['skills']}
     for s in ops['skills']:

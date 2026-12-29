@@ -17,19 +17,25 @@ def _unambiguous(pairs):
 class TacticReceipts:
     """Bind the two actual clicks to same-process Maa recognition, start and completion."""
 
-    def __init__(self, zone, *, reject_failed_task=False, window=None, strict=False):
+    def __init__(self, zone, *, reject_failed_task=False, window=None, strict=False, ordered=False):
         self.zone = zone
         self.rows = {}
         self.failed = False
-        self.strict = strict
-        self.reject_failed_task = reject_failed_task or strict
+        self.ordered = ordered
+        self.strict = strict or ordered
+        self.reject_failed_task = reject_failed_task or self.strict
         self.successful_actions = set()
         self.successful_tasks = set()
         self.window = window
         self.failed_tasks = set()
         self.failed_actions = set()
+        self.terminals = {}
+        self.task_ends = {}
+        self.other_tasks = set()
+        self.other_actions = set()
+        self._line = 0
 
-    def _terminal(self, line):
+    def _terminal(self, line, path):
         """Optional Maa notifications may veto a success, never create one."""
         end = b"task end: [cb_detail=" in line
         task_failed = b"[msg=Tasker.Task.Failed]" in line
@@ -46,6 +52,12 @@ class TacticReceipts:
         node = json.loads(raw[:-1], object_pairs_hook=_unambiguous if self.strict else None)
         if (task and node.get("entry") != "Desktop.TacticSubmit"
                 or not task and node.get("name") not in STEPS[1:]):
+            # One process has one native ID space. An unrelated node is
+            # harmless unless it claims this task's or this click's own ID.
+            if self.ordered:
+                key = node.get("task_id" if task else "action_id")
+                if _id(key):
+                    (self.other_tasks if task else self.other_actions).add(key)
             return
         owner = node["task_id"]
         if not _id(owner):
@@ -66,15 +78,31 @@ class TacticReceipts:
                 self.failed_actions.add((owner, aid, node["name"]))
             elif self.strict:
                 self.successful_actions.add((owner, aid, node["name"]))
+        if self.ordered:
+            # A standalone task may report both the engine's task end and
+            # Tasker.Task.Succeeded, usually in the same millisecond. A
+            # nested context.run_task may report neither.
+            if task:
+                key = ("end" if end else "success"), owner
+                if type(node.get("status")) is not int or node["status"] != 3000:
+                    raise ValueError("Bad tactic task status")
+            else:
+                key = "action", aid
+                if node["action_details"]["success"] is not True:
+                    raise ValueError("Bad tactic action status")
+            if key in self.terminals or node.get("reason") != "completed":
+                raise ValueError("Duplicate or unsuccessful tactic terminal")
+            self.terminals[key] = (stamp, path, self._line, node)
 
     def observe(self, line, path):
         # Caller has already checked the PID. Keep file-local order even when
         # multiple notifications share a millisecond, including rotated logs.
         if self.failed:
             return
+        self._line += 1
         try:
             if self.reject_failed_task:
-                self._terminal(line)
+                self._terminal(line, path)
             if not (b'Desktop.TacticPick' in line or b'Desktop.TacticConfirm' in line):
                 return
             if b"[msg=Node.Recognition.Succeeded]" in line:
@@ -109,9 +137,23 @@ class TacticReceipts:
             if not _id(key[1]) or key in self.rows:
                 raise ValueError("Bad tactic identity")
             at = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=self.zone).timestamp()
-            self.rows[key] = (at, path, len(self.rows), node, owner)
+            self.rows[key] = (at, path, self._line, node, owner)
         except (IndexError, KeyError, TypeError, ValueError, OverflowError, AttributeError, OSError):
-            self.failed = True
+            # Extra non-tactic terminal lines are inspected solely for ID
+            # conflicts. They do not become required tactic evidence.
+            if not self.ordered or b"Desktop.Tactic" in line:
+                self.failed = True
+
+    @staticmethod
+    def _matching_success(node, start, action):
+        def agrees(a, b, fields):
+            return all(k not in a or k in b and json.dumps(a[k], sort_keys=True) == json.dumps(b[k], sort_keys=True)
+                       for k in fields)
+        detail = node["action_details"]
+        return (_id(node.get("reco_id")) and node["reco_id"] == start["reco_id"]
+                and agrees(node, start, ("parent", "context_id", "parent_task_id", "task_parent"))
+                and agrees(detail, start, ("task_id", "reco_id", "action_id", "name"))
+                and agrees(detail, action, ("action", "box", "detail")))
 
     def valid(self, events):
         """The audit has already projected Starting task and recognition IDs onto run_action."""
@@ -129,7 +171,8 @@ class TacticReceipts:
                 owners = {owner for owner,_,_ in linked}
                 if (len(owners)*2 != len(clicks) or self.failed_tasks or self.failed_actions
                         or not self.successful_tasks <= owners
-                        or not self.successful_actions <= linked):
+                        or not self.successful_actions <= linked
+                        or self.other_tasks & owners or any(aid in self.other_actions for _,aid,_ in linked)):
                     return False
             remaining = self.rows.copy()
             last, order, node_ids = None, {}, set()
@@ -143,7 +186,24 @@ class TacticReceipts:
                 if i % 2 and task != clicks[i-1][1]["task_id"]:
                     return False
                 parts = []
-                for phase in ("recognition", "start", "click", "done"):
+                phases = ["recognition", "start", "click", "action", "done"]
+                if name == STEPS[2]:
+                    phases.extend(("end", "success"))
+                for phase in phases:
+                    if phase in ("action", "end", "success"):
+                        terminal = self.terminals.get((phase, aid if phase == "action" else task))
+                        if terminal is None:
+                            continue
+                        stamp, path, number, row = terminal
+                        if last is None or stamp < last or number <= order.get(path, -1):
+                            return False
+                        last, order[path] = stamp, number
+                        if phase == "action":
+                            if not self._matching_success(row, parts[1], parts[2]):
+                                return False
+                        else:
+                            self.task_ends[task] = stamp
+                        continue
                     stamp, path, number, row, owner = remaining.pop((phase, rid if phase == "recognition" else aid))
                     if (last is not None and stamp < last or number <= order.get(path, -1)
                             or row["name"] != name or phase == "click" and stamp != at):

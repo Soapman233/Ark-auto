@@ -123,7 +123,7 @@ def _recorded(first, second, temp, *, scenario="normal"):
         if scenario == "delayed":
             time.sleep(5.2)
         try:
-            with patch.object(draft, "_confirmations", lambda f: [(5, (910, 613, 100, 30))] if ctl.touches else []):
+            with patch.object(draft, "_confirmations", lambda f, slot=None: [(5, (910, 613, 100, 30))] if ctl.touches else []):
                 live.io_draft_submit("tactic", "Tactic.Select")
         except RuntimeError as exc:
             if scenario != "delayed" or not hasattr(draft, "tactic_clock"):
@@ -250,17 +250,21 @@ class DraftTests(unittest.TestCase):
                 frame.hit.assert_called_once_with("Tactic.Screen")
 
     def test_scene_prefetch_only_on_passive_initial_read(self):
-        with patch.object(draft, "_grid", return_value=None) as grid:
+        with patch.object(draft, "_turn", return_value=True) as turn, patch.object(draft, "_grid", return_value=None) as grid:
             for check, step, allowed in ((draft._Check(self.live), draft.READ, True),
                                          (self.check, draft.PICK, False),
                                          (self.check, draft.READ, False),
                                          (draft._Check(self.live), draft.PICK, False)):
                 frame = object()
                 self.assertIsNone(check.inspect(frame, step))
-                grid.assert_called_with(frame, self.live.reader, check.window, reading=allowed)
+                turn.assert_called_with(frame, reading=allowed)
+                grid.assert_called_with(frame, self.live.reader, check.window)
             self.check.picked = True
-            self.assertIsNone(self.check.inspect(frame, draft.CONFIRM))
-            grid.assert_called_with(frame, self.live.reader, self.check.window, reading=False)
+            self.live._tactic_attempt = (0, 9)
+            with patch.object(draft, "_confirmations", return_value=[(5, (914, 617, 122, 23))]):
+                self.assertIsNone(self.check.inspect(frame, draft.CONFIRM))
+            turn.assert_called_with(frame, reading=False)
+            grid.assert_called_with(frame, self.live.reader, self.check.window)
         draft.tactic_clock.seconds.assert_not_called()
 
     def test_submission_checks_tactic_before_turn_and_never_primes_scene(self):
@@ -273,7 +277,7 @@ class DraftTests(unittest.TestCase):
         frame.scene.assert_not_called()
 
     def test_claimed_or_changed_card_and_round(self):
-        with self.grid, patch.object(draft, "_confirmations", return_value=[]):
+        with patch.object(draft, "_turn", return_value=True), self.grid, patch.object(draft, "_confirmations", return_value=[]):
             for slot in (0, 1, 3):
                 self.expected.update(slot=slot, id=f"id{slot}")
                 self.assertIsNone(self.check.inspect(None, draft.PICK))
@@ -288,7 +292,7 @@ class DraftTests(unittest.TestCase):
             self.assertIsNone(self.check.inspect(None, draft.PICK))
 
     def test_invalidated_origin_blocks_pick_and_confirmation(self):
-        with self.grid, patch.object(draft, "_confirmations", return_value=[]) as buttons:
+        with patch.object(draft, "_turn", return_value=True), self.grid, patch.object(draft, "_confirmations", return_value=[]) as buttons:
             self.live.state.stage_id = "another_map"
             self.assertIsNone(self.check.inspect(None, draft.PICK))
             self.live.state.stage_id = None
@@ -302,7 +306,7 @@ class DraftTests(unittest.TestCase):
         frame = Mock()
         slot5 = _text("确认选择", [914, 617, 122, 23])
         slot2 = _text("确认选择", [914, 315, 122, 23])
-        with self.grid:
+        with patch.object(draft, "_turn", return_value=True), self.grid:
             frame.rows.side_effect = [[], [slot5]]
             self.assertIsNone(self.check.inspect(frame, draft.CONFIRM))
             frame.rows.side_effect = [[], [slot5]]
@@ -310,11 +314,113 @@ class DraftTests(unittest.TestCase):
             frame.rows.side_effect = [[], []]
             self.assertEqual(self.check.inspect(frame, draft.PICK), self.boxes[5])
             for buttons in ([[slot2], []], [[slot2], [slot5]], [[], []]):
-                frame.rows.side_effect = buttons
+                frame.rows.side_effect = lambda name, roi: buttons[0 if roi[1] == 307 else 1]
                 self.assertIsNone(self.check.inspect(frame, draft.CONFIRM))
-            frame.rows.side_effect = [[], [slot5]]
+            frame.rows.side_effect = lambda name, roi: [slot5] if roi[1] == 604 else []
             self.assertEqual(self.check.inspect(frame, draft.CONFIRM), tuple(slot5.box))
             self.assertIsNone(self.check.inspect(frame, draft.CONFIRM))
+
+    def _picked_prompt(self, slot=5):
+        self.expected.update(slot=slot, id=f"id{slot}")
+        self.check.picked = True
+        self.live._tactic_attempt = (0, 9)
+        self.check.window.check(draft.PICK, 9, time.perf_counter())
+        rows = {307: [], 604: []}
+        frame = Mock()
+        frame.hit.return_value = True
+
+        def recognize(name, *, roi=None):
+            if name == "Bounty.MultiTurn":
+                return [_text("当前轮到你决策", [0, 0, 2, 2])]
+            self.assertEqual(name, "Bounty.MultiConfirm")
+            self.assertEqual(roi, [170, roi[1], 980, 62])
+            return rows[roi[1]]
+
+        frame.rows.side_effect = recognize
+        # Same six confirmation rectangles for public tests without a native kit.
+        flow = NS(multi_confirm_roi=lambda i: [173 + 342*(i%3), 307 + 297*(i//3), 289, 62])
+        self.enterContext(patch.dict(sys.modules, {"harness.screen.flow": flow}))
+        return frame, rows
+
+    def test_confirmation_missing_only_blocks_current_frame(self):
+        frame, rows = self._picked_prompt()
+        deadline = self.check.window.deadline
+        with self.grid as grid:
+            self.assertIsNone(self.check.inspect(frame, draft.CONFIRM))
+            self.assertEqual([m.kwargs["roi"][1] for m in frame.rows.call_args_list if m.kwargs], [604])
+            grid.assert_not_called()
+            draft.tactic_clock.seconds.assert_not_called()
+            self.assertEqual(self.check.window.deadline, deadline)
+            self.assertEqual(len(self.check.window.checks), 2)
+            self.assertFalse(self.check.confirmed)
+            frame.reset_mock()
+            rows[604] = [_text("确认选择", [914, 617, 122, 23])]
+            self.assertEqual(self.check.inspect(frame, draft.CONFIRM), (914, 617, 122, 23))
+            self.assertEqual([m.kwargs["roi"][1] for m in frame.rows.call_args_list if m.kwargs], [604, 307])
+            grid.assert_called_once_with(frame, self.live.reader, self.check.window)
+            draft.tactic_clock.seconds.assert_called_once_with(frame)
+            self.assertLessEqual(self.check.window.deadline, deadline)
+            self.assertTrue(self.check.confirmed)
+            self.assertIsNone(self.check.inspect(frame, draft.CONFIRM))
+
+    def test_confirmation_wrong_or_duplicate_prompt_never_reaches_grid(self):
+        frame, rows = self._picked_prompt(2)
+        own = _text("确认选择", [914, 315, 122, 23])
+        wrong = _text("确认选择", [225, 315, 122, 23])
+        weak = NS(text=own.text, score=.879, box=own.box)
+        other = _text("确认选择", [914, 617, 122, 23])
+        with self.grid as grid:
+            for top, bottom, order in (([], [other], [307]), ([weak], [], [307]),
+                                       ([wrong], [], [307]), ([own, own], [], [307]),
+                                       ([own], [other], [307, 604])):
+                with self.subTest(top=top, bottom=bottom):
+                    frame.reset_mock()
+                    rows[307], rows[604] = top, bottom
+                    self.assertIsNone(self.check.inspect(frame, draft.CONFIRM))
+                    self.assertEqual([m.kwargs["roi"][1] for m in frame.rows.call_args_list if m.kwargs], order)
+                    self.assertFalse(self.check.confirmed)
+            grid.assert_not_called()
+            draft.tactic_clock.seconds.assert_not_called()
+            rows[307], rows[604] = [own], []
+            self.assertEqual(self.check.inspect(frame, draft.CONFIRM), tuple(own.box))
+            grid.assert_called_once()
+
+    def test_confirmation_requires_turn_attempt_and_unchanged_grid(self):
+        frame, rows = self._picked_prompt()
+        rows[604] = [_text("确认选择", [914, 617, 122, 23])]
+        with self.grid as grid:
+            frame.hit.return_value = False
+            self.assertIsNone(self.check.inspect(frame, draft.CONFIRM))
+            frame.rows.assert_not_called()
+            frame.hit.return_value = True
+            for attempt in (None, (1, 9), (0, 8)):
+                self.live._tactic_attempt = attempt
+                self.assertIsNone(self.check.inspect(frame, draft.CONFIRM))
+            self.assertTrue(all(m.args == ("Bounty.MultiTurn",) for m in frame.rows.call_args_list))
+            grid.assert_not_called()
+            self.live._tactic_attempt = (0, 9)
+            self.cards[5]["soldOut"] = True
+            self.assertIsNone(self.check.inspect(frame, draft.CONFIRM))
+            grid.assert_called_once()
+            self.assertFalse(self.check.confirmed)
+            draft.tactic_clock.seconds.assert_not_called()
+
+    def test_confirmation_wait_keeps_guard_and_expired_clock(self):
+        frame, rows = self._picked_prompt()
+        with self.grid as grid:
+            self.live.guard.check.side_effect = [None, RuntimeError("guard stop")]
+            with self.assertRaisesRegex(RuntimeError, "guard stop"):
+                self.check.inspect(frame, draft.CONFIRM)
+            grid.assert_not_called()
+            self.live.guard.check.side_effect = None
+            rows[604] = [_text("确认选择", [914, 617, 122, 23])]
+            deadline = self.check.window.deadline
+            with patch.object(draft.tactic_clock, "perf_counter", return_value=deadline-2):
+                with self.assertRaisesRegex(RuntimeError, "余时不足"):
+                    self.check.inspect(frame, draft.CONFIRM)
+            self.assertFalse(self.check.confirmed)
+            self.assertEqual(len(self.check.window.checks), 2)
+            self.assertEqual(self.check.window.deadline, deadline)
 
     def test_submit_once_and_no_resume_fallback(self):
         live = draft.JointDraftMixin()

@@ -7,10 +7,12 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
 import subprocess
 import sys
 from threading import Event, Thread
 import time
+import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from desktop_probe import ROOT, existing_adb, find_adb
@@ -94,15 +96,29 @@ def handoff_check(marker, runs, session):
     return verify
 
 
-def validated_size(data):
+def validated_size(data, *, decode=True):
+    """Verify transport and, before capture commits, the pixels review will require."""
     from PIL import Image
     if not 0 < len(data) <= 12 * 1024 * 1024 or not data.startswith(b"\x89PNG\r\n\x1a\n"):
         raise ValueError("截图格式异常，已停止。")
-    with Image.open(io.BytesIO(data), formats=("PNG",)) as image:
-        w,h = image.size
-        if w * 9 != h * 16 or not 640 <= w <= 3840 or image.is_animated:
-            raise ValueError("仅采集横屏 16:9 的静态游戏画面。")
-        image.verify()
+    try:
+        with Image.open(io.BytesIO(data), formats=("PNG",)) as image:
+            w,h = image.size
+            if w * 9 != h * 16 or not 640 <= w <= 3840 or image.is_animated:
+                raise ValueError("仅采集横屏 16:9 的静态游戏画面。")
+            if image.mode not in ("RGB", "RGBA") or "transparency" in image.info:
+                raise ValueError("截图颜色格式或透明度异常，采样已停止。")
+            image.verify()
+        # verify() only checks the PNG chunks. A valid CRC can still hide a
+        # broken pixel stream. Never let one bad read invalidate a saved prefix.
+        if decode:
+            with Image.open(io.BytesIO(data), formats=("PNG",)) as image:
+                image.load()
+                if image.mode == "RGBA" and image.getchannel("A").getextrema() != (255,255):
+                    raise ValueError("截图含透明像素，采样已停止。")
+    except (OSError, SyntaxError, Image.DecompressionBombError, OverflowError,
+            struct.error, zlib.error) as exc:
+        raise ValueError("截图损坏，采样已停止。") from exc
     return (w,h)
 
 

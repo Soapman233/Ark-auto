@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 import hashlib
 import json
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -176,6 +177,32 @@ class OfflineVideo(unittest.TestCase):
         for unsafe in ("..","../s1","http://test","CON","a/b","c:folder"):
             with self.assertRaises(ValueError):
                 video.folder_for("sets",unsafe)
+
+    def test_annotation_rechecks_changed_jpg_and_concurrent_labels(self):
+        self.make("review",kind="synthetic")
+        folder,info,digest,initial=video.dataset("review")
+        a,b=[row["file"] for row in info["entries"]]
+        def label(path,entries,labels,save,**kwargs):
+            changed=dict(labels)
+            changed[a]="self"
+            original=(folder/a).read_bytes()
+            (folder/a).write_bytes((folder/b).read_bytes())
+            with self.assertRaises(ValueError):
+                save(changed)
+            (folder/a).write_bytes(original)
+            with self.assertRaises(ValueError):
+                save(dict(changed,**{"frame-00000999.jpg":"confirm"}))
+            self.assertEqual(video.dataset("review")[3],initial)
+            save(changed)
+            self.assertEqual(video.dataset("review")[3],changed)
+            save({})
+            self.assertEqual(video.dataset("review")[3],{})
+            video.write_labels(folder,digest,{b:"selected"})
+            with self.assertRaises(ValueError):
+                save(changed)
+        with patch.dict(sys.modules,{"ark_video_label":SimpleNamespace(review=label)}):
+            video.review("review")
+        self.assertEqual(video.dataset("review")[3],{b:"selected"})
 
 
 if __name__ == "__main__":

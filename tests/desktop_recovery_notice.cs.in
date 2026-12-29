@@ -68,12 +68,13 @@ public partial class Shell {
     readonly JsonArray styles=new(new JsonObject { ["id"]="test",["name"]="示例" });
     JsonObject info=new() { ["at"]=Environment.TickCount64 };
     JsonObject? live=new() { ["ready"]=true,["mode"]="solo" };
-    JsonObject startResult=new() { ["session"]=sessionId,["active"]=true }, status=new() { ["active"]=false };
+    JsonObject startResult=new() { ["session"]=sessionId,["active"]=true,["locks"]=new JsonObject{["adb"]=false} },
+        status=new() { ["active"]=false };
     string Device="pc", lamp="", lastReport="", target="", port="16384";
     string? jointPlan;
     bool running, stopping, awaitingJoint, busy, closing, preview, lessonActive, failHistory, failStop, failStart, failRefresh;
     bool boardEvidence, squad10, alliance13, reverse, allowPivot, preferReward;
-    bool captureAfterSupply,handoffSampling,endingSample;
+    bool captureAfterSupply,handoffSampling,endingSample,briefingStopSeen;
     sealed class SampleControl {
         public bool permitted;
         public int samples,stops;
@@ -478,6 +479,82 @@ public partial class Shell {
         }
     }
 
+    static void CheckBriefingStops(Action<string,bool> check){
+        JsonObject Warm(){
+            var row=Receipt("running","已预热，请手动匹配标准模拟，等待本局简报");
+            row.Remove("outcome");
+            row["mode"]="joint";row["device"]="adb";row["active"]=true;
+            row["start"]="jointBriefing";row["waitingBriefing"]=true;
+            row["locks"]=new JsonObject{["adb"]=false,["pc"]=true};
+            return row;
+        }
+        bool Invited(Shell ui)=>ui.lamp=="可以匹配"||ui.JointHint.Visibility==Visibility.Visible&&
+            ui.JointHint.Text.Contains("请手动匹配")||ui.entries.Any(t=>t.Contains("手动匹配标准模拟"));
+        foreach(var variant in new[]{"atStart","firstPoll","afterWarm","readDenied","missingLocks","missingAdb",
+                                    "badLocks","badAdb","conflict","failedPoll"}){
+            var key="joint/stop/"+variant+"/";
+            var ui=new Shell();
+            var row=Warm();
+            if(variant!="atStart"){
+                ui.StartFixture(true);
+                if(variant=="afterWarm"){
+                    ui.Tick(row);
+                    check(key+"pcOnly",ui.lamp=="可以匹配"&&ui.JointHint.Visibility==Visibility.Visible);
+                }
+                ui.entries.Clear();ui.calls.Clear();
+            }
+            var locks=row["locks"]!.AsObject();
+            switch(variant){
+                case "missingLocks": row.Remove("locks");break;
+                case "missingAdb": locks.Remove("adb");break;
+                case "badLocks": row["locks"]="unknown";break;
+                case "badAdb": locks["adb"]="false";break;
+                case "conflict": locks["adbVersion"]="unexpected";break;
+                case "failedPoll": ui.onStatus=()=>throw new IOException("status unavailable");break;
+                default:
+                    locks["adb"]=true;
+                    locks["adbVersion"]=variant=="readDenied"?"":"present";
+                    break;
+            }
+            if(variant=="atStart"){ui.startResult=row;ui.StartFixture(true);}
+            else ui.Tick(row);
+            check(key+"blocked",!Invited(ui)&&ui.lamp=="待核对"&&ui.JointHint.Visibility==Visibility.Collapsed&&
+                ui.running&&ui.Start.IsEnabled&&ui.StartText.Text=="停止接管"&&!ui.stopRequested&&!ui.stopping);
+            check(key+"readonly",ui.control.samples==0&&ui.closes==0&&ui.calls.SequenceEqual(
+                variant=="atStart"?new[]{"status","waitJoint"}:new[]{"status"}));
+            ui.Tick(Warm());ui.Tick(Warm());
+            check(key+"latched",!Invited(ui)&&ui.lamp=="待核对"&&ui.Desc.Text.Contains("请勿匹配")&&
+                ui.entries.Count(t=>t.Contains("检测到停止状态"))==1);
+            var stopped=Warm();
+            stopped["state"]="stopped";stopped["message"]="已收到停止请求";
+            ui.Tick(stopped);
+            check(key+"pending",ui.running&&ui.lamp=="等待退出"&&!Invited(ui));
+            stopped["active"]=false;ui.Tick(stopped);
+            check(key+"exit",!ui.running&&ui.lamp=="已停止"&&!Invited(ui)&&ui.closes==0&&ui.control.samples==0);
+            ui.startResult=Warm();ui.startResult["session"]="next-briefing";
+            ui.StartFixture(true);
+            check(key+"new",ui.running&&ui.lamp=="可以匹配"&&ui.JointHint.Visibility==Visibility.Visible);
+        }
+        foreach(var variant in new[]{"sent","retry","terminal"}){
+            var row=Warm();
+            row["locks"]!["adb"]=true;
+            var ui=new Shell();
+            if(variant=="terminal"){
+                row["state"]="stopped";row["message"]="已收到停止请求";
+                ui.startResult=row;ui.StartFixture(true);
+                check("joint/stop/early-exit",ui.running&&ui.lamp=="等待退出"&&!Invited(ui));
+            }else{
+                ui.StartFixture(true);ui.entries.Clear();
+                bool retry=variant=="retry";
+                row[retry?"stopWriteUnconfirmed":"stopSent"]=true;
+                row["message"]=retry?"停止请求未确认发送":"已发送停止请求";
+                ui.Tick(row);
+                check("joint/stop/"+variant,ui.running&&ui.stopRequested&&ui.stopping!=retry&&
+                    ui.StartText.Text==(retry?"重试停止":"正在停止")&&ui.Start.IsEnabled==retry&&!Invited(ui));
+            }
+        }
+    }
+
     public static string[] RunTests() {
         var cases=new List<string>();
         var failures=new List<string>();
@@ -485,6 +562,7 @@ public partial class Shell {
             if(!ok)failures.Add(name);
             cases.Add(name);
         }
+        CheckBriefingStops(Check);
         var complete=Receipt();
         foreach(var variant in new[]{"normal","off","stopped","user","foreign","pc","preview","closing","wrong-port"}){
             var ui=new Shell{Device="adb",captureAfterSupply=variant!="off"};
@@ -675,6 +753,7 @@ public partial class Shell {
         foreach(var variant in new[]{"current","foreign","other-build","unverified"}){
             var warm=Receipt("running","已预热，请手动匹配标准模拟");
             warm["mode"]="joint";warm["device"]="adb";warm["active"]=true;warm["waitingBriefing"]=true;
+            warm["locks"]=new JsonObject{["adb"]=false};
             if(variant=="foreign")warm["session"]="another";
             if(variant=="other-build")warm["buildId"]="old";
             if(variant=="unverified")warm["unverified"]=true;

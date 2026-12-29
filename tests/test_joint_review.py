@@ -178,6 +178,48 @@ class JointReview(unittest.TestCase):
                 patch.object(sys.modules[__name__], "NAMES", names):
             self.check_current_review("v0.8.4")
 
+    def test_085_current_series(self):
+        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
+        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
+                patch.object(sys.modules[__name__], "NAMES", names):
+            self.check_current_review("v0.8.5")
+
+    def test_085_tactic_submit_and_terminal_bounds(self):
+        from datetime import datetime, timezone
+        import desktop_joint_audit as audit
+        import test_desktop_tactic_dispatch as dispatch
+        sample=dispatch.NativeTacticReceipts()
+        sample.setUp()
+        rows=sample.rows
+        read=rows[1]["t"]-1
+        def accepted(lines,ordered):
+            errors,events,bounds=set(),[],{}
+            with TemporaryDirectory() as temp:
+                folder=Path(temp)
+                (folder/"maafw.log").write_bytes(b"".join(lines))
+                audit.native_events(folder,42,timezone.utc,"adb",errors,tactics=events,
+                                    window=(rows[0]["t"],rows[-1]["t"]),check_tactic_origin=True,
+                                    check_tactic_receipts=True,strict_tactics=True,
+                                    ordered_tactics=ordered,tactic_bounds=bounds)
+            return not errors and audit._tactic_chain(rows,events,fixture.MULTI,"band_bonus",{"map"},
+                            require_dispatch=True,bounds=bounds,strict=True,ordered=ordered)
+        def shifted(**times):
+            lines=sample.lines.copy()
+            for name,ms in times.items():
+                pos={"submit":1,"seen":2,"start":3,"pickDone":5}[name]
+                stamp=datetime.fromtimestamp(read+ms/1000,timezone.utc).isoformat(" ",timespec="milliseconds")
+                lines[pos]=b"["+stamp.encode()+b"]"+lines[pos].split(b"]",1)[1]
+            return lines
+        # Two independent integer-ms spans can differ by two rounding ticks.
+        for good in (sample.lines,shifted(submit=153,seen=250,start=250),shifted(seen=197),
+                     shifted(pickDone=652),sample.lines+[sample.terminal(offset=1.)]):
+            self.assertTrue(accepted(good,True))
+        for bad in (shifted(submit=248),shifted(submit=154,seen=250,start=250),shifted(seen=196),
+                    shifted(pickDone=653),sample.lines+[sample.terminal(offset=2.)],
+                    sample.lines+[sample.terminal("Tasker.Task.Succeeded",offset=2.)]):
+            self.assertTrue(accepted(bad,False))
+            self.assertFalse(accepted(bad,True))
+
     def test_084_tactic_receipts_and_timing(self):
         from copy import deepcopy
         from datetime import timezone
@@ -223,6 +265,68 @@ class JointReview(unittest.TestCase):
                     [*sample.lines,sample.terminal("Node.Action.Succeeded",action_id=904)]):
             self.assertIn("tacticChain",observed(bad)[0])
         self.assertFalse(observed([*sample.lines,sample.terminal(),sample.terminal("Node.Action.Succeeded")])[0])
+
+    def test_085_prewarm_cannot_click_search_or_launch_private_room(self):
+        from datetime import datetime, timezone
+        import gzip
+        import desktop_joint_audit as audit
+        start=1797866600
+        def check(name, offset, pid=42, action="Click", success=True):
+            timestamp=datetime.fromtimestamp(start+offset,timezone.utc).isoformat(" ",timespec="milliseconds")
+            details=dict(action=action,action_id=1000,name=name,success=success)
+            data=f"[{timestamp}][INF][Px{pid}][TaskBase::run_action] [data.repeat=1] [result={json.dumps(details)}]\n"
+            with TemporaryDirectory() as temp:
+                folder=Path(temp)
+                (folder/"maafw.bak.1.log.gz").write_bytes(gzip.compress(data.encode()))
+                errors=set()
+                audit.native_events(folder,42,timezone.utc,"adb",errors,window=(start,start+100),
+                                    briefing_wait=480,check_ready_origin=True)
+                return "readyOrigin" in errors
+        for node in ("Multi.LaunchPrivate","Multi.ReadyGuest","Multi.OpenSearch","Multi.StartSearch"):
+            self.assertTrue(check(node,-480))
+            self.assertTrue(check(node,.1))
+            self.assertFalse(check(node,-481))
+            self.assertFalse(check(node,-1,pid=43))
+            self.assertFalse(check(node,-1,success=False))
+            self.assertFalse(check(node,-1,action="DoNothing"))
+
+    def check_085_receipts(self, root, version, build):
+        d=root/NAMES[1]
+        def reject(file, data, expected):
+            path=d/file
+            original=path.read_bytes()
+            try:
+                path.write_bytes(data)
+                result=progress.assess(root, version, build, check_entry=True)
+                self.assertFalse(result["reviewCandidate"])
+                self.assertIn(expected,result["failures"][0]["flags"])
+            finally:
+                path.write_bytes(original)
+        fields=[
+            ("status.json","message","本局已结算，结果未识别，通过 14 回合，未开启下一局","settlementMismatch"),
+            ("status.json","message","本局已结算，结果未识别，未开启下一局","settlementMismatch"),
+            ("status.json","message","正在战斗","settlementMismatch"),
+            ("status.json","reverse",True,"readyOrigin"),
+            ("status.json","alliance13Enabled",True,"readyOrigin"),
+            ("status.json","attachedRound",1.0,"readyOrigin"),
+            ("request.json","ownerCreatedUtcFileTime",134424266000000000,"readyOrigin")]
+        for file,key,value,flag in fields:
+            with self.subTest(field=key,value=value):
+                source=json.loads((d/file).read_bytes())
+                source[key]=value
+                reject(file,json.dumps(source).encode(),flag)
+        lines=(d/"worker.log").read_bytes().splitlines(keepends=True)
+        for index in (1,-1):
+            value=json.loads(lines[index])
+            if index==1:
+                self.assertEqual(value["round"],1)
+                value["round"]=True
+            else:
+                self.assertEqual(value["result"]["passedRounds"],14)
+                value["result"]["passedRounds"]=14.0
+            altered=lines.copy()
+            altered[index]=json.dumps(value).encode()+b"\n"
+            reject("worker.log",b"".join(altered),"workerMismatch")
 
     def check_083_launches(self, root, version, build):
         first = json.loads((root/NAMES[0]/"request.json").read_bytes())["runId"]
@@ -644,6 +748,8 @@ class JointReview(unittest.TestCase):
             clean = progress.assess(root, version, build, check_entry=True)
             self.assertTrue(clean["reviewCandidate"], clean)
             self.assertEqual(clean["readySummary"]["leastMargin"]["marginSec"], 2.5)
+            if release >= (0, 8, 5):
+                self.check_085_receipts(root, version, build)
             if release >= (0, 8, 3):
                 self.check_083_launches(root, version, build)
             if release >= (0, 8, 2):

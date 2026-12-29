@@ -182,7 +182,8 @@ def listing():
 def image_bytes(folder,row):
     from desktop_supply_capture import validated_size
     data=read(folder/row["file"],MAX_FILE)
-    require(sha256(data).hexdigest()==row["sha256"] and list(validated_size(data))==row["size"])
+    # Review decodes the same bytes in checked_pixels or the offline reader.
+    require(sha256(data).hexdigest()==row["sha256"] and list(validated_size(data,decode=False))==row["size"])
     return data
 
 
@@ -493,6 +494,28 @@ def analyze(sid, *, manifest_sha=None):
     return dict(**info,reviewed=reviewed,frames=rows,message=message)
 
 
+def phase_info(row):
+    """Keep ambiguous turns and short-lived prompts visible without inferring a selection."""
+    from desktop_supply_scene import classify
+    info=classify(row)
+    phase=info["state"]
+    labels={"peer":"队友决策中","supply_unknown":"补给轮次待核对","unknown":"画面待核对",
+            "return_to_decision":"回到决策提示","conflict":"其他页面或提示冲突","preparation":"整备画面"}
+    taken=[]
+    if phase=="peer":
+        taken=[c["idx"]+1 for c in row["cards"] if c["soldOut"]]
+    # The same confirmation text is used outside the supply page. A local
+    # turn banner can overlap a real prompt; it never establishes whose turn.
+    # Do not require all six cards to be readable underneath the prompt.
+    hint=(phase=="conflict" and row.get("confirmationPrompt") is True
+          and row.get("screen")=="equipmentSelection" and row.get("title")=="道具补给"
+          and row.get("anchored") is False and row["flags"]["Supply.Screen"]
+          and not any(row["flags"][key] for key in ("Screen.PrepHud","Rest.Text","Prep.ReadyText"))
+          and set(info["reasons"]) <= {"confirmation_or_unchecked","Bounty.MultiTurn"})
+    return dict(phase=phase,label=labels[phase],seconds=info["seconds"] or info["prepSeconds"],taken=taken,
+                promptHint=hint)
+
+
 def offline_reader():
     """Bind one CPU recognizer to in-memory frames only, never a task graph."""
     sys.path.insert(0,str(KIT))
@@ -507,7 +530,7 @@ def offline_reader():
     from maa.tasker import Tasker
     from harness.screen.native import Frame, OfflineController
     from harness.screen.read import Reader, CATALOG
-    from desktop_supply_scene import extract, classify, decode_png
+    from desktop_supply_scene import extract, decode_png
 
     class Passive(OfflineController):
         attempts=0
@@ -551,15 +574,7 @@ def offline_reader():
         if inspect.error:
             raise inspect.error
         require(memory.attempts==0 and result.succeeded and inspect.count==1 and inspect.row)
-        info=classify(inspect.row)
-        phase=info["state"]
-        labels={"peer":"队友决策中","supply_unknown":"补给轮次待核对","unknown":"画面待核对",
-                "return_to_decision":"回到决策提示","conflict":"其他页面或提示冲突","preparation":"整备画面"}
-        taken=[]
-        if phase=="peer":
-            taken=[c["idx"]+1 for c in inspect.row["cards"] if c["soldOut"]]
-        return dict(phase=phase,label=labels[phase],seconds=info["seconds"] or info["prepSeconds"],taken=taken,
-                    promptHint=phase=="conflict" and inspect.row.get("confirmationPrompt") is True)
+        return phase_info(inspect.row)
     return scan
 
 

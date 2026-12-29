@@ -82,12 +82,10 @@ def _turn(frame, *, reading=False):
     return True
 
 
-def _grid(frame, reader, window=None, *, reading=False):
+def _grid(frame, reader, window=None):
     """Match exact names and keep the screen indices, including claimed cards."""
     from harness.screen.read import CARD_FIELDS, clean
 
-    if not _turn(frame, reading=reading):
-        return
     cards, boxes = [], []
     # Only name pixels can be reused. Ownership and turn are dynamic even
     # while the lettering stays identical. Keep the cache local to one draft.
@@ -145,12 +143,12 @@ def _signature(cards):
     return tuple((c["idx"], c["id"], c["soldOut"]) for c in cards)
 
 
-def _confirmations(frame):
+def _confirmations(frame, expected=None):
     """Locate any confirmation across both rows. A different slot is unsafe."""
     from harness.screen.flow import multi_confirm_roi
 
     result = []
-    for top in (307, 604):
+    for top in ((604, 307) if expected is not None and expected >= 3 else (307, 604)):
         rows = frame.rows("Bounty.MultiConfirm", roi=[170, top, 980, 62])
         for row in rows:
             x, y, w, h = row.box
@@ -160,6 +158,10 @@ def _confirmations(frame):
                     or not re.fullmatch(r"[☑✓✔]?\s*确认选择", row.text.strip())):
                 return None
             result.append((hits[0], tuple(row.box)))
+        # No target in its own row can only reject this frame. A candidate
+        # must still be the only confirmation across both complete rows.
+        if expected is not None and (len(result) != 1 or result[0][0] != expected):
+            return None
     return result
 
 
@@ -183,12 +185,28 @@ class _Check:
         self.live.guard.check()
         if self.confirmed or (step == PICK and self.picked) or (step == CONFIRM and not self.picked):
             return
-        grid = _grid(frame, self.live.reader, self.window, reading=step == READ and self.expected is None)
+        if not _turn(frame, reading=step == READ and self.expected is None):
+            return
+        if step == CONFIRM:
+            # During the selection animation the prompt may not exist yet.
+            # Never spend another grid read on a frame that cannot confirm.
+            if (not self.expected or getattr(self.live, "_tactic_attempt", None) != (
+                    self.live.state.game, self.expected["round"])):
+                return
+            slot = self.expected["slot"]
+            if type(slot) is not int or not 0 <= slot < 6:
+                return
+            buttons = _confirmations(frame, slot)
+            if not buttons:
+                self.live.guard.check()
+                return
+        grid = _grid(frame, self.live.reader, self.window)
         if not grid:
             return
         cards, boxes = grid
         signature = _signature(cards)
-        buttons = _confirmations(frame)
+        if step != CONFIRM:
+            buttons = _confirmations(frame)
         if step == READ and self.expected is None and buttons == []:
             state = self.live.reader.read(frame)
             state["match"].update(spRound=True, sp={"cards": cards, "taken": None})

@@ -11,7 +11,7 @@ SUITES = {
     "alpha": ["Selection"],
     "move_integrity": ["MoveIntegrity"],
     "drag_geometry": ["DragGeometry"],
-    "ready_dispatch": ["DispatchTests"],
+    "ready_dispatch": ["DispatchTests","NativeReadyStatusTests"],
     "facing_scan": ["FacingScope"],
     "full_hand": ["FullHandTests"],
     "task_stop": ["TaskStopTests"],
@@ -62,6 +62,10 @@ SUITES = {
         "test_changed_context_or_visible_round_cannot_change_timer",
     ],
     "draft.DraftTests": ["test_invalidated_origin_blocks_pick_and_confirmation",
+        "test_confirmation_missing_only_blocks_current_frame",
+        "test_confirmation_wrong_or_duplicate_prompt_never_reaches_grid",
+        "test_confirmation_requires_turn_attempt_and_unchanged_grid",
+        "test_confirmation_wait_keeps_guard_and_expired_clock",
         "test_initial_read_rejects_wrong_turn_before_scene",
         "test_initial_read_requires_real_tactic_even_after_scene",
         "test_scene_prefetch_only_on_passive_initial_read",
@@ -177,7 +181,7 @@ def main():
               "test_ark_standard_fit.StandardFit"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 600)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 611)
 
 
 if __name__ == "__main__":

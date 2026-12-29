@@ -4,6 +4,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[多人核心卡保护与整备取舍](docs/多人核心卡保护与整备取舍-v0.8.5.md)记录预热停止保护、任务复核、补给采样和 85 个开局的三组对照。[出售保护](tools/joint_bond_keep.mjs) · [候选重选](tools/joint_bond_alternative.mjs) · [选择器训练](tools/alpha_bond_keep_fit.py) · [简报停止](client/shell/JointBriefing.cs)
+
 [多人战术计时与双羁绊对照](docs/多人战术计时与双羁绊对照-v0.8.4.md)记录选牌时限、失败回执、录像朝向复核、异名成员补齐与保留。[购买与部署](tools/alpha_bond_pair.py) · [选择器训练](tools/alpha_bond_router.py) · [逐步复验](tools/alpha_bond_replay.py) · [回执测试](tests/test_desktop_tactic_dispatch.py)
 
 [多人回执与倒计时对照](docs/多人回执与倒计时对照-v0.8.3.md)记录首领战计时、跨局去重、PC 朝向轮廓、作者隔离复训和 108 对终极模拟。[错例复训](tools/ark_supply_retrain.py) · [部署对照](tools/alpha_reward_field.py) · [就绪回执](tests/test_desktop_ready_dispatch.py) · [界面复核](tests/desktop_audit_summary.ps1)

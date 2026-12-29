@@ -29,6 +29,35 @@ def receipt(sid, direct=False, names=None):
 
 
 class FormationAudit(unittest.TestCase):
+    def test_085_alias_cannot_bypass_formation_loss_check(self):
+        for sid in ("xiexu","sargon"):
+            row=receipt(sid)
+            self.assertTrue(audit._core_evidence(row,[row],sid,policy.MODE,strict_core=True))
+            for alias in ("mainTierLoss","completeCoreLoss"):
+                row["coreGuard"]["reason"]=alias
+                self.assertFalse(audit._core_evidence(row,[row],sid,policy.MODE,strict_core=True))
+
+    def test_085_sale_and_bench_require_the_original_action_and_core(self):
+        from test_desktop_elite_guard import roster
+        for sid in ("court","leithanien"):
+            for bench in (False,True):
+                live=roster(policy.MODE,sid,True,[])
+                if bench:
+                    live.bench()
+                self.assertTrue(policy.protect_core(live))
+                row=live.receipt()
+                self.assertTrue(policy.observe_core_guard(live,row))
+                self.assertTrue(audit._core_evidence(row,[row],sid,policy.MODE,strict_core=True))
+                for edit in (lambda r:r["coreGuard"].update(name="unknown"),
+                             lambda r:r.update(proposedActionId=9999),
+                             lambda r:r["state"]["self"].update(bonds=[]),
+                             lambda r:r["state"]["match"].update(round=1),
+                             lambda r:r["state"]["self"]["shop"].update(rewardPending=True),
+                             lambda r:r["alphaArk"]["action"].update(uid=True)):
+                    changed=deepcopy(row)
+                    edit(changed)
+                    self.assertFalse(audit._core_evidence(changed,[changed],sid,policy.MODE,strict_core=True))
+
     def setUp(self):
         self.fixture = logs.AuditTests()
         self.fixture.setUp()

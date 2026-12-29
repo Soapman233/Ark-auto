@@ -1,6 +1,7 @@
 """Offline capture checks. No test can contact an ADB server."""
 from contextlib import ExitStack
 from hashlib import sha256
+from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
@@ -150,6 +151,57 @@ class CaptureTests(unittest.TestCase):
         result=run(self.root,self.read)
         self.assertEqual(old.read_bytes(),b"original")
         self.assertEqual(result["saved"],0)
+
+
+if find_spec("PIL") is not None:
+    class CapturePixels(unittest.TestCase):
+        """Exercise the actual PNG decoder in the bundled Python, without a device."""
+        @staticmethod
+        def png(mode, color, **options):
+            import io
+            from PIL import Image
+            out=io.BytesIO()
+            Image.new(mode,(640,360),color).save(out,format="PNG",**options)
+            return out.getvalue()
+
+        def test_damaged_final_read_preserves_reviewable_prefix(self):
+            import zlib
+            import desktop_supply_review as review
+            good=self.png("RGB",(1,2,3))
+            damaged=bytearray(good)
+            start=damaged.index(b"IDAT")
+            end=start+4+int.from_bytes(damaged[start-4:start],"big")
+            damaged[start+4]^=123
+            crc=bytes(damaged)
+            damaged[end:end+4]=zlib.crc32(damaged[start:end]).to_bytes(4,"big")
+            for kind,bad in (("crc",crc),("pixel stream",bytes(damaged)),
+                             ("palette",self.png("P",1)),("alpha",self.png("RGBA",(1,2,3,254))),
+                             ("tRNS",self.png("RGB",(4,5,6),transparency=(4,5,6)))):
+                with self.subTest(kind=kind),tempfile.TemporaryDirectory() as tmp, \
+                        patch.object(review,"ROOT",Path(tmp)):
+                    sid="ab"*16
+                    folder=Path(tmp)/"runs/desktop/supply-samples"/sid
+                    folder.mkdir(parents=True)
+                    queue=iter((good,bad))
+                    clock=Clock()
+                    def source(command):
+                        if command==sample.FOCUS:
+                            return WINDOW
+                        self.assertEqual(command,sample.FRAME)
+                        return next(queue)
+                    result=sample.collect(folder,folder/"missing",source,clock,lambda _:None,clock=clock,
+                                          guard=lambda:None,handoff_session="20250101-010101-abcdef")
+                    self.assertEqual((result["reads"],result["recorded"],result["saved"]),(2,1,1))
+                    self.assertFalse((folder/"frame-001.png").exists())
+                    _,info,rows=review.manifest(sid)
+                    self.assertTrue(info["partial"])
+                    self.assertEqual(rows[0]["sha256"],sha256(good).hexdigest())
+                    preview=review.preview(sid,rows[0]["file"],rows[0]["sha256"])
+                    self.assertEqual(preview["manifestSha"],info["manifestSha"])
+
+        def test_opaque_rgb_and_rgba(self):
+            for data in (self.png("RGB",(1,2,3)),self.png("RGBA",(1,2,3,255))):
+                self.assertEqual(sample.validated_size(data),(640,360))
 
 
 class HandoffTests(unittest.TestCase):

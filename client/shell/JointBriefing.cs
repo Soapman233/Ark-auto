@@ -6,7 +6,7 @@ namespace ArkAuto;
 public partial class Shell
 {
     string? jointPlan;
-    bool awaitingJoint,captureAfterSupply;
+    bool awaitingJoint,captureAfterSupply,briefingStopSeen;
     bool CanWaitJoint=>Device=="adb"&&"127.0.0.1:"+port==Controller.JointToken&&!Replay&&!Guided
         &&!Flag(live,"ready")&&info["round"]==null
         &&Val(info,"mode") is ("" or "joint")&&Val(info,"modeId") is ("" or "mode_multi_funny");
@@ -77,19 +77,42 @@ public partial class Shell
                 ["captureAfterSupply"]=captureAfterSupply
             }))!.AsObject();
             TrackRun(result,"joint");
+            briefingStopSeen=false;
             if(!running){await FinishRun(result);return;}
             live=null;info=new();target="";allowPivot=preferReward=false;
             jointPlan=style;poll.Start();
             RefreshPlan();
+            if(HoldBriefing(result))return;
             if(!CanShowProgress(result)||!ReportFlag(result,"active")){
                 ShowHandoff("待核对","未确认控制进程状态，请勿重复预热或匹配。");
                 return;
             }
-            Log("已请求 "+AlphaModel.Name(alphaModel)+"，首选 "+Val(ReportStyle(style),"name")+"。出现「可以匹配」后再手动匹配标准模拟。");
+            if(!briefingStopSeen&&!PendingExit(result))
+                Log("已请求 "+AlphaModel.Name(alphaModel)+"，首选 "+Val(ReportStyle(style),"name")+"。出现「可以匹配」后再手动匹配标准模拟。");
             if(captureAfterSupply)Log("本局已允许补给交接采样。请在游戏中手动完成补给和后续操作。");
             RenderJoint(result);
         }catch(Exception ex){ShowHandoff("启动中断",ex.Message+" 请先检查任务状态，勿重复启动。");}
         finally{busy=false;Buttons();}
+    }
+
+    // The worker's waiting receipt can predate the controller's stop snapshot.
+    // A later clear snapshot cannot re-authorize matching for this task.
+    bool HoldBriefing(JsonObject status)
+    {
+        if(jointPlan==null||runDevice!="adb"||!ReportFlag(status,"active"))return false;
+        if(status["locks"] is not JsonObject locks||locks["adb"] is not JsonValue flag||
+           !flag.TryGetValue<bool>(out var blocked)||blocked||locks["adbVersion"]!=null)
+            briefingStopSeen=true;
+        if(!briefingStopSeen||PendingExit(status)||stopping||stopRequested||Unverified(status)||
+           status["round"]!=null&&!ReportFlag(status,"waitingBriefing"))return false;
+        const string warning="检测到停止状态或无法核实。请勿匹配，确认助手退出前不要操作。";
+        awaitingJoint=false;
+        JointHint.Text="";
+        Buttons();
+        LampState("待核对");
+        Brief.Text="停止状态待核对";Desc.Text=warning;Desc.ToolTip=null;CoreLine.Text="";
+        if(lastReport!=warning){Log(warning,"warn");lastReport=warning;}
+        return true;
     }
 
     // Only the worker can signal that both device and models are ready.
@@ -105,7 +128,7 @@ public partial class Shell
         }
         bool confirmed=Val(status,"modeId")=="mode_multi_funny"&&!ReportFlag(status,"waitingBriefing");
         awaitingJoint=!confirmed&&status["round"]==null&&Val(status,"state")!="done";
-        bool canMatch=awaitingJoint&&!stopping&&!stopRequested&&Val(status,"state")=="running"&&ReportFlag(status,"waitingBriefing");
+        bool canMatch=awaitingJoint&&!briefingStopSeen&&!stopping&&!stopRequested&&Val(status,"state")=="running"&&ReportFlag(status,"waitingBriefing");
         var selected=Plans.Items.OfType<ListBoxItem>().FirstOrDefault(i=>i.Tag.ToString()==Val(style,"id"));
         if(selected!=null&&Plans.SelectedItem!=selected){
             changing=true;

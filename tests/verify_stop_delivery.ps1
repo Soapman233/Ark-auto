@@ -10,7 +10,7 @@ Set-StrictMode -Version Latest
 $sourceDir=Join-Path $PSScriptRoot '../client/shell'
 $hashes=[ordered]@{}
 $trees=@{}
-foreach($file in 'Controller.cs','Recovery.cs','Shell.xaml.cs','RecoveryNotice.cs'){
+foreach($file in 'Controller.cs','Recovery.cs','Shell.xaml.cs','RecoveryNotice.cs','JointBriefing.cs'){
     $source=[IO.File]::ReadAllText((Join-Path $sourceDir $file))
     $hashes[$file]=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($source)))
     $trees[$file]=[CSharpSyntaxTree]::ParseText($source).GetRoot()
@@ -29,6 +29,7 @@ function Get-DeliveryMembers([string]$File,[string]$Class,[string[]]$Names){
 $control=Get-DeliveryMembers 'Controller.cs' Controller Read,Restore,Stop,Status,History,RecordExit,CheckExit
 $recovery=Get-DeliveryMembers 'Recovery.cs' Recovery CheckSession,CheckHistory,Marker,Sessions,Restore,Interrupt,Reconcile
 $view=Get-DeliveryMembers 'Shell.xaml.cs' Shell Val,Words,Id,Buttons,WindowClosing,UpdateStatus,ReverseMetrics,SessionMetrics
+$view+=Get-DeliveryMembers 'JointBriefing.cs' Shell HoldBriefing
 $notice=Get-DeliveryMembers 'RecoveryNotice.cs' Shell '*'
 # Execute only the guard clauses and the running branch. A new launch must never be reachable.
 $click=Get-DeliveryMembers 'Shell.xaml.cs' Shell StartClick
@@ -56,7 +57,7 @@ using Directory=MemoryFiles;
 using static Scenario;
 
 static class Program {
-    public const string Version="v0.8.4";
+    public const string Version="v0.8.5";
     public static string BuildId(string path)=>"test-build";
 }
 static class Scenario {
@@ -187,7 +188,7 @@ class Timer {
 }
 public class Shell {
     Controller control=new();
-    bool running=true,stopping,busy,closing,preview,handoffSampling,endingSample,lessonActive,awaitingJoint;
+    bool running=true,stopping,busy,closing,preview,handoffSampling,endingSample,lessonActive,awaitingJoint,briefingStopSeen;
     bool Replay,Guided,CanWaitJoint,Equipped=true,CanLesson,captureAfterSupply=true,preferReward;
     string? jointPlan;
     const string packageRoot=Root, Device="pc", port="16384";

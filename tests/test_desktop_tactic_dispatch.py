@@ -285,19 +285,21 @@ class NativeTacticReceipts(unittest.TestCase):
                 done = dict(name=name,action_id=aid,reco_id=rid,node_id=nid,completed=True)
                 emit(at+.01,"PipelineTask node done [result="+dump(done)+f"] [task_id_={task}]")
 
-    def accepts(self, lines, *, strict=True, rotate=False, reject_failed_task=False):
+    def accepts(self, lines, *, strict=True, rotate=False, reject_failed_task=False, ordered=False):
         # Query the newer segment first to exercise rotation, not glob ordering.
         segments = (lines[5:],lines[:5]) if rotate else (lines,)
         files = {Path(f"maafw-{i}.log"):b"".join(v) for i,v in enumerate(segments)}
         folder = NS(glob=lambda mask:list(files) if mask.endswith(".log") else [])
         errors, events = set(), []
+        bounds = {} if ordered else None
         with patch.object(clock.audit,"open",lambda path,mode:BytesIO(files[path]),create=True):
             clock.audit.native_events(folder,42,timezone.utc,"adb",errors,tactics=events,
                                       check_tactic_origin=True,check_tactic_receipts=strict,
                                       window=(self.rows[0]["t"],self.rows[-1]["t"]),
-                                      reject_failed_task=reject_failed_task)
+                                      reject_failed_task=reject_failed_task,ordered_tactics=ordered,
+                                      tactic_bounds=bounds)
         return not errors and clock.audit._tactic_chain(self.rows,events,clock.support.MULTI,
-                           "band_bonus",{"map"},require_dispatch=True)
+                           "band_bonus",{"map"},require_dispatch=True,bounds=bounds,ordered=ordered)
 
     def terminal(self, tag="end", *, pid=42, offset=.85, task=700, **fields):
         stamp = datetime.fromtimestamp(self.rows[1]["t"]-1+offset,timezone.utc)
@@ -310,6 +312,58 @@ class NativeTacticReceipts(unittest.TestCase):
         data = json.dumps(body,separators=(",",":"))
         suffix = "task end: [cb_detail=" if tag=="end" else f"[msg={tag}] [details="
         return f"[{stamp.isoformat(' ',timespec='milliseconds')}][INF][Px{pid}]{suffix}{data}]\n".encode()
+
+    def success(self, i, offset, **changes):
+        action=json.loads(self.lines[i].split(b"[result=",1)[1].rstrip()[:-1])
+        start=json.loads(self.lines[i-1].split(b"[details=",1)[1].rstrip()[:-1])
+        start.pop("task_id")
+        return self.terminal("Node.Action.Succeeded",offset=offset,
+                             **{**start,"action_details":action,**changes})
+
+    def test_085_terminal_types_are_optional_distinct_and_ordered(self):
+        end,success=self.terminal(),self.terminal("Tasker.Task.Succeeded")
+        pick,confirm=self.success(4,.25),self.success(8,.75)
+        valid=self.lines[:5]+[pick]+self.lines[5:9]+[confirm]+self.lines[9:]
+        for rotate in (False,True):
+            for tail in ([],[end],[success],[end,success]):
+                self.assertTrue(self.accepts(valid+tail,ordered=True,rotate=rotate))
+            self.assertTrue(self.accepts(self.lines,ordered=True,rotate=rotate))
+            for corrupted in (valid+[success,end],valid+[end,end],valid+[success,success],
+                              valid+[end,self.terminal("Tasker.Task.Succeeded",offset=.82)],
+                              valid+[self.terminal(offset=.74)],valid+[self.terminal(offset=2.)],
+                              valid+[self.terminal("Tasker.Task.Succeeded",offset=2.)],
+                              self.lines[:5]+[pick,pick]+self.lines[5:],
+                              self.lines[:9]+[confirm,confirm]+self.lines[9:],
+                              self.lines[:8]+[confirm]+self.lines[8:],
+                              self.lines[:9]+[self.success(8,.749)]+self.lines[9:],
+                              self.lines[:9]+[self.success(8,.761)]+self.lines[9:],
+                              self.lines+[self.success(8,.76)]):
+                self.assertFalse(self.accepts(corrupted,ordered=True,rotate=rotate))
+
+    def test_085_terminal_payload_matches_native_action(self):
+        for change in (dict(reco_id=51002),dict(context_id=28),dict(parent_task_id=701),
+                       dict(parent=dict(kind="node",id=52002)),dict(reason="failed"),
+                       dict(action_details=dict(success=True,action="DoNothing")),
+                       dict(action_details=dict(success=1)),
+                       dict(action_details=dict(success=True,action_id=902)),
+                       dict(action_details=dict(success=True,name=PICK)),
+                       dict(action_details=dict(success=True,box=[952,617,7,7])),
+                       dict(action_details=dict(success=True,detail=dict(point=[100,101])))):
+            with self.subTest(change=change):
+                lines=self.lines[:9]+[self.success(8,.751,**change)]+self.lines[9:]
+                self.assertFalse(self.accepts(lines,ordered=True))
+        for fields in (dict(status=3000.),dict(status=2000),dict(reason="interrupted")):
+            self.assertFalse(self.accepts(self.lines+[self.terminal(**fields)],ordered=True))
+
+    def test_085_foreign_terminal_must_not_reuse_tactic_ids(self):
+        ok=[self.terminal("Node.Action.Failed",name="Scene.Navigate",action_id=901),
+            self.terminal(entry="Scene.Navigate",task=722),self.terminal(pid=1,status=4000),
+            self.terminal("Tasker.Task.Failed",offset=120)]
+        self.assertTrue(self.accepts(self.lines+ok,ordered=True,rotate=True))
+        for collision in (self.terminal("Node.Action.Failed",name="Scene.Navigate"),
+                          self.terminal("Node.Action.Succeeded",name="Scene.Navigate"),
+                          self.terminal(entry="Scene.Navigate")):
+            self.assertFalse(self.accepts(self.lines+[collision],ordered=True))
 
     def test_081_task_failure_overrules_an_independent_success(self):
         success = self.terminal("Tasker.Task.Succeeded")

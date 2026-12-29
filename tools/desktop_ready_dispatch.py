@@ -1,8 +1,10 @@
 """Last checks of the two native multiplayer Ready inputs on the issuing task."""
 from contextlib import contextmanager
+from datetime import datetime
+import json
 from math import isfinite
 import time
-from desktop_ready import CLICK_TIMEOUT_MS, PROMPT_MAX_SEC
+from desktop_ready import CLICK_TIMEOUT_MS, PROMPT_MAX_SEC, TERMINAL
 
 ONCE = "Battle.ReadyOnce"
 CLICK = "Battle.ClickReady"
@@ -14,6 +16,115 @@ _ACTION = "Node.Action.Starting"
 
 def _id(value):
     return type(value) is int and value > 0
+
+
+class ReadyTerminals:
+    """Optional native failure evidence, scoped to the current Ready tasks.
+
+    A nested task need not emit its own Tasker notification. Neither success
+    channel replaces the mandatory ReadySubmitted node or the input proofs.
+    """
+
+    def __init__(self, zone, window):
+        self.zone, self.window = zone, window
+        self.failures, self.ambiguous = set(), set()
+        self.tasks, self.done = {}, {}
+        self.invalid = False
+        self.index = 0
+
+    def observe(self, line, path):
+        # The caller has already bound the worker PID. Ignore unrelated
+        # recognition misses, which are normal while waiting for combat.
+        if b"Battle." not in line:
+            return
+        end = b"task end: [cb_detail=" in line
+        failed = b"[msg=Tasker.Task.Failed]" in line
+        task = end or failed or b"[msg=Tasker.Task.Succeeded]" in line
+        done = b"PipelineTask node done [result=" in line
+        action = b"::run_action]" in line and b"[result=" in line
+        if task:
+            if b"Battle.ReadyBattle" not in line:
+                return
+        elif not (done or action or b"[msg=Node.Action." in line):
+            return
+        elif not any(x in line for x in (b"Battle.ReadyOnce", b"Battle.ClickReady",
+                                          b"Battle.ConfirmReady", b"Battle.ReadySubmitted")):
+            return
+        duplicate = False
+
+        def unique(pairs):
+            nonlocal duplicate
+            row = dict(pairs)
+            duplicate |= len(row) != len(pairs)
+            return row
+
+        try:
+            when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=self.zone).timestamp()
+            if self.window and not self.window[0] <= when <= self.window[1]:
+                return
+            self.index += 1
+            sequence = when, path, self.index
+            sep = b"[cb_detail=" if end else b"[result=" if action or done else b"[details="
+            payload = line.split(sep, 1)[1].rstrip()
+            if done:
+                payload = payload.rsplit(b" [task_id_=", 1)[0]
+            if not payload.endswith(b"]"):
+                raise ValueError("Incomplete Ready record")
+            row = json.loads(payload[:-1], object_pairs_hook=unique)
+            if duplicate:
+                # A repeated owner or node name can hide the conflict itself.
+                self.invalid = True
+            if task:
+                if row.get("entry") != "Battle.ReadyBattle":
+                    return
+                owner = row["task_id"]
+                if not _id(owner):
+                    raise ValueError("Bad Ready owner")
+                key = owner, "end" if end else "success"
+                if (failed or duplicate or key in self.tasks or type(row.get("status")) is not int
+                        or row["status"] != 3000 or row.get("reason") != "completed"):
+                    self.failures.add(owner)
+                else:
+                    self.tasks[key] = sequence
+                return
+            if row.get("name") not in (*_STEPS, TERMINAL):
+                return
+            aid = row["action_id"]
+            if not _id(aid):
+                raise ValueError("Bad Ready action")
+            if (duplicate or b"[msg=Node.Action.Failed]" in line
+                    or row.get("reason") == "failed"
+                    or (row.get("action_details") or {}).get("success") is False):
+                self.ambiguous.add(aid)
+            if done and row["name"] == TERMINAL:
+                self.done[aid] = sequence
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError, OverflowError, OSError):
+            self.invalid = True
+
+    def finish(self, ready, errors):
+        # Rotation may deliver the task end first. Resolve only after joining
+        # the task IDs from the mandatory starts and completed native nodes.
+        starts = ready[2]
+        for aid, entries in starts.items():
+            for _, start in entries:
+                owner = start.get("task_id")
+                if not _id(owner) or start.get("name") != TERMINAL:
+                    continue
+                prior = self.done.get(aid)
+                for channel in ("end", "success"):
+                    nxt = self.tasks.get((owner, channel))
+                    if nxt is None:
+                        continue
+                    if prior is not None and (nxt[0] < prior[0] or nxt[1] == prior[1] and nxt[2] <= prior[2]):
+                        self.failures.add(owner)
+                    prior = nxt
+        for aid, entries in list(starts.items()):
+            if aid in self.ambiguous or any(_id(s.get("task_id")) and s["task_id"] in self.failures
+                                             for _, s in entries):
+                del starts[aid]
+                errors.add("readySequence")
+        if self.invalid:
+            errors.add("readySequence")
 
 
 class Dispatch:

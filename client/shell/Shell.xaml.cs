@@ -437,6 +437,7 @@ public partial class Shell : Window
                 return;
             }
             ObserveAttachment(s);
+            if(HoldBriefing(s))return;
             if(!lessonActive&&!CanShowProgress(s))throw new InvalidDataException("控制进程仍在运行，无法核实本次回执。");
             var progress=Val(s,"message");
             if(active&&runMode=="joint"&&Val(s,"state")=="running"&&CurrentRun(s)){
@@ -462,6 +463,7 @@ public partial class Shell : Window
             RenderRunDetails(s,true);
         }catch(Exception ex){
             if(jointPlan==null)captureAfterSupply=false;
+            else if(runDevice=="adb")briefingStopSeen=true;
             if(lastReport!=ex.Message){
                 lastReport=ex.Message;
                 awaitingJoint=false;Buttons();

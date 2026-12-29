@@ -180,7 +180,7 @@ sys.path.insert(0,sys.argv[1])
 import desktop_supply_review as review
 import desktop_supply_capture as capture
 review.ROOT=Path(sys.argv[2])
-capture.validated_size=lambda data:[1280,720]
+capture.validated_size=lambda data,**kw:[1280,720]
 review.checked_pixels=lambda data:None
 sync,mark,publish=os.fsync,review.discard_on_close,review.publish_stage
 fault=sys.argv[4]
@@ -438,6 +438,28 @@ class SceneTests(unittest.TestCase):
             self.assertFalse(out["peerPositive"])
             self.assertEqual(out["turn"],"unknown")
             self.assertFalse(out["canClick"] or out["canReady"] or out["confirmed"])
+
+    def test_confirmation_text_outside_supply_cannot_be_featured(self):
+        prompt=dict(self.obs,confirmationPrompt=True)
+        for change in (dict(title="机密商店"),dict(title="战术决策"),dict(title=None),
+                       dict(screen="tacticSelection"),dict(screen="preparation"),dict(screen="battle"),
+                       dict(client="pc"),dict(anchored=True),dict(canClick=True),dict(round=15),
+                       dict(confirmationPrompt=1),dict(confirmationPrompt=None),dict(flags={})):
+            with self.subTest(change=change):
+                self.assertIs(review.phase_info(dict(prompt,**change))["promptHint"],False)
+        for name in scene.NODES:
+            if name=="Bounty.MultiTurn":
+                continue
+            with self.subTest(name=name),patch.dict(prompt["flags"],{name:name!="Supply.Screen"}):
+                self.assertIs(review.phase_info(prompt)["promptHint"],False)
+
+    def test_supply_prompt_with_obscured_card_is_only_a_conflict_hint(self):
+        for turn in (False,True):
+            with self.subTest(turn=turn),patch.dict(self.obs["flags"],{"Bounty.MultiTurn":turn}):
+                row=dict(self.obs,confirmationPrompt=True,cards=self.obs["cards"][:5])
+                self.assertEqual(review.phase_info(row),dict(phase="conflict",label="其他页面或提示冲突",
+                                                              seconds=None,taken=[],promptHint=True))
+                self.assertFalse(scene.classify(row)["confirmed"])
 
 
 def timeline():

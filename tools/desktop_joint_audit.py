@@ -321,7 +321,8 @@ def _check_ready_collisions(ready, peers, errors):
 def native_events(folder, pid, zone, device, errors, window=None, tactics=None, ready=None, supply=None,
                   *, reject_mumu_supply=False, timeline=None, check_shop_inputs=False, check_sales=False,
                   check_ready_origin=False, check_tactic_origin=False, check_tactic_receipts=False,
-                  reject_failed_task=False, tactic_bounds=None, strict_tactics=False):
+                  reject_failed_task=False, tactic_bounds=None, strict_tactics=False, ordered_tactics=False,
+                  check_ready_status=False, briefing_wait=None):
     """Count actual run_action records. Join lifecycle events only as supporting evidence."""
     clicks, other = [], []
     files = [*folder.glob("maafw*.log"), *folder.glob("maafw*.log.gz")]
@@ -333,10 +334,14 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
     observed_action = False
     tactic_starts = {}
     tactic_receipts = None
+    ready_status = None
+    if check_ready_status and ready is not None:
+        from desktop_ready_dispatch import ReadyTerminals
+        ready_status = ReadyTerminals(zone, window)
     if check_tactic_receipts:
         from desktop_tactic_dispatch import TacticReceipts
         tactic_receipts = TacticReceipts(zone, reject_failed_task=reject_failed_task, window=window,
-                                        strict=strict_tactics)
+                                        strict=strict_tactics, ordered=ordered_tactics)
     shop_ids = set()
     sale_done, sale_actions = {}, {}
     shop_names = tuple(f'"{name}"'.encode() for name, op in GESTURES.items() if op not in ("move", "equip"))
@@ -345,7 +350,13 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
             opener = gzip.open if path.suffix == ".gz" else open
             with opener(path, "rb") as stream:
                 for line in stream:
-                    if (tactic_receipts is not None and b"Desktop.Tactic" in line
+                    if ready_status is not None and line.split(b"]", 2)[-1].startswith(marker):
+                        ready_status.observe(line, path)
+                    if (tactic_receipts is not None
+                            and (b"Desktop.Tactic" in line or ordered_tactics and
+                                 (b"[msg=Node.Action.Succeeded]" in line or b"[msg=Node.Action.Failed]" in line
+                                  or b"task end: [cb_detail=" in line or b"[msg=Tasker.Task.Succeeded]" in line
+                                  or b"[msg=Tasker.Task.Failed]" in line))
                             and line.split(b"]", 2)[-1].startswith(marker)):
                         tactic_receipts.observe(line, path)
                     if (check_tactic_origin and b"[msg=Node.Action.Starting]" in line and b"Desktop.Tactic" in line
@@ -422,6 +433,13 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
                             continue
                         details = json.loads(line.split(b"[result=", 1)[1].rstrip()[:-1])
                         name = details["name"]
+                        if (briefing_wait is not None and window and name in (
+                                "Multi.LaunchPrivate", "Multi.ReadyGuest", "Multi.OpenSearch", "Multi.StartSearch")
+                                and details.get("success") is True and details.get("action") == "Click"
+                                and line.split(b"]", 2)[-1].startswith(marker)):
+                            when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone).timestamp()
+                            if window[0] - briefing_wait <= when <= window[1]:
+                                errors.add("readyOrigin")
                         if check_ready_origin and window and name in (
                                 "Battle.ClickReady", "Battle.ConfirmReady", "Battle.ResumeReady",
                                 "Multi.LaunchPrivate", "Multi.ReadyGuest"):
@@ -506,6 +524,8 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
         errors.add("deviceLogMissing")
     if peers is not None:
         _check_ready_collisions(ready, peers, errors)
+    if ready_status is not None:
+        ready_status.finish(ready, errors)
     if check_tactic_origin:
         for when, event in tactics or ():
             if event["name"] in TACTIC_NODES[2:]:
@@ -530,8 +550,12 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
             for _, event in tactics or ():
                 if event["name"] in TACTIC_NODES[2:]:
                     aid = event["action_id"]
-                    tactic_bounds[aid] = (tactic_receipts.rows["recognition", event["reco_id"]][0],
-                                          tactic_receipts.rows["done", aid][0])
+                    end = tactic_receipts.rows["done", aid][0]
+                    if ordered_tactics and event["name"] == TACTIC_NODES[-1]:
+                        # A standalone Submit returns only after its terminal.
+                        # Nested tasks may have no separate task notification.
+                        end = tactic_receipts.task_ends.get(event["task_id"], end)
+                    tactic_bounds[aid] = tactic_receipts.rows["recognition", event["reco_id"]][0], end
     if shop_ids and ready is not None and any(
             window[0] <= t <= window[1] and node["action_id"] in shop_ids for t, node in ready[0]):
         errors.add("deviceInputDuplicate")
@@ -941,12 +965,14 @@ def _tactic_schedule(draft, handoff, read, submit, confirm):
                for c in match["sp"]["cards"])
 
 
-def _tactic_chain(rows, native, mode, band, stages, *, require_dispatch=False, bounds=None, strict=False):
+def _tactic_chain(rows, native, mode, band, stages, *, require_dispatch=False, bounds=None, strict=False,
+                  ordered=False):
     """Every selection needs native evidence and a matching return to preparation."""
     from desktop_tactic_clock import valid_clock
     rounds = {"mode_multi_funny":(3,9), "mode_multi_normal":(6,9),
               "mode_multi_hard":(3,9,11), "mode_multi_abyss":(3,9,11)}
     try:
+        strict = strict or ordered
         if strict:
             if not require_dispatch or bounds is None:
                 return False
@@ -1009,16 +1035,31 @@ def _tactic_chain(rows, native, mode, band, stages, *, require_dispatch=False, b
             read, submit, pick, confirm = [at for at,_ in records]
             if strict and not _tactic_schedule(draft,handoff,read,submit,confirm):
                 return False
+            if ordered:
+                # The passive Read is logged after its last check. Submit
+                # runs before the next observation starts. This wall-clock
+                # span fits *inside* that monotonic interval, modulo integer
+                # milliseconds in both sources. run_action for a Click is
+                # logged after the gesture, not when its input was armed.
+                checks = proof["checks"]
+                if round((submit-read)*1000) > checks[1]["observedMs"]-checks[0]["checkedMs"]+2:
+                    return False
             if bounds is not None:
                 # TacticSubmit runs synchronously. Both recognition and node
                 # completion belong between submission and Live.log. Native
                 # logs are millisecond precision and can share a timestamp.
                 if not _tactic_prediction(draft, slot):
                     return False
-                for at,event in records[2:]:
+                for n,(at,event) in enumerate(records[2:],1):
                     seen, done = bounds[event["action_id"]]
                     if not submit <= seen <= at <= done <= draft["t"] + .001:
                         return False
+                    if ordered:
+                        # A recognition cannot finish before its own check.
+                        # The confirm check starts after Pick's node delay.
+                        began = submit if n==1 else bounds[records[2][1]["action_id"]][1]
+                        if round((seen-began)*1000)+2 < checks[n]["checkedMs"]-checks[n]["observedMs"]:
+                            return False
             # The native pipeline waits 325 ms after the pick before it
             # can recognize a confirmation. Leave room for log precision.
             if (round((confirm-pick)*1000) < 300 or any(
@@ -1532,11 +1573,51 @@ def _opening_style(req, status, intro, rows, *, strict=False, errors=None):
     return None
 
 
+def _main_bond_evidence(row, style, gd, target):
+    """Check the necessary roster facts for the two layout policies.
+
+    The tracker can mark a benched reserve unusable for this round. Never
+    infer its availability, or HUD visibility, from the model state alone.
+    """
+    from desktop_core_guard import _name, _variant
+    from harness.core.bond_derive import can_derive_bonds, derive_bonds
+    own, summary = row["state"]["self"], row["coreGuard"]
+    board, hand = own["board"], own["hand"]
+    main, core, chess = style["main"], set(style["core"]), gd.raw["chess"]
+    if (target not in board or summary["name"] not in core or len(core) != 4
+            or main in gd.mode_inactive_bonds
+            or not can_derive_bonds(board, hand, gd)):
+        return False
+    variant = _variant(chess, target)
+    rest = [p for p in board if p["uid"] != target["uid"]]
+    for p in rest:
+        other = _variant(chess, p)
+        if (variant and other and other[0] == variant[0] and (not variant[1] or other[1])):
+            return False
+    seen, = [b for b in own["bonds"] if b and b["bondId"] == main]
+    actual, = [b for b in derive_bonds(board, gd, hand) if b["bondId"] == main]
+    if (seen.get("active") is not True or actual["active"] is not True or seen.get("layerReadFailed")
+            or any(not positive(seen.get(k)) or seen[k] != actual[k] for k in ("tier","count"))):
+        return False
+    members = {_name(chess, p) for p in board} & core
+    if len(members) < 3:
+        if (style["id"] != "court" or main != "skillfulShip" or seen["count"] != 2
+                or seen["tier"] != 1 or not variant or not variant[1]
+                or main not in gd.chess(target["id"])["bonds"]
+                or own.get("bandId") != style["commander"] or not positive(seen.get("layers"))
+                or seen["layers"] < gd.bond(main)["bb"]["power_bond_stack_cnt"]):
+            return False
+    after = next((b["tier"] for b in derive_bonds(rest, gd, hand) if b["bondId"] == main), 0)
+    if after < seen["tier"]:
+        return summary["reason"] == "mainTierLoss"
+    return summary["reason"] == "completeCoreLoss" and members == core
+
+
 def _formation_evidence(row, records, style_id, mode):
-    """Rebuild a protected sale from the verified active style and catalog."""
+    """Rebuild a protected removal from the verified active style and catalog."""
     try:
         root = _kit_path()
-        from desktop_core_guard import JOINT_STYLES, _joint_loss, _name
+        from desktop_core_guard import JOINT_STYLES, STYLES, _joint_loss, _name
         from harness.adapters.alpha import decode
         from harness.core.actions import action_name
         from harness.catalog import NEWSIM_CATALOG, load as load_catalog
@@ -1544,11 +1625,12 @@ def _formation_evidence(row, records, style_id, mode):
         summary, state = row["coreGuard"], row["state"]
         own, rnd, uid = state["self"], row["round"], summary["uid"]
         final = summary["reason"] == "finalFormationLoss"
-        if (style_id not in JOINT_STYLES or mode not in MODES or state["config"]["modeId"] != mode
+        layout = summary["reason"] in ("mainTierLoss", "completeCoreLoss")
+        if (style_id not in (STYLES if layout else JOINT_STYLES) or mode not in MODES or state["config"]["modeId"] != mode
                 or "styleCheck" in row and obj(row["styleCheck"]).get("style") != style_id
                 or not positive(rnd) or not positive(state["match"]["round"]) or state["match"]["round"] != rnd
                 or not state["match"].get("stageId") or rnd > LAST_ROUND[mode]
-                or not row.get("commandId") or row["alphaArk"]["action"] != dict(kind="sell", uid=uid)
+                or not row.get("commandId")
                 or not positive(own["deployCount"]) or not positive(own["deployCap"])
                 or not own["deployCount"] == own["deployCap"] == len(own["board"]) <= 12
                 or not isinstance(own["hand"],list) or len(own["hand"]) != 10
@@ -1567,17 +1649,27 @@ def _formation_evidence(row, records, style_id, mode):
         target, = [p for p in cards if p["uid"] == uid]
         gd = load_catalog(NEWSIM_CATALOG).for_mode(mode)
         name = _name(gd.raw["chess"], target)
-        code, proposal = decode(row["alphaArk"]["action"], own)
+        act = row["alphaArk"]["action"]
+        if act != dict(kind="sell", uid=uid):
+            if (not layout or None not in own["hand"]
+                    or act != dict(kind="bench",uid=uid,to=dict(area="hand",idx=own["hand"].index(None)))):
+                return False
+        code, proposal = decode(act, own)
+        # The Alpha adapter names its own MOVE action. The generic decoder
+        # interprets the same integer as a band choice.
+        expected = "move" if act["kind"] == "bench" else action_name(code)
         if (not name or name != summary["name"]
                 or "id" in summary and summary["id"] != target["id"]
                 or row["proposedCommand"] != proposal or type(row["proposedActionId"]) is not int
-                or row["proposedActionId"] != code or row["proposedAction"] != action_name(code)):
+                or row["proposedActionId"] != code or row["proposedAction"] != expected):
             return False
         if final:
             if mode != "mode_multi_abyss" or rnd != 15:
                 return False
             from desktop_final_guard import audit_loss
             return audit_loss(row, records, style, gd) is True
+        if layout:
+            return _main_bond_evidence(row, style, gd, target)
         if (target not in own["board"] or not isinstance(own["bonds"],list)
                 or any(b and b.get("active") and (b["active"] is not True
                        or not positive(b["tier"]) or not positive(b["count"])) for b in own["bonds"])):
@@ -1589,7 +1681,7 @@ def _formation_evidence(row, records, style_id, mode):
         return False
 
 
-def _core_evidence(row, records=(), style_id=None, mode=None):
+def _core_evidence(row, records=(), style_id=None, mode=None, *, strict_core=False):
     """Check the original sale/withdrawal and unchanged roster, not just its status."""
     summary, state = obj(row.get("coreGuard")), obj(row.get("state"))
     own, result = obj(state.get("self")), obj(row.get("result"))
@@ -1615,7 +1707,7 @@ def _core_evidence(row, records=(), style_id=None, mode=None):
     uids = sorted(p["uid"] for p in board)
     if len(set(uids)) != len(uids) or uid not in uids and reason != "finalFormationLoss":
         return False
-    if formation and not _formation_evidence(row, records, style_id, mode):
+    if (formation or strict_core) and not _formation_evidence(row, records, style_id, mode):
         return False
     if action.get("kind") == "bench":
         target = obj(action.get("to"))
@@ -2137,11 +2229,11 @@ def _worker_trace(rows):
                 "shop refresh verified"}]
 
 
-def _same_tactic_projection(rows, worker):
+def _same_tactic_projection(rows, worker, *, all_events=False):
     """Live.log emits the same result twice. Python equality conflates 1, 1.0 and True."""
     def projection(records):
         return json.dumps([r for r in _worker_trace(records)
-                           if r.get("decision") in ("tactic draft","tactic handoff")],
+                         if all_events or r.get("decision") in ("tactic draft","tactic handoff")],
                           sort_keys=True, allow_nan=False)
     try:
         return projection(rows) == projection(worker)
@@ -2287,7 +2379,7 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
            require_identity=False, style_id=None, native_ready=None, strict_ready=False, strict_shop=False,
            strict_timeline=False, check_click_window=False, check_origin=False, require_verified_at=False,
            strict_move_clock=False, require_dispatch=False, move_deadline=None, withdrawal_times=None,
-           allow_bond_guard=False):
+           allow_bond_guard=False, strict_core=False):
     errors = set()
     rows = [r for r in records if r.get("round") == rnd]
     if not _facing_evidence(rows):
@@ -2345,7 +2437,7 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
     guarded = [r for r in rows if _guarded(r)]
     if guarded and (len(guarded) != 1 or guarded[0] is not row or not success
                     or (not allow_bond_guard and obj(row.get("coreGuard")).get("reason")=="jointBondLoss")
-                    or not _core_evidence(row, records, style_id, mode)):
+                    or not _core_evidence(row, records, style_id, mode, strict_core=strict_core)):
         errors.add("coreProtection")
     hand = [r for r in rows if "handGuard" in r or r.get("decisionSource") == hand_guard.SOURCE]
     if hand and (len(hand) != 1 or hand[0] is not row or not success or not _hand_evidence(row, records)):
@@ -2536,10 +2628,18 @@ def _terminal_stop(status):
         return False
 
 
-def _ready_origin(req, status, opening):
+def _ready_origin(req, status, opening, *, strict=False):
     """The prewarm must have left its wait and reached a real briefing."""
     owner = req.get("ownerPid")
     created = req.get("ownerCreatedUtcFileTime")
+    if strict:
+        started = opening.get("t")
+        if (not epoch(started) or not positive(created)
+                or created > (started + 11644473600 + 1) * 10_000_000
+                or status.get("attachedRound") is not None
+                or any(status.get(k, False) is not False for k in
+                       ("alliance13Enabled", "reverse", "squad10Enabled"))):
+            return False
     return (status.get("start") == "jointBriefing" and status.get("waitingBriefing") is False
             and opening.get("screen") == "briefing"
             and positive(owner) and owner <= 0xffffffff and owner != status.get("pid")
@@ -2704,6 +2804,12 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
     version = re.fullmatch(r"v?([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})", str(req.get("clientVersion", "")))
     release = tuple(map(int, version.groups())) if version else ()
     strict_evidence = joint and not raw and release >= (0, 8, 2)
+    if joint and not raw and release >= (0, 8, 5) and ends:
+        # Report.finish writes these exact messages only for unknown results.
+        text = status.get("message")
+        if (isinstance(text, str) and (text in ("正在战斗", "正在就绪") or re.fullmatch(
+                r"本局已结算，结果未识别(?:，通过 [0-9]+ 回合)?，未开启下一局", text))):
+            errors.add("settlementMismatch")
     if strict_evidence:
         # Reserve the whole launch identity even when a later exit check fails.
         # Independent launches may share the short suffix of the session name.
@@ -2721,7 +2827,7 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
                 errors.add("readyOrigin")
         if status.get("message") == "无法核对停止通道，已停止接管":
             errors.add("interruption")
-        if not _same_tactic_projection(rows, worker):
+        if not _same_tactic_projection(rows, worker, all_events=release >= (0, 8, 5)):
             errors.add("workerMismatch")
             eligible = False
     if joint and not raw and release >= (0, 8, 0):
@@ -2767,7 +2873,7 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
     style_id = req.get("style")
     strict_opening = release >= (0, 6, 8)
     strict_origin = release >= (0, 6, 9)
-    if strict_origin and joint and not _ready_origin(req, status, opening):
+    if strict_origin and joint and not _ready_origin(req, status, opening, strict=release >= (0, 8, 5)):
         errors.add("readyOrigin")
     if strict_origin and joint and reject_mumu_supply:
         if fresh and req.get("start") == "jointBriefing" and _briefing_conflict(status, opening, rows, worker):
@@ -2787,9 +2893,14 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
                                   check_ready_origin=strict_origin, check_tactic_origin=release >= (0,7,9),
                                   check_tactic_receipts=release >= (0,8,0),
                                   reject_failed_task=release >= (0,8,1),
-                                  tactic_bounds=tactic_bounds, strict_tactics=release >= (0,8,4)) if eligible else ([], [])
-    settlement = (_settlement(terminal, status, rows, mode_id, errors, strict_timeline=strict_timeline)
-                  if "noSettlement" not in errors else "missing")
+                                  tactic_bounds=tactic_bounds, strict_tactics=release >= (0,8,4),
+                                  ordered_tactics=release >= (0,8,5),
+                                  check_ready_status=release >= (0,8,5),
+                                  briefing_wait=480 if release >= (0,8,5) and fresh and
+                                  req.get("start") == "jointBriefing" else None) if eligible else ([], [])
+    settlement = ("missing" if "noSettlement" in errors else
+                  "unverified" if "settlementMismatch" in errors else
+                  _settlement(terminal, status, rows, mode_id, errors, strict_timeline=strict_timeline))
     ordered, ids, start_rounds = [], [], []
     stages, bosses, disabled = set(), set(), set()
     for row_index, row in enumerate(rows):
@@ -2932,7 +3043,7 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
     require_candidates = (joint and release >= (0, 4, 2)) or "candidateChanges" in status
     rounds = [_round(n, rows, clicks, gestures, required, mode_id, other, require_candidates,
                      require_identity=release >= (0, 4, 8), style_id=style_id, native_ready=native_ready,
-                     allow_bond_guard=release >= (0, 8, 2),
+                     allow_bond_guard=release >= (0, 8, 2), strict_core=release >= (0, 8, 5),
                      strict_ready=release >= (0, 6, 1), strict_shop=release >= (0, 6, 2),
                      strict_timeline=strict_timeline, check_click_window=release >= (0, 6, 3),
                      check_origin=strict_origin, require_verified_at=release >= (0, 7, 1),
@@ -2994,7 +3105,7 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
     tactic_picks = sum(r.get("decision")=="tactic draft" and "tacticTiming" in obj(r.get("result")) for r in rows)
     if release >= (0,5,6) or tactic_picks or counts["tactic handoff"]:
         if not _tactic_chain(rows,tactic_nodes,mode_id,band,stages,require_dispatch=release >= (0,7,9),
-                             bounds=tactic_bounds,strict=release >= (0,8,4)):
+                             bounds=tactic_bounds,strict=release >= (0,8,4),ordered=release >= (0,8,5)):
             errors.add("tacticChain")
         for key,count in (("tacticPicks",tactic_picks),("tacticHandoffs",counts["tactic handoff"])):
             if type(status.get(key)) is not int or status[key]!=count:

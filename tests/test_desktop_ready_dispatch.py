@@ -277,6 +277,82 @@ class DispatchTests(unittest.TestCase):
                 self.assertFalse(getattr(self.session,"desktop_ready_proof",None))
 
 
+class NativeReadyStatusTests(unittest.TestCase):
+    """Synthetic ready endpoints from two distinct tasks and rotated files."""
+
+    def line(self, body, *, seconds=4, pid=42):
+        return f"[2026-12-21 12:30:{seconds:02d}.123][INF][Px{pid}]{body}\n".encode()
+
+    def node(self, task):
+        detail=dict(name="Battle.ReadySubmitted",action_id=task+50,reco_id=task+60)
+        start=dict(detail,task_id=task,parent=dict(kind="node",id=task+70))
+        done=dict(detail,node_id=task+70,completed=True)
+        action=dict(detail,action="DoNothing",success=True)
+        return [self.line("[msg=Node.Action.Starting] [details="+json.dumps(start)+"]"),
+                self.line("[TaskBase::run_action] [result="+json.dumps(action)+"]"),
+                self.line("PipelineTask node done [result="+json.dumps(done)+f"] [task_id_={task}]")]
+
+    def terminal(self, channel="end", *, task=7, pid=42, seconds=4, **fields):
+        data=dict(entry="Battle.ReadyBattle",task_id=task,reason="completed",status=3000)
+        data.update(fields)
+        prefix="task end: [cb_detail=" if channel=="end" else f"[msg=Tasker.Task.{channel}] [details="
+        return self.line(prefix+json.dumps(data)+"]",seconds=seconds,pid=pid)
+
+    def statuses(self, endpoints, *, check=True, split=False, node=None):
+        from datetime import datetime, timezone
+        import gzip
+        import desktop_joint_audit as audit
+        ready=([],{},{},'adb')
+        errors=set()
+        t=datetime(2026,12,21,12,30,tzinfo=timezone.utc).timestamp()
+        before=b"".join(self.node(7) if node is None else node)
+        after=b"".join(endpoints+self.node(8))
+        with TemporaryDirectory() as root:
+            folder=Path(root)
+            if split:
+                (folder/"maafw.prev.log.gz").write_bytes(gzip.compress(before))
+                before=b""
+            (folder/"maafw.log").write_bytes(before+after)
+            audit.native_events(folder,42,timezone.utc,"adb",errors,ready=ready,
+                                window=(t+1,t+6),check_ready_origin=True,check_ready_status=check)
+        # Even a failed task cannot erase the original action history.
+        self.assertEqual(len(ready[0]),2)
+        self.assertIn(58,ready[2])
+        return errors,57 in ready[2]
+
+    def test_085_retains_nested_and_distinct_terminal_channels(self):
+        end,success=self.terminal(),self.terminal("Succeeded")
+        for split in (False,True):
+            for lines in ([],[end],[success],[end,success],
+                          [self.terminal(task=90,status=4000),self.terminal(pid=47,status=4000),
+                           self.terminal(entry="Battle.WaitBattle",status=4000),
+                           self.terminal("Failed",seconds=7)]):
+                self.assertEqual(self.statuses(lines,split=split),(set(),True))
+
+    def test_085_failure_cannot_be_overwritten_by_success(self):
+        for bad in (self.terminal(status=4000),self.terminal(reason="failed"),self.terminal("Failed"),
+                    self.terminal("Succeeded",status=4000),self.terminal(seconds=3),
+                    self.terminal(status=3000.0)):
+            for split in (False,True):
+                records=[bad,self.terminal("Succeeded")]
+                self.assertEqual(self.statuses(records,split=split,check=False),(set(),True))
+                self.assertEqual(self.statuses(records,split=split),({"readySequence"},False))
+        self.assertEqual(self.statuses([self.terminal("Succeeded"),self.terminal()]),
+                         ({"readySequence"},False))
+
+    def test_085_repeated_json_keys_do_not_rewrite_ready(self):
+        for pos,key,old in ((0,b'"task_id": 7',b'"task_id": 90'),
+                            (1,b'"success": true',b'"success": false'),
+                            (2,b'"completed": true',b'"completed": false')):
+            node=self.node(7)
+            self.assertIn(key,node[pos])
+            node[pos]=node[pos].replace(key,old+b", "+key)
+            self.assertEqual(self.statuses([],node=node,check=False),(set(),True))
+            self.assertEqual(self.statuses([],node=node,split=True),({"readySequence"},False))
+        end=self.terminal().replace(b'"status": 3000',b'"status": 4000, "status": 3000')
+        self.assertEqual(self.statuses([end]),({"readySequence"},False))
+
+
 def native():
     """Real SDK and WindowInput with an inert inner transport, no Win32 controller."""
     sys.path.insert(0,str(KIT))

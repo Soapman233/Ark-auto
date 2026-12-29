@@ -182,12 +182,28 @@ def frame_bytes(folder, row):
 def review(name, *, smoke=False):
     import ark_video_label
     folder, info, digest, labels = dataset(name)
+    baseline = labels.copy()
+    frames = {}
     for row in info["entries"]:
         frame_bytes(folder, row)
+        frames[row["file"]] = row.copy()
         if info["kind"] == "archive":
             row["archive"] = True
-    ark_video_label.review(folder, info["entries"], labels,
-                           lambda updated: write_labels(folder, digest, updated), smoke=smoke)
+
+    def save(updated):
+        nonlocal baseline
+        need(type(updated) is dict and updated.keys() <= frames.keys(), "标注不属于当前批次")
+        # Review can remain open while another window edits the same set.
+        # Recheck only changed JPGs, not the entire video, at every keystroke.
+        for key in baseline.keys() | updated.keys():
+            if baseline.get(key) != updated.get(key):
+                frame_bytes(folder, frames[key])
+        _, _, current, previous = dataset(name)
+        need(current == digest and previous == baseline, "批次或标注已变更，请重新打开")
+        write_labels(folder, digest, updated)
+        baseline = updated.copy()
+
+    ark_video_label.review(folder, info["entries"], labels, save, smoke=smoke)
     return dict(set=name, reviewed=dict(Counter(dataset(name)[3].values())))
 
 
