@@ -262,6 +262,25 @@ public static class ReviewTests
         mixedMode["scanMode"]=null;
         Reject("null scanMode on quick",()=>SupplyReviewData.Parse(mixedMode,session));
         BadFrame("prompt flag on quick",x=>x["promptHint"]=false);
+        var focused=Shot(1,0,"conflict");
+        focused["promptHint"]=true;
+        var focusedReview=Review(focused,Shot(2,500,"unscanned"));
+        Check(focusedReview.NextFocus(-1)==0&&focusedReview.Frames[0].Focus.Contains("确认提示")&&
+              focusedReview.Frames[0].Slots.Contains("无法确认")&&focusedReview.Summary.Contains("已抽检"),
+              "quick prompt is only a location for review");
+        foreach(var phase in new[]{"peer","preparation","unknown","supply_unknown","return_to_decision","unscanned"}){
+            var badPrompt=Shot(1,0,phase);
+            badPrompt["promptHint"]=true;
+            Reject("quick prompt outside conflict "+phase,()=>Review(badPrompt));
+        }
+        foreach(JsonNode? flag in new JsonNode?[]{false,"true",null,1}){
+            var badPrompt=focused.DeepClone().AsObject();
+            badPrompt["promptHint"]=flag;
+            Reject("quick invalid prompt flag",()=>Review(badPrompt));
+        }
+        var foreignPrompt=focused.DeepClone().AsObject();
+        foreignPrompt["session"]=other[..32];
+        Reject("foreign quick prompt",()=>Review(foreignPrompt));
         var a=Shot(1,0,"peer",20,1);
         var b=Shot(2,500,"peer",20,1,4);
         var c=Shot(3,1000,"preparation");

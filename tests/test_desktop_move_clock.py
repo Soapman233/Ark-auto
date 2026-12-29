@@ -15,7 +15,8 @@ import desktop_move_guard as guard
 
 
 def simulate(*, before=52, after=2, left=53, drag=1.8, guard_delay=0., read=.099,
-             post_delay=0., pc=False, rejected_hud=None, change=None, widen=False, duplicate=False):
+             post_delay=0., pc=False, rejected_hud=None, change=None, widen=False, duplicate=False,
+             partial=None, first_hud=23, gap=.6, fault=None):
     """Overlay only the clock and identity on a synthetic normal deployment."""
     import desktop_clock
     import desktop_worker as worker
@@ -56,9 +57,21 @@ def simulate(*, before=52, after=2, left=53, drag=1.8, guard_delay=0., read=.099
     app.tasker = NS(screen_recognizers=NS(_recognizers={"ArkDeploy":NS(active=nav)},pending_facing=None))
     sent = 0
     final_guard = False
+    post_reads = []
+    if partial:
+        piece = NS(kind="chess", uid=11, id=p["id"])
+        app.track = NS(deployed_chess_count=lambda:1, board={},
+                       _loc_by_uid=lambda uid:dict(piece=piece,area="hand",idx=9))
+        app.model_state["match"].update(stageId=p["stage"])
+        app.model_state["self"].update(deployField="normal", deployTiles=["9,6"], board=[],
+             deployCount=1, deployCap=8, hand=[None]*9+[vars(piece)])
+        app.facts["command"]="move"
+        app.state.pending_action = dict(action="layout",round=1,areas=["hand","board"])
 
     def check():
         nonlocal now,final_guard
+        if fault=="stop" and post_reads:
+            raise RuntimeError("stopped")
         if final_guard:
             now += guard_delay
             if widen:
@@ -71,6 +84,10 @@ def simulate(*, before=52, after=2, left=53, drag=1.8, guard_delay=0., read=.099
         if image.pre:
             final_guard = True
             return "empty"
+        if image.unread:
+            return {"target":None,"both":None,"conflict":"another"}.get(partial, p["id"])
+        if fault=="mismatch":
+            return "another"
         now += read
         return p["id"]
 
@@ -91,6 +108,25 @@ def simulate(*, before=52, after=2, left=53, drag=1.8, guard_delay=0., read=.099
         if pre and rejected_hud is not None:
             assert not analyze(rejected_hud, True)
             now += .1
+        if not pre:
+            spec = override[entry]
+            assert entry==guard.AFTER_NODE and spec["action"]=="DoNothing" and spec["next"]==[]
+            post_reads.append(spec["timeout"])
+            if partial and len(post_reads)==1:
+                assert not analyze(first_hud, True)
+                now += gap
+                if fault=="game": app.state.game += 1
+                if fault=="command": app.row["commandId"]="b"*32
+                if fault=="piece": app.track._loc_by_uid(11)["piece"].uid += 1
+                if fault=="pending": app.state.pending_action = None
+                if fault=="deadline": app.state._deadline = now + 2
+                if fault=="holdings": app.state.holdings_round = 0
+                if fault=="repeat": assert not analyze(first_hud, True)
+                node = NS(name="", node_id=12, completed=False,action=None, recognition=None)
+                if fault=="action": node.action=NS(success=False)
+                if fault=="recognition": node.recognition=7
+                return NS(succeeded=False,names=[],nodes=[] if fault=="missing" else [node],
+                          finished=lambda node:False)
         passed = bool(analyze(before if pre else after))
         if pre and passed:
             sent += 1
@@ -104,7 +140,7 @@ def simulate(*, before=52, after=2, left=53, drag=1.8, guard_delay=0., read=.099
         return NS(succeeded=passed,names=[],nodes=[],finished=lambda node:passed)
 
     def source(reader,image,slot):
-        if image.unread:
+        if image.unread and (image.pre or partial!="target"):
             return None
         return dict(status="occupied" if image.pre else "empty", screenSlot=slot,id=p["id"])
 
@@ -118,6 +154,8 @@ def simulate(*, before=52, after=2, left=53, drag=1.8, guard_delay=0., read=.099
         except RuntimeError as error:
             decision = type(error).__name__
         else:
+            app.state.pending_action = None
+            app.track.deployed_chess_count=lambda:2
             app.io_board_observation()
             try:
                 app._desktop_decide()
@@ -126,12 +164,46 @@ def simulate(*, before=52, after=2, left=53, drag=1.8, guard_delay=0., read=.099
             else:
                 decision = app.command["name"]
     return dict(next=decision, sent=sent, decisions=app.preparation_view.call_count,
+                postReads=post_reads,
                 deadline=round(app.state._deadline,4), savedDeadline=round(app.state.prep_expires_at-1000,4),
                 now=round(now,4), saves=app.save.call_count, proof=p)
 
 
 @unittest.skipUnless((KIT/"harness/live.py").is_file(), "Requires the local harness")
 class MoveClock(unittest.TestCase):
+    def test_single_partial_post_frame_can_only_trigger_one_passive_review(self):
+        for partial in ("source","target"):
+            for pc in (False, True):
+                with self.subTest(partial=partial, pc=pc):
+                    result = simulate(partial=partial,pc=pc,after=23)
+                    self.assertEqual(result["next"],"refresh")
+                    self.assertEqual((result["sent"],result["postReads"]),(1,[500,1]))
+                    self.assertEqual(result["proof"]["observedAfterCount"],2)
+                    self.assertEqual(result["proof"]["postflightReview"],
+                                     dict(firstHudSec=23,gapMs=600,reason=partial+"_unresolved"))
+                    self.assertEqual(result["deadline"],124.8)
+                    self.assertEqual(result["savedDeadline"],124.8)
+
+    def test_review_demands_exactly_one_blank_terminal_and_same_pending_command(self):
+        for partial, fault in ([("both",None), ("conflict",None)] +
+                [("source",f) for f in ("stop","game","command","piece","pending","deadline",
+                                       "holdings","repeat","action","recognition","missing")]):
+            with self.subTest(partial=partial, fault=fault):
+                result = simulate(partial=partial,fault=fault,after=23)
+                self.assertEqual((result["next"],result["sent"],result["postReads"],result["decisions"]),
+                                 ("RuntimeError",1,[500],0))
+                self.assertNotIn("observedAfterCount",result["proof"])
+
+    def test_review_rejects_stale_or_conflicting_evidence_without_any_more_input(self):
+        for options, posts in [(dict(first_hud=17),1), (dict(gap=2.1),1), (dict(left=19),1),
+                               (dict(gap=0.),2), (dict(post_delay=3.),2), (dict(change="game"),2),
+                               (dict(after=24),2), (dict(after=20),2), (dict(read=3.),2),
+                               (dict(fault="mismatch"),2), (dict(duplicate=True),2)]:
+            with self.subTest(options=options):
+                result = simulate(partial="source",**{"after":23,**options})
+                self.assertEqual((result["next"],result["sent"],len(result["postReads"]),result["decisions"]),
+                                 ("RuntimeError",1,posts,0))
+
     def test_low_after_countdown_reaches_native_cutoff_before_prediction(self):
         for pc in (False,True):
             result = simulate(pc=pc)

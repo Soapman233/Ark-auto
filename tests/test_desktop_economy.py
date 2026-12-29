@@ -98,6 +98,102 @@ def sample(seconds=30, op="buy", *, index=0, rnd=9, view=None):
     return Replay(view or example(rnd), seconds, dict(action=action, ok=True, count=3), "act3autochess_h07_03")
 
 
+class PaidRefreshTests(unittest.TestCase):
+    """Exercise the production decision chain with an in-memory shop endpoint."""
+    def submitted(self, price=1, seconds=75):
+        from desktop_shop_recovery import ShopRecovery
+        from desktop_resolution import JointClock
+
+        class Store:
+            def _receipt(self, result):
+                self.state.actions+=1
+            def io_refresh(self):
+                self.sent+=1
+            def io_read(self, entry):
+                self.observed=self.frames.pop(0)
+
+        class Trial(DesktopLive, ShopRecovery, _Recorded, Store):
+            __init__=Replay.__init__
+            select=Replay.select
+
+        v=example(6)
+        v["config"]["modeId"]="mode_multi_funny"
+        v["self"].update(funds=8,hand=[None]*10)
+        slots=[dict(kind="chess",id="chess_char_"+s+"_a",price=int(s[0]),sold=False)
+               for s in ("1_06","1_18","2_05","1_06","2_05")]
+        v["self"]["shop"].update(level=2,refreshPrice=price,slots=slots)
+        t=Trial(v, seconds,dict(ok=True,count=4,action=dict(kind="refresh")))
+        t.clock=JointClock()
+        t.sent,t.stop_event=0,None
+        t.state.actions,t.state.shop_level=0,2
+        t.facts.update(previous="Prep.ShopNext",multi=True)
+        self.assertEqual(t.select(),"refresh")
+        t.row.update(commandId="a"*32,round=6,decision="prep",actionId=t.action)
+        with patch("desktop_shop_window.perf_counter",return_value=0):
+            t.io_refresh()
+        before=dict(round=6,level=2,funds=8)
+        t._receipt(dict(action="refresh",clicked=True,before=before,after=dict(before,funds=8-price)))
+        return t
+
+    def read(self,t,*frames):
+        from desktop_shop_recovery import ShopRecovery
+        t.frames=list(frames)
+        with patch("desktop_recovery.perf_counter",return_value=0):
+            ShopRecovery.io_read(t,"Screen.ReadPreparation")
+        self.assertFalse(t.frames)
+        t.model_state=deepcopy(t.observed)
+
+    def test_two_stale_reads_cannot_dispatch_another_paid_refresh(self):
+        t=self.submitted()
+        self.read(t,deepcopy(t.observed),deepcopy(t.observed))
+        self.read(t,deepcopy(t.observed))  # one recheck only
+        with self.assertRaisesRegex(RuntimeError,"阻止再次付费"):
+            t.select()
+        t.row["commandId"]="b"*32
+        with self.assertRaisesRegex(RuntimeError,"阻止再次付费"):
+            t.io_refresh()
+        self.assertEqual((t.sent,t.state.actions),(1,1))
+
+    def test_observation_catches_up_before_new_decision(self):
+        t=self.submitted()
+        changed=deepcopy(t.observed)
+        changed["self"]["funds"]=7
+        changed["self"]["shop"]["slots"][1]["id"]="chess_char_1_06_a"
+        self.read(t,deepcopy(t.observed),changed)
+        self.assertEqual(t.select(),"refresh")
+        t.row.update(commandId="b"*32,round=6,decision="prep")
+        with patch("desktop_shop_window.perf_counter",return_value=0):
+            t.io_refresh()
+        self.assertEqual(t.sent,2)
+        self.assertEqual(t.state._deadline,75)
+
+    def test_no_extra_scan_in_ready_reserve(self):
+        t=self.submitted(seconds=25)
+        self.read(t,deepcopy(t.observed))
+        with self.assertRaisesRegex(RuntimeError,"阻止再次付费"):
+            t.select()
+        self.assertEqual(t.sent,1)
+
+    def test_changed_context_during_recheck_rejected(self):
+        t=self.submitted()
+        changed=deepcopy(t.observed)
+        changed["match"]["round"]=7
+        with self.assertRaisesRegex(RuntimeError,"重读期间"):
+            self.read(t,deepcopy(t.observed),changed)
+
+    def test_free_debited_changed_and_later_actions_are_not_stale(self):
+        for scenario in ("free","debited","changed","later","nextRound"):
+            with self.subTest(scenario=scenario):
+                t=self.submitted(price=int(scenario!="free"))
+                fresh=deepcopy(t.observed)
+                if scenario=="debited":fresh["self"]["funds"]=7
+                if scenario=="changed":fresh["self"]["shop"]["slots"][3]["price"]=2
+                if scenario=="later":t.state.actions+=1
+                if scenario=="nextRound":t.state.round=7
+                self.read(t,fresh)
+                t._check_repeat_refresh()
+
+
 class EconomyTests(unittest.TestCase):
     def test_normal_and_boss_boundaries(self):
         for rnd, idx, floor, end, limit in [(9, 0, 24.1, 25.9, 38), (9, 1, 39, 25.9, 52.9),

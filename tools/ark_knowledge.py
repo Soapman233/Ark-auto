@@ -367,6 +367,28 @@ def build():
              '跳过拆阵出售后按原模型分数重选，问题组主线 7 胜，复查组主线 31 胜、隐藏战 8 胜。'
              '用 21 组训练的选择器在同批 64 局复查里主线 31、存活 47、隐藏 9、成型 0。'
              '只在后续新开局验证，暂不更换默认模型。',selector)
+    forward=ROOT/'runs/desktop/assessment086/forward/evaluation.json'
+    if forward.is_file():
+        assert checksum(forward)=='8ccc29780eb7966793623d8384eb8f29bd5b234909945b597389d497d01006d7'
+        result=get(forward)
+        assert not result['deployable'] and result['deviceInputs']==0 and result['training']==28
+        assert result['new']==64 and len(result['triggers'])==9
+        assert [[result['totals'][arm][k] for k in ('main','hidden','alive','formed','overBudget')]
+                for arm in ('baseline','candidate')]==[[27,7,44,0,0],[26,7,45,0,0]]
+        fact('多人 四人终极 二本谢叙 抓牌 卖出 余时 保留 训练',
+             '28 局训练后在另 64 个开局前向验证。9 局遇到拆阵选择，2 局改为结束整备。'
+             '主线 27→26，隐藏战 7→7，本人存活 44→45，严格成型均为 0。'
+             '存活增加仍会丢主线，保留原策略。',forward)
+    compact=ROOT/'runs/vision/joint086/supply/evaluation.json'
+    if compact.is_file():
+        assert checksum(compact)=='075ad61eaf42ca728efee26a4c532648605d8e0604087acd25ea6ab94764bc15'
+        result=get(compact)
+        assert result['newLabels']==5 and not result['independent'] and not result['deployable']
+        assert result['compact']['archive']['falsePeer']==1 and result['compact']['authorOut']['unknown']==22
+        assert [result['full'][k]['correct'] for k in ('archive','authorOut','wide','cross')]==[5,163,64,53]
+        fact('多人 补给 机密商店 录像 复训 识别 确认',
+             '五段录像新增 5 张易混画面标注。只看标题和六格的简化模型在按作者留出的 163 张中拒识 22 张，'
+             '还把历史其他页面误判成队友补给。保留完整特征。机密商店的本人提示、灰格或同名道具均不能证明标准补给入库。',compact)
     lessons=[]
     skills={s['id'] for s in ops['skills']}
     for s in ops['skills']:

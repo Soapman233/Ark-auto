@@ -10,6 +10,27 @@ internal sealed partial class Controller
     CancellationTokenSource? sampling;
     internal void StopSampling(){lock(reviewGate)sampling?.Cancel();}
 
+    // Every read that reaches the review timeline has exactly one progress
+    // record. A repeated PNG advances the timeline without increasing saved.
+    static (int Saved,int Ms) SampleRecord(JsonObject row,int saved,int recorded,int ms,string id)
+    {
+        int Count(string key)=>row[key] is JsonValue x&&x.TryGetValue<int>(out var n)?n:-1;
+        bool Flag(string key,bool value)=>row[key] is JsonValue x&&x.TryGetValue<bool>(out var b)&&b==value;
+        int n=Count("saved"),elapsed=Count("elapsedMs"),reads=Count("reads");
+        bool done=Flag("finished",true);
+        if(done&&n==0&&recorded==0&&!row.ContainsKey("recorded")&&row["message"] is JsonValue error&&
+           error.TryGetValue<string>(out var reason)&&!string.IsNullOrWhiteSpace(reason))
+            throw new IOException(reason);
+        if(!Flag("readOnly",true)||!Flag("verifiedLive",false)||Count("deviceInputs")!=0||
+           elapsed<ms||elapsed>60000||reads>90||n>90||
+           (done
+            ?n!=saved||Count("recorded")!=recorded||reads<recorded||reads>recorded+1||
+              row["provenance"] is not JsonObject||row["message"] is not JsonValue message||!message.TryGetValue<string>(out _)
+            :!Flag("finished",false)||n<1||n<saved||n>saved+1||reads!=recorded+1||Count("recorded")!=reads))
+            throw new IOException($"采样清单与进度不一致，已收到 {saved} 张保存进度。请核对本机目录 supply-samples\\{id}。");
+        return (n,elapsed);
+    }
+
     async Task WatchSampleExit()
     {
         // A late exit must also unblock ordinary device checks. No polling or PID lookup.
@@ -74,10 +95,13 @@ internal sealed partial class Controller
                 sample.StandardInput.BaseStream.WriteByte((byte)'1');
                 sample.StandardInput.BaseStream.Flush();
                 JsonObject? result=null;
+                int saved=0,recorded=0,elapsed=0;
                 while(await sample.StandardOutput.ReadLineAsync(limit.Token) is string line){
                     if(JsonNode.Parse(line) is not JsonObject data)throw new IOException("无法核对采样进度。");
+                    (saved,elapsed)=SampleRecord(data,saved,recorded,elapsed,id);
                     if(data["finished"]?.GetValue<bool>()==true){result=data;break;}
-                    progress(data["saved"]!.GetValue<int>(),data["elapsedMs"]!.GetValue<int>());
+                    recorded++;
+                    progress(saved,elapsed);
                 }
                 await sample.WaitForExitAsync(limit.Token);
                 if(sample.ExitCode!=0||result==null)throw new IOException("采样中断，请在记录目录核对已保存的图片。");
@@ -121,7 +145,7 @@ public partial class Shell
         handoffSampling=true;endingSample=false;
         try {
             Buttons();
-            CoreLine.Text="正在准备只读采样。请优先手动完成本轮操作。";
+            CoreLine.Text="正在准备只读采样。请以游戏画面为准，无需等待采样。";
             var elapsed=Stopwatch.StartNew();
             var first=true;
             var result=await control.SampleSupply((n,ms)=>{
@@ -130,15 +154,17 @@ public partial class Shell
                     first=false;
                     Log($"补给首张已保存，交接后用时 {elapsed.ElapsedMilliseconds} 毫秒。");
                 }
-                CoreLine.Text=$"只读采样 · 已保存 {n} 张 · 还剩 {Math.Max(0,45-ms/1000)} 秒。请手动选择、确认并查看装备栏。";
+                CoreLine.Text=$"只读采样 · 已保存 {n} 张 · 采样最多还剩 {Math.Max(0,45-ms/1000)} 秒。回合或提交结果不明时请勿补点。";
             },ticket);
             if(closing)return;
             int saved=result["saved"]?.GetValue<int>()??0;
-            CoreLine.Text=Val(result,"message")+(saved>0?$"已保存 {saved} 张，可在「运行记录」复核。":"未保存画面。");
-            Log(CoreLine.Text+" 不会自动恢复接管。"+(saved>0?" 采样编号 "+Val(result,"folder"):""));
+            bool partial=Val(result,"reads")!=Val(result,"recorded");
+            CoreLine.Text=Val(result,"message")+(saved>0?$"已保存 {saved} 张，"+(partial?"末次读取未收录。":"")+"请在「运行记录」复核。":"未保存画面。");
+            Log(CoreLine.Text+" 不会自动恢复接管。"+(saved>0?" 采样编号 "+Val(result,"folder"):""),partial||saved==0?"warn":"");
         }catch(Exception ex){
             if(closing)return;
-            CoreLine.Text="交接采样已停止，请继续手动游玩。";
+            CoreLine.Text=ex.Message=="未能确认采样程序已退出。"
+                ?"采样程序退出待核对，请勿重复启动。":"交接采样未正常完成，请查看日志。";
             Log(CoreLine.Text+" "+ex.Message,"warn");
         }finally{
             handoffSampling=endingSample=false;
@@ -198,12 +224,12 @@ public partial class Shell
                 var result=await control.SampleSupply((n,ms)=>{
                     if(!sample.IsEnabled||closing)return;
                     if(n>0)LampState("只读采样");
-                    sample.Content=$"停止采样 · {n} 张 · {Math.Max(0,45-ms/1000)} 秒";
+                    sample.Content=$"停止采样 · {n} 张 · 最多还剩 {Math.Max(0,45-ms/1000)} 秒";
                 });
                 if(closing)return;
                 var saved=result["saved"]?.GetValue<int>()??0;
                 savedFrames=saved>0;
-                var text=Val(result,"message")+(saved>0?
+                var text=Val(result,"message")+(Val(result,"reads")!=Val(result,"recorded")?"末次读取未收录。":"")+(saved>0?
                     $"\n已保存 {saved} 张。请在「运行记录」点「补给复核」，选择记录后点击「分析」。\n本机目录　supply-samples\\{Val(result,"folder")}":"\n未保存画面。");
                 Log(text);
                 MessageBox.Show(this,text,"补给采样");

@@ -31,7 +31,7 @@ jobs:
       - name: Test receipts, clocks and session continuity with synthetic logs
         run: python -I -S -B -X utf8 tests/offline_joint.py
       - name: Test candidate guards and economy decisions
-        run: node --test tests/joint-resolution.test.mjs tests/joint-recruit.test.mjs tests/alpha-bandit.test.mjs tests/bond-tempo.test.mjs tests/test_joint_executable.mjs tests/test_joint_cold_budget.mjs tests/test_joint_timed_choice.mjs tests/test_joint_pending_offer.mjs tests/test_joint_kjerag.mjs tests/test_joint_reward_field.mjs tests/test_joint_bond_pair.mjs tests/test_joint_bond_keep.mjs tests/test_joint_bond_alternative.mjs
+        run: node --test tests/joint-resolution.test.mjs tests/joint-recruit.test.mjs tests/alpha-bandit.test.mjs tests/bond-tempo.test.mjs tests/test_joint_executable.mjs tests/test_joint_cold_budget.mjs tests/test_joint_timed_choice.mjs tests/test_joint_pending_offer.mjs tests/test_joint_kjerag.mjs tests/test_joint_reward_field.mjs tests/test_joint_bond_pair.mjs tests/test_joint_bond_keep.mjs tests/test_joint_bond_alternative.mjs tests/test_joint_bond_forward.mjs
 
   windows:
     runs-on: windows-2025

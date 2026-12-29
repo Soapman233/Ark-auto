@@ -260,12 +260,17 @@ class _CopyPurchase:
 
 
 def _refresh_proof(live, receipt):
+    if live._unconfirmed_card[:2] != (live.state.game, live.state.round):
+        return None
+    return _submitted_refresh(live, receipt)
+
+
+def _submitted_refresh(live, receipt):
     """The native after.funds is an estimate. Bind it to the next full shop read."""
     state, row, view = live.state, live.row, live.observed
     own = view["self"]
     level, price = own["shop"].get("level"), own["shop"].get("refreshPrice")
-    if (live._unconfirmed_card[:2] != (state.game, state.round)
-            or not isinstance(receipt, dict) or receipt.get("action") != "refresh"
+    if (not isinstance(receipt, dict) or receipt.get("action") != "refresh"
             or receipt.get("clicked") is not True or row.get("decision") != "prep"
             or not row.get("commandId") or row.get("round") != state.round
             or row.get("command") != live.command or live.command.get("name") not in ("refresh", "g.refresh")
@@ -283,6 +288,35 @@ def _refresh_proof(live, receipt):
                    for i, card in enumerate(own["shop"]["slots"]))):
         return
     return (_shop_turn(state), state.actions + 1, row["commandId"], view, level, funds, _rack(view))
+
+
+def _paid_snapshot(live, receipt):
+    """A submitted price of one is not a debit. Retain immutable pre-click observations."""
+    if not (getattr(live, "clock", None) is not None and live.state.mode_id == "mode_multi_funny"
+            and live.observed["self"]["shop"].get("refreshPrice") == 1):
+        return None
+    proof = _submitted_refresh(live, receipt)
+    if not proof:
+        return None
+    turn, actions, cid, view, level, after, rack = proof
+    offers = tuple(_quote(view, i) for i in range(len(rack)))
+    if not rack or offers != tuple(_quote(live.model_state, i) for i in range(len(rack))):
+        return None
+    return turn, actions, cid, level, after + 1, rack, offers
+
+
+def _stale_paid(live, view):
+    proof = getattr(live, "_previous_paid", None)
+    if not proof:
+        return False
+    turn, actions, _, level, before, rack, offers = proof
+    if _shop_turn(live.state) != turn or live.state.actions != actions or not _same_shop(live.state, view, level):
+        return False
+    own = view["self"]
+    price = own["shop"].get("refreshPrice")
+    return (type(price) is int and price == 1 and type(own.get("funds")) is int
+            and own["funds"] == before and _rack(view) == rack
+            and all(_quote(view, i) == offer for i, offer in enumerate(offers)))
 
 
 def _verified_refresh(live, proof):
@@ -443,10 +477,15 @@ class ShopRecovery:
     """Keep a stale roster out of the policy until the native ledger commits."""
     _shop_rescan = None
     _shop_refresh = None
+    _previous_paid = None
 
     def _receipt(self, result):
         desktop_shop_field.invalidate(self)
         self._shop_refresh = None
+        self._previous_paid = None
+        self._refresh_seen = False
+        paid = (_paid_snapshot(self, result) if isinstance(result, dict)
+                and result.get("action") == "refresh" else None)
         proof = (_refresh_proof(self, result) if getattr(self, "_unconfirmed_card", None)
                  and isinstance(result, dict) and result.get("action") == "refresh" else None)
         if proof:
@@ -456,6 +495,8 @@ class ShopRecovery:
         self._shop_withdraw = desktop_shop_field.withdrawn(self, result)
         if proof and self.state.actions == proof[1]:
             self._shop_refresh = proof
+        if paid and self.state.actions == paid[1]:
+            self._previous_paid = paid
         return value
 
     def _check_shop_rescan(self, view):
@@ -475,6 +516,23 @@ class ShopRecovery:
         proof, self._shop_refresh = self._shop_refresh, None
         result = super().io_read(entry)
         self._check_shop_rescan(self.observed)
+        if (entry == "Screen.ReadPreparation" and getattr(self, "_previous_paid", None)
+                and not self._refresh_seen and self._shop_rescan is None
+                and self.row.get("commandId") == self._previous_paid[2] and _stale_paid(self, self.observed)):
+            self._refresh_seen = True
+            from desktop_recovery import _remaining
+            # Only re-read the screen. The policy, tracker and input graph have
+            # not run for this observation. Preserve the original round deadline.
+            if _remaining(self, self.guard.check) > full_window(self)["reserveSec"]:
+                deadline = self.prep_deadline()
+                prior = self.observed
+                result = super().io_read(entry)
+                self.guard.check()
+                turn, actions, cid, level = self._previous_paid[:4]
+                if (_shop_turn(self.state) != turn or self.state.actions != actions or self.observed is prior
+                        or self.row.get("commandId") != cid or not _same_shop(self.state, self.observed, level)
+                        or self.prep_deadline() != deadline or _remaining(self, self.guard.check) <= 0):
+                    raise RuntimeError("刷新重读期间商店或时限已变化，请手动核对")
         if proof and entry == "Screen.ReadPreparation" and _verified_refresh(self, proof):
             self.log(dict(screen="preparation", round=self.state.round, decision="shop refresh verified",
                           result=dict(sourceCommandId=proof[2], actions=self.state.actions,
@@ -544,6 +602,8 @@ class ShopRecovery:
                 result = super().io_decide()
         else:
             result = super().io_decide()
+        if self.command.get("name") in ("refresh", "g.refresh"):
+            self._check_repeat_refresh()
         if (self.command.get("name") in ("buy", "g.buy")
                 and repeats_paid(self, self.model_state, self.command.get("slot"))):
             own, hud, rnd = self.model_state["self"], self.observed["self"], self.state.round
@@ -581,7 +641,12 @@ class ShopRecovery:
         desktop_shop_window.dispatch(self, "buy")
         return super().io_buy()
 
+    def _check_repeat_refresh(self):
+        if _stale_paid(self, self.observed) or _stale_paid(self, self.model_state):
+            raise RuntimeError("付费刷新后余额和货格未变化，已阻止再次付费，请核对商店")
+
     def io_refresh(self):
+        self._check_repeat_refresh()
         desktop_shop_window.dispatch(self, "refresh")
         return super().io_refresh()
 

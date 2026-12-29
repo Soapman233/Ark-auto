@@ -9,6 +9,7 @@ try:
     import numpy as np
     import ark_supply_retrain as research
     import ark_supply_replay_fit as repeat
+    import ark_supply_compact as compact
 except ImportError as error:
     if error.name not in ("cv2","numpy"):
         raise
@@ -26,6 +27,23 @@ class Retrain(unittest.TestCase):
         self.original = [row(1,0),row(2,1,"peer")]
         self.pool = [row(3,1),row(4,0)]
         self.held = [row(5,1)]
+
+    def test_compact_title_and_slots_retain_source_split_and_reject_wrong_shape(self):
+        with self.assertRaises(ValueError):
+            compact.project(self.pool[0])
+        for r in self.original+self.pool+self.held:
+            r["features"]=np.full(compact.WIDTH,r["features"][0])
+        projected=compact.project(self.pool[0])
+        self.assertEqual(projected["features"].shape,(234,))
+        self.assertIs(projected["signature"],self.pool[0]["signature"])
+        self.pool[0]["features"][192:-42]=3.
+        self.assertTrue(np.array_equal(projected["features"],compact.project(self.pool[0])["features"]))
+        result=compact.experiment(self.original,self.pool,self.held)
+        self.assertFalse(result["canClick"] or result["deployable"] or result["receiptVerified"])
+        self.assertEqual(len(result["weights"]["coef"]),234)
+        self.held[0]["creator"]=self.pool[0]["creator"]
+        with self.assertRaises(ValueError):
+            compact.experiment(self.original,self.pool,self.held)
 
     def run_fit(self):
         return research.experiment(self.original,self.pool,self.held)

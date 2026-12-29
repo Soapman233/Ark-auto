@@ -119,6 +119,18 @@ def _source_proof(p, mode, ident, index, uid, tile, count, before, limit):
             raise _MissingProof
 
 
+def _post_review(p):
+    review = _obj(p.get("postflightReview"))
+    gap, seconds = review.get("gapMs"), review.get("firstHudSec")
+    if (set(review) != {"reason", "firstHudSec", "gapMs"}
+            or review["reason"] not in ("source_unresolved", "target_unresolved")
+            or type(gap) not in (int, float) or not 0 < gap <= 2000
+            or gap + p["postflightMs"] > 3500.01
+            or type(seconds) is not int
+            or not p["afterHudSec"] <= seconds <= min(p["beforeHudSec"], p["afterHudSec"]+2)):
+        raise _MissingProof
+
+
 def _proof(row, index, uid, tile, direction, strict, require_hud, require_source):
     p = _obj(row.get("moveProof"))
     if "noInput" in p:
@@ -142,7 +154,7 @@ def _proof(row, index, uid, tile, direction, strict, require_hud, require_source
                 or reserve <= 0 or p["beforeSec"] < (reserve if count else 5)):
             raise _MissingProof
     hud = ("modeId", "beforeModeId", "afterModeId", "beforeHudSec", "afterHudSec")
-    source = require_source or "sourceCheck" in p or "sourceReview" in p
+    source = require_source or "sourceCheck" in p or "sourceReview" in p or "postflightReview" in p
     if require_hud or source or any(k in p for k in hud):
         from desktop_joint_audit import prep_limit
         mode = _obj(state.get("config")).get("modeId")
@@ -155,6 +167,8 @@ def _proof(row, index, uid, tile, direction, strict, require_hud, require_source
         expected.update(modeId=mode, beforeModeId=mode, afterModeId=mode)
         if source:
             _source_proof(p, mode, own["hand"][index]["id"], index, uid, tile, count, before, limit)
+        if "postflightReview" in p:
+            _post_review(p)
     if any(type(p.get(k)) is not type(v) or p[k] != v for k, v in expected.items()):
         raise _MissingProof
 
@@ -612,6 +626,13 @@ def _trace(events, moves, direct, device, now, *, proof=None, dispatch_row=None)
                         # source. The post-drag HUD instead starts at frame entry.
                         deadline_cap = min(picked + proof["beforeSec"],
                                            checked + proof["afterHudSec"] - proof["postflightMs"] / 1000)
+                        if "postflightReview" in proof:
+                            # A partial frame may have shown the same second.
+                            # The first reading must not buy back the elapsed gap.
+                            review = proof["postflightReview"]
+                            cost = proof["postflightMs"] + review["gapMs"]
+                            _check(cost <= (checked - faced) * 1000 + 2)
+                            deadline_cap = min(deadline_cap, checked + review["firstHudSec"] - cost / 1000)
                         if dispatch_row is not None:
                             deadline_cap = min(deadline_cap, _dispatch_cap(
                                 dispatch_row, proof, device, begin, opened))

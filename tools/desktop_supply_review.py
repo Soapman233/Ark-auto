@@ -187,14 +187,43 @@ def image_bytes(folder,row):
     return data
 
 
-def checked_pixels(data):
+def _strip_scores(src):
+    """Rank frames for OCR only. Never infer a prompt, role or action here."""
+    from PIL import Image
+    scale=src.width/1280
+    def crop(x,y,w,h):
+        box=tuple(round(v*scale) for v in (x,y,x+w,y+h))
+        return src.resize((w//4,h//4),Image.Resampling.BOX,box=box)
+
+    # Loose colour cue shared by several decision screens. A positive still
+    # needs the exact title, panel, conflict checks and native prompt OCR.
+    title=crop(166,20,184,64).convert("RGB").tobytes()
+    mint=sum(g>130 and b>95 and r<115 for r,g,b in zip(title[::3],title[1::3],title[2::3]))
+    if mint < .07*len(title)/3:
+        return (0,)*6
+    scores=[]
+    for slot in range(6):
+        # Inset the six native confirmation ROIs horizontally. Leave room
+        # above and below the text for a moving or partially rendered strip.
+        band=crop(197+342*(slot%3),295+297*(slot//3),240,88).convert("L").tobytes()
+        bright=[sum(v>=180 for v in band[j:j+60]) for j in range(0,len(band),60)]
+        ink=[sum(v<=120 for v in band[j+12:j+48]) for j in range(0,len(band),60)]
+        # Horizontal light patch with darker lettering, not a border or flash.
+        best=max((sum(bright[j:j+8]) for j in range(len(bright)-7)
+                  if min(bright[j:j+8])>=20 and sum(ink[j:j+8])>=12),default=0)
+        scores.append(best if best>=288 else 0)
+    return tuple(scores)
+
+
+def checked_pixels(data, *, local=False):
     from PIL import Image
     # RGB conversion alone would expose hidden pixels not seen by the player.
     with Image.open(io.BytesIO(data),formats=("PNG",)) as src:
         require(src.mode in ("RGB","RGBA") and "transparency" not in src.info)
         if src.mode=="RGBA":
             require(src.getchannel("A").getextrema()==(255,255))
-        return src.resize((40,24)).convert("L").tobytes()
+        signature=src.resize((40,24)).convert("L").tobytes()
+        return (signature,_strip_scores(src)) if local else signature
 
 
 def pin(stack, path, directory):
@@ -423,12 +452,31 @@ def preview(sid,name,digest):
                 manifestSha=info["manifestSha"])
 
 
-def keyframes(signatures):
-    """Keep endpoints, large changes and evenly distributed context."""
+def keyframes(signatures, strips=()):
+    """Keep six context images, then short strip appearances and major transitions."""
     n=len(signatures)
     if n<=LIMIT:
         return list(range(n))
     keep={round(i*(n-1)/5) for i in range(6)}
+    if strips:
+        require(len(strips)==n)
+        peaks=set()
+        for slot in range(6):
+            # Do not spend the entire budget on a strip that stays open.
+            best=None
+            for i,scores in enumerate(strips):
+                if scores[slot]:
+                    if best is None or scores[slot]>strips[best][slot]:
+                        best=i
+                elif best is not None:
+                    peaks.add(best)
+                    best=None
+            if best is not None:
+                peaks.add(best)
+        for i in sorted(peaks,key=lambda j:(-max(strips[j]),j)):
+            keep.add(i)
+            if len(keep)==LIMIT:
+                return sorted(keep)
     def delta(i):
         return sum(abs(a-b) for a,b in zip(signatures[i],signatures[i-1],strict=True))
     for i in sorted(range(1,n), key=delta, reverse=True):
@@ -452,11 +500,26 @@ def analyze(sid, *, manifest_sha=None):
     if full:
         require(type(manifest_sha) is str and DIGEST.fullmatch(manifest_sha) and manifest_sha==info["manifestSha"])
     signatures=[]
+    strips=[]
+    thumbnails={}
     for row in rows:
         check_time()
-        signatures.append(checked_pixels(image_bytes(folder,row)))
+        data=image_bytes(folder,row)
+        if not full and len(rows)>LIMIT:
+            # Verify each file independently. Only identical bytes from this
+            # manifest can reuse the small, already opacity-checked thumbnail.
+            digest=row["sha256"]
+            if digest not in thumbnails:
+                thumbnails[digest]=checked_pixels(data,local=True)
+            signature,scores=thumbnails[digest]
+            signatures.append(signature)
+            strips.append(scores)
+        else:
+            signatures.append(checked_pixels(data))
         row.update(phase="unscanned",label="可查看原图",seconds=None,taken=[])
-    targets=range(len(rows)) if full else keyframes(signatures)
+    targets=range(len(rows)) if full else keyframes(signatures,strips)
+    if strips:
+        targets.sort(key=lambda i:-max(strips[i]))
     started=time.monotonic()
     reviewed=0
     if targets:
@@ -476,7 +539,7 @@ def analyze(sid, *, manifest_sha=None):
             info_row=dict(cache[digest])
             indication=info_row.pop("promptHint")
             require(type(indication) is bool and (not indication or info_row["phase"]=="conflict"))
-            if full:
+            if full or indication:
                 require(info_row["phase"]!="unscanned")
                 row["promptHint"]=indication
             row.update(info_row)

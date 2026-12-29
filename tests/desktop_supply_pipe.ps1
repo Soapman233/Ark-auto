@@ -50,6 +50,26 @@ public sealed class SamplePipeFixture(string root,string python)
     // LOCKS
     public async Task<string> Run(string scenario)
     {
+        if(scenario=="normal"){
+            var row=new JsonObject{["finished"]=false,["readOnly"]=true,["verifiedLive"]=false,["deviceInputs"]=0,
+                ["elapsedMs"]=50,["reads"]=1,["recorded"]=1,["saved"]=1};
+            if(SampleRecord(row,0,0,0,"id")!=(1,50))throw new Exception("Initial record");
+            row["recorded"]=2;row["reads"]=2;row["elapsedMs"]=600;
+            if(SampleRecord(row,1,1,50,"id")!=(1,600))throw new Exception("Repeated image");
+            row["finished"]=true;row["reads"]=3;row["message"]="interrupted";row["provenance"]=new JsonObject();
+            if(SampleRecord(row,1,2,600,"id")!=(1,600))throw new Exception("Discarded last read");
+            foreach(var (key,bad) in new (string,JsonNode?)[]{
+                    ("saved",2),("saved",0),("recorded",1),("reads",4),("deviceInputs",1),("verifiedLive",true),
+                    ("readOnly",false),("elapsedMs",599),("finished",null),("provenance",null)}){
+                var altered=row.DeepClone().AsObject();altered[key]=bad;
+                try{SampleRecord(altered,1,2,600,"id");throw new Exception($"Accepted changed {key}");}
+                catch(IOException ex) when(ex.Message.Contains("进度不一致")){}
+            }
+            try{
+                var failed=new JsonObject{["finished"]=true,["message"]="startup",["saved"]=0};
+                SampleRecord(failed,1,2,600,"id");throw new Exception("Lost manifest reported as no images");
+            }catch(IOException ex) when(ex.Message.Contains("进度不一致")){}
+        }
         var marker=Marker("adb");
         var run=RunDir;
         Directory.CreateDirectory(run);

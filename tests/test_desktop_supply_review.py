@@ -1,5 +1,6 @@
 """Synthetic metadata and historical read-only review. Never connects to ADB."""
 from hashlib import sha256
+from importlib.util import find_spec
 import base64
 import json
 import os
@@ -342,6 +343,54 @@ review.import_session(sys.argv[3])
         self.assertTrue({0,40,41,89}.issubset(picked))
         self.assertEqual(review.keyframes([b"a",b"b"]),[0,1])
 
+    def test_local_peaks_keep_context_and_collapse_persistent_strips(self):
+        seq=[b"a",b"z"]*45
+        strips=[[0]*6 for _ in seq]
+        for i in range(20,39):
+            strips[i][1]=301
+        strips[29][1]=410
+        for slot,i in enumerate((9,40,44,60,72,85)):
+            strips[i][slot]=320
+        picked=review.keyframes(seq,strips)
+        self.assertEqual(len(picked),14)
+        self.assertEqual(picked,sorted(set(picked)))
+        self.assertTrue({0,18,36,53,71,89,29,9,40,44,60,72,85}.issubset(picked))
+        self.assertEqual(review.keyframes(seq,[(0,)*6]*90),review.keyframes(seq))
+        with self.assertRaises(review.Invalid):
+            review.keyframes(seq,strips[:89])
+
+    def test_quick_probe_needs_native_confirmation_and_checks_every_hash(self):
+        self.lines=[]
+        for i in range(24):
+            data=bytes([i])
+            name=f"frame-{i:03d}.png"
+            (self.folder/name).write_bytes(data)
+            self.lines.append(dict(index=i+1,file=name,startMs=500*i,readMs=500*i+10,
+                                   size=[1280,720],sha256=sha256(data).hexdigest()))
+        self.info.update(reads=24,recorded=24,saved=24,bytes=24,elapsedMs=12000)
+        self.save()
+        seen=[]
+        def stripped(data,*,local):
+            self.assertTrue(local)
+            return b"same",(340 if data[0] in (12,17) else 0,)*6
+        def scan(data):
+            seen.append(data[0])
+            return dict(phase="conflict",label="其他页面或提示冲突",taken=[],seconds=None,
+                        promptHint=data[0]==17)
+        with patch.object(capture,"validated_size",return_value=[1280,720]), \
+             patch.object(review,"checked_pixels",side_effect=stripped),patch.object(review,"offline_reader",return_value=scan):
+            rows=review.analyze(SID)["frames"]
+            self.assertEqual(seen[:2],[12,17])
+            self.assertEqual(len(seen),14)
+            self.assertEqual([i for i,r in enumerate(rows) if "promptHint" in r],[17])
+            self.assertIs(rows[17]["promptHint"],True)
+            self.assertEqual(rows[12]["phase"],"conflict")
+            missed=next(r for r in rows if r["phase"]=="unscanned")
+            (self.folder/missed["file"]).write_bytes(b"Z")
+            with self.assertRaises(review.Invalid):
+                review.analyze(SID)
+            self.assertEqual(len(seen),14)
+
     def full_request(self,*args):
         with patch.object(sys,"argv",["review","--session",SID,"--all-frames","--manifest-sha",
                                      review.manifest(SID)[1]["manifestSha"],*args]):
@@ -363,7 +412,7 @@ review.import_session(sys.argv[3])
             hit=data[0]==62
             return dict(phase="conflict" if hit else "unknown",label="待核对",taken=[],seconds=None,promptHint=hit)
         with patch.object(capture,"validated_size",return_value=[1280,720]), \
-             patch.object(review,"checked_pixels",return_value=b"same"),patch.object(review,"offline_reader",return_value=scan):
+             patch.object(review,"checked_pixels",return_value=(b"same",(0,)*6)),patch.object(review,"offline_reader",return_value=scan):
             quick=review.analyze(SID)
             self.assertEqual(quick["reviewed"],14)
             self.assertNotIn("scanMode",quick)
@@ -413,6 +462,35 @@ review.import_session(sys.argv[3])
             with patch.object(sys,"argv",["review",*args]),patch.object(review,"offline_reader",side_effect=AssertionError), \
                  self.assertRaises(review.Invalid):
                 review.main()
+
+
+if find_spec("PIL") is not None:
+    class LocalStrips(unittest.TestCase):
+        def test_opaque_pixels_at_six_slots_and_different_scales(self):
+            import io
+            from PIL import Image, ImageDraw
+            for slot in range(6):
+                img=Image.new("RGB",(1280,720),(35,35,35))
+                pen=ImageDraw.Draw(img)
+                x,y=197+342*(slot%3),302+297*(slot//3)
+                pen.rectangle((x,y,x+239,y+47),"white")
+                for left in range(x+83,x+163,20):
+                    pen.rectangle((left,y+8,left+9,y+39),"black")
+                self.assertEqual(review._strip_scores(img),(0,)*6)
+                pen.rectangle((170,30,239,72),(20,225,190))
+                for size in ((640,360),(1280,720),(1920,1080)):
+                    buf=io.BytesIO()
+                    img.resize(size).save(buf,format="PNG")
+                    data=buf.getvalue()
+                    sig,scores=review.checked_pixels(data,local=True)
+                    self.assertEqual(sig,review.checked_pixels(data))
+                    self.assertEqual([i for i,s in enumerate(scores) if s],[slot])
+                hidden=img.convert("RGBA")
+                hidden.putpixel((0,0),(0,0,0,0))
+                buf=io.BytesIO()
+                hidden.save(buf,format="PNG")
+                with self.assertRaises(review.Invalid):
+                    review.checked_pixels(buf.getvalue(),local=True)
 
 
 class SceneTests(unittest.TestCase):
@@ -492,10 +570,15 @@ def timeline():
         status=fixture.run(folder,source)
         assert status["saved"]==status["recorded"]==90 and not status["deviceInputs"]
         digest=review.manifest(SID)[1]["manifestSha"]
+        signatures={data:review.checked_pixels(data) for data in set(series)}
+        legacy=review.keyframes([signatures[data] for data in series])
+        legacy_missed=[i+1 for i in indices if i not in legacy]
+        assert legacy_missed==[10,25,40,70]
         fast=review.analyze(SID)
         assert fast["reviewed"]==14 and "scanMode" not in fast
-        missed=[i+1 for i in indices if fast["frames"][i]["phase"]=="unscanned"]
-        assert missed
+        quick_hints=[i+1 for i,row in enumerate(fast["frames"]) if row.get("promptHint") is True]
+        missed=[i+1 for i in indices if i+1 not in quick_hints]
+        assert not missed and quick_hints==[i+1 for i in indices]
         with patch.object(sys,"argv",["review","--session",SID,"--all-frames","--manifest-sha",digest]):
             full=review.main()
         assert full["manifestSha"]==digest and full["reviewed"]==90 and full["scanMode"]=="all"
@@ -504,7 +587,8 @@ def timeline():
             expected="conflict" if i in indices else ("peer" if i%2==0 else "preparation")
             assert row["index"]==i+1 and row["phase"]==expected and row["sha256"]==sha256(series[i]).hexdigest()
         report=dict(offline=True,synthetic=True,receipt=False,deviceInputs=0,images=90,distinct=len(set(series)),
-                    fastReviewed=14,fastMissed=missed,fullReviewed=full["reviewed"],hints=[i+1 for i in indices])
+                    fastReviewed=fast["reviewed"],fastMissed=missed,legacyFastMissed=legacy_missed,
+                    fastHints=quick_hints,fullReviewed=full["reviewed"],hints=[i+1 for i in indices])
     out=Path(os.environ.get("ARK_EVIDENCE_OUTPUT",ROOT/"runs/desktop/assessment069"))/"supply-review"
     out.mkdir(parents=True,exist_ok=True)
     label="timeline-source" if APP==ROOT else "timeline-bundle"
@@ -552,7 +636,7 @@ def replay():
         for fast,checked in zip(rows,full["frames"],strict=True):
             hint=checked["promptHint"]
             assert type(hint) is bool and (not hint or checked["phase"]=="conflict")
-            assert dict(fast,promptHint=hint)==checked
+            assert fast.get("promptHint",False)==hint and dict(fast,promptHint=hint)==checked
         for row in rows:
             op=review.preview(SID,row["file"],row["sha256"])
             assert (op["id"],op["file"],op["sha256"])==(SID,row["file"],row["sha256"])

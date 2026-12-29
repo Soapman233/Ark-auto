@@ -240,6 +240,12 @@ def _read(live, frame, p, before, *, allow_hint=False, missed=None, hud=None):
         return None
     source = source_slot(live.reader, frame.image, p["sourceIndex"])
     hint = None
+    if not before and source is None:
+        # An unreadable slot is inconclusive. Only consider a second look
+        # when the count AND the requested target are already positive.
+        if missed and _tile(live, frame.image, p) == p["id"]:
+            missed("source_unresolved", seconds)
+        return None
     if source is None and before:
         if allow_hint and review.eligible(p["modeId"], p["id"], rnd):
             hint = review.hint(live.reader, frame.image, p["sourceIndex"], p["id"])
@@ -253,7 +259,7 @@ def _read(live, frame, p, before, *, allow_hint=False, missed=None, hud=None):
         return None
     tile = _tile(live, frame.image, p)
     if tile != ("empty" if before else p["id"]):
-        if before and tile is None and missed:
+        if tile is None and missed:
             missed("target_unresolved",seconds)
         return None
     return dict(round=rnd, modeId=p["modeId"], seconds=seconds, count=p["cap"]-remaining, tile=tile, hint=hint)
@@ -274,6 +280,7 @@ class _Preflight:
         self.row = getattr(live,"row",None) or {}
         self.command = getattr(live,"command",None)
         self.command_id = self.row.get("commandId")
+        self.reserve = self.row.get("reserveSec")
         self.miss = None
 
     def missed(self,reason,seconds):
@@ -312,6 +319,30 @@ class _Preflight:
             updated = live.prep_deadline()
             if type(updated) not in (int,float) or not isfinite(updated) or updated > self.deadline:
                 raise RuntimeError("部署后未能收紧整备倒计时")
+
+    def check_post_review(self, first, *, completed=False):
+        # The tracker must still describe the same pending drag. Never
+        # authorize a second gesture, even if the first slot was unreadable.
+        live, p = self.live, self.p
+        live.guard.check()
+        local = live.prep_deadline()
+        if (live.state is not self.state or self.game is None or live.state.game != self.game
+                or live.row is not self.row or live.command is not self.command
+                or not isinstance(self.command_id,str) or not self.command_id
+                or self.row.get("commandId") != self.command_id
+                or self.row.get("moveProof") is not p or live.state.holdings_round != p["round"]
+                or live.tasker.screen_recognizers.pending_facing is not None
+                or _request(live, during=True) != self.initial
+                or any(p[k] != v for k,v in self.initial.items() if k not in ("guarded","gesture"))
+                or p["guarded"] is not True or p["gesture"] is not True):
+            raise RuntimeError("部署后复核时指令或持有记录发生变化")
+        now = perf_counter()
+        if (self.deadline is None or type(local) not in (int,float) or not isfinite(local)
+                or self.row.get("reserveSec") != self.reserve
+                or not 0 <= now-first <= (3.5 if completed else 2.)
+                or min(self.deadline,local)-now <= (0 if completed else self.reserve + 1.5)):
+            raise RuntimeError("部署后复核时间不足或观察已过期")
+        self.deadline = min(self.deadline,local)
 
     def unsent(self,job,rejected,pc):
         live,p = self.live,self.p
@@ -457,6 +488,17 @@ def _time(live, p, started, seconds, *, ceiling=None):
     return round(available,3)
 
 
+def _post_miss(job):
+    # A single failed recognition in this Maa build leaves one blank node.
+    # No missing result, failed action or navigation path counts as a miss.
+    nodes = getattr(job, "nodes", None)
+    if not nodes or len(nodes) != 1 or job.succeeded is not False:
+        return False
+    node = nodes[0]
+    return (node.name == "" and node.completed is False and node.action is None
+            and node.recognition is None and type(node.node_id) is int and node.node_id > 0)
+
+
 def _run(task, tasker, entry, options, live, p):
     from harness.screen import deploy, native
     _geometry(live, p, options, deploy)
@@ -464,9 +506,12 @@ def _run(task, tasker, entry, options, live, p):
     analyze = nav.analyze
     rejected = None
     preflight = _Preflight(live,p)
+    post_reads = 0
+    partial = None
+    reviewing = False
 
     def check(context, argv):
-        nonlocal rejected
+        nonlocal rejected, post_reads, partial
         if rejected is not None:
             return None
         kind = json.loads(argv.custom_recognition_param)
@@ -492,13 +537,31 @@ def _run(task, tasker, entry, options, live, p):
             if before and p["guarded"] or not before and (not p["gesture"] or "afterRound" in p):
                 raise RuntimeError("部署核验顺序错误")
             frame = native.Frame(context,argv.image)
-            obs = preflight.observe(frame,start) if before else _read(
-                live, frame, p, False, hud=lambda seconds: preflight.hud(start, seconds))
+            if before:
+                obs = preflight.observe(frame,start)
+            else:
+                post_reads += 1
+                if reviewing:
+                    if post_reads != 2:
+                        raise RuntimeError("部署后只允许一次补充复核")
+                    preflight.check_post_review(partial[0])
+                def weak(reason, seconds):
+                    nonlocal partial
+                    partial = start, reason, seconds
+                obs = _read(live, frame, p, False, missed=weak if post_reads == 1 else None,
+                            hud=lambda seconds: preflight.hud(start, seconds))
             if not obs:
                 return None  # Read-only polling, bounded by the parent node.
             if before:
                 return nav.AnalyzeResult((0,0,1,1),dict(dragRound=obs["round"]))
             live.guard.check()
+            if reviewing:
+                first, reason, seconds = partial
+                preflight.check_post_review(first, completed=True)
+                gap = round(1000*(start-first),2)
+                if not 0 < gap <= 2000 or not 0 <= seconds-obs["seconds"] <= 2:
+                    raise RuntimeError("部署后两次观察的倒计时不一致")
+                p["postflightReview"] = dict(reason=reason, firstHudSec=seconds, gapMs=gap)
             p.update(observedAfterCount=obs["count"], afterRound=obs["round"], targetId=obs["tile"],
                      afterModeId=obs["modeId"], afterHudSec=obs["seconds"],
                      postflightMs=round(1000*(perf_counter()-start),2))
@@ -534,12 +597,20 @@ def _run(task, tasker, entry, options, live, p):
         live.guard.check()
         # Run a new read-only task with the same session-bound recognizer.
         # Never issue a second swipe to manufacture a success.
-        post = task(tasker, AFTER_NODE, {AFTER_NODE:dict(**probe(AFTER), action="DoNothing",
-                    pre_delay=0,post_delay=0,timeout=500,rate_limit=90)})
+        def inspect_after(timeout):
+            return task(tasker, AFTER_NODE, {AFTER_NODE:dict(**probe(AFTER), action="DoNothing",
+                        next=[],pre_delay=0,post_delay=0,timeout=timeout,rate_limit=90)})
+        post = inspect_after(500)
+        if rejected is None and post_reads == 1 and partial and _post_miss(post):
+            preflight.check_post_review(partial[0])
+            reviewing = True
+            post = inspect_after(1)
         if rejected:
             raise rejected
         if not post.finished(AFTER_NODE) or p.get("observedAfterCount") != p["count"]+1:
             raise RuntimeError("已发送手势，未核实同回合手牌移出、目标干员及场上人数")
+        if reviewing:
+            preflight.check_post_review(partial[0], completed=True)
         preflight.commit_clock()
         return job
     finally:

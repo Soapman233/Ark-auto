@@ -118,67 +118,106 @@ def _identity(owner):
 _SCENE = "Screen.Scene"
 _BOND = "Screen.BondPanel"
 _DETAIL = "Screen.OperatorDetailsVisible"
+_DIRECTION = "Scene.DirectionPicker"
+_ICON = "Board.FacingCancelIcon"
+_NODES = (_SCENE, _BOND, _DETAIL, _ICON)
 
 
-def _bind_probe(frame, rnd):
+def _task(ctx):
+    return ctx.get_task_job().job_id, ctx.tasker.resource.hash
+
+
+def _bind_probe(frame, rnd, *, unsent=False):
     """Only a new worker Frame, before screen_snapshot has run any recognizer."""
     import desktop_shop_gate as gate
     try:
         hook = frame.node._ladder_hook
         image = frame.image
-        if (type(rnd) is not int or not 2 <= rnd <= 14 or frame.results
+        if (type(rnd) is not int or not (1 if unsent else 2) <= rnd <= 14 or frame.results
                 or hasattr(frame, "_ladder_vision") or image.shape != (720, 1280, 3)
                 or image.dtype.name != "uint8" or not image.flags.c_contiguous):
             return None
+        task = _task(frame.context)
+        if type(task[0]) is not int or task[0] <= 0 or not isinstance(task[1], str) or not task[1]:
+            return None
         profile = gate.active(frame.context)
         if profile:
-            return frame.context, image, frame.results, get_ident(), hook.cache(frame), profile
+            return frame.context, image, frame.results, get_ident(), hook.cache(frame), profile, task, unsent
     except gate.ERRORS:
         pass
     return None
 
 
+def _witnesses(frame, binding, snap):
+    if binding and snap.get("screen") == "preparation" and snap.get("canReady") is True:
+        return tuple(frame.results.get(name) for name in _NODES)
+
+
+def _no_picker(icon, profile):
+    """DirectionPicker requires this exact icon. A partial template run is inconclusive."""
+    import desktop_shop_gate as gate
+    direction = profile[_DIRECTION]["recognition"]
+    if (direction["type"] != "And" or direction["param"]["all_of"] != ["Rest.Text", _ICON]
+            or icon.hit is not False or not gate.complete(icon, _ICON, profile)):
+        return False
+    params = profile[_ICON]["recognition"]["param"]
+    threshold, = params["threshold"]
+    matches = icon.raw_detail["all"]
+    return (len(matches) == len(icon.all_results) == len(params["template"]) == 2
+            and all(type(row["score"]) in (float, int) and 0 <= row["score"] < threshold
+                    and row["score"] == match.score and row["box"] == list(match.box)
+                    for row, match in zip(matches, icon.all_results)))
+
+
 def _probe_obstruction(frame, binding, witnesses):
-    """Skip two verified misses inside the clone. Leave the original Frame intact."""
+    """Skip only complete misses inside the clone. Leave the original Frame intact."""
     import desktop_shop_gate as gate
     import ladder_vision
     if not binding or not witnesses:
         return frame.hit(gate.O)
-    ctx, image, results, tid, memo, profile = binding
-    scene, bond, detail = witnesses
+    ctx, image, results, tid, memo, profile, task, unsent = binding
+    scene, bond, detail, icon = witnesses
 
     def validate():
         if (get_ident() != tid or frame.context is not ctx or frame.image is not image
                 or frame.results is not results or getattr(frame, "_ladder_vision", None) is not memo
-                or not memo.matches(frame) or results.get(_SCENE) is not scene
-                or results.get(_BOND) is not bond or results.get(_DETAIL) is not detail):
+                or not memo.matches(frame) or _task(ctx) != task
+                or any(results.get(k) is not x for k,x in zip(_NODES,witnesses))):
             raise RuntimeError(UNKNOWN)
 
     def reduced():
-        if (gate.O in results or scene.name != _SCENE or not ladder_vision._prep_labels(scene, _SCENE)
-                or gate.children(scene)[0] is not bond
-                or bond.hit is not False or not gate.complete(bond, _BOND, profile)
-                or detail.hit is not False or not gate.complete(detail, _DETAIL, profile)):
+        if (gate.O in results or not ladder_vision._prep_labels(scene, _SCENE)
+                or detail.hit is not False or not gate.complete(detail, _DETAIL, profile)
+                or not _no_picker(icon, profile)):
             return None
-        first = scene.raw_detail[0]
-        if (first["name"] != _BOND or first["reco_id"] != bond.reco_id
-                or first["algorithm"] != str(bond.algorithm) or first["box"] is not None):
-            return None
+        skip = {_DIRECTION, _DETAIL}
+        # Unsent recovery may have a dynamically assembled scene. In that
+        # path rely only on the two direct reads and recheck the bond panel.
+        if not unsent:
+            if (scene.name != _SCENE or gate.children(scene)[0] is not bond
+                    or bond.hit is not False or not gate.complete(bond, _BOND, profile)):
+                return None
+            first = scene.raw_detail[0]
+            if (first["name"] != _BOND or first["reco_id"] != bond.reco_id
+                    or first["algorithm"] != str(bond.algorithm) or first["box"] is not None):
+                return None
+            skip.add(_BOND)
         # active() pins all 22 native definitions, including the whole Or.
         heads = profile[gate.O]["recognition"]["param"]["any_of"]
         if heads[:-1] != gate.PREFIX:
             return None
         clone = ctx.clone()
-        if clone is ctx or gate.active(clone) != profile:
+        if clone is ctx or _task(clone) != task or gate.active(clone) != profile:
             return None
-        tail = [n for n in heads[:-1] if n not in (_BOND, _DETAIL)]
+        tail = [n for n in heads[:-1] if n not in skip]
         plan = [*tail, dict(recognition="And", all_of=[gate.E, gate.C])]
         result = clone.run_recognition(gate.O, image, {gate.O: dict(any_of=plan)})
         if result is not None and result.hit is True:
             return True
         proof = {**profile, gate.O: {"recognition": {"type": "Or", "param": {"any_of": [*tail, heads[-1]]}}}}
         if (result is not None and result.hit is False and gate.complete(result, gate.O, proof)
-                and gate.O not in results and gate.active(ctx) == profile):
+                and gate.O not in results and _task(clone) == task and gate.active(ctx) == profile
+                and detail.hit is False and gate.complete(detail, _DETAIL, profile) and _no_picker(icon, profile)):
             return False
         return None
 
@@ -198,9 +237,7 @@ def _read(frame, rnd):
 
     binding = _bind_probe(frame, rnd)
     snap = screen_snapshot(frame)
-    witnesses = None
-    if binding and snap.get("screen") == "preparation" and snap.get("canReady") is True:
-        witnesses = tuple(frame.results.get(name) for name in (_SCENE, _BOND, _DETAIL))
+    witnesses = _witnesses(frame, binding, snap)
     _check_decision(frame, snap.get("screen"))
     if (type(snap.get("round")) is not int or snap["round"] != rnd
             or frame.hit("Recovery.Notice") or frame.hit("Result.EndPanel")

@@ -8,7 +8,8 @@ from statistics import median
 import sys
 from time import perf_counter, process_time
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace as NS
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_desktop_joint import KIT, ROOT, RankClient, joint
@@ -74,6 +75,59 @@ class HudTests(unittest.TestCase):
                 live.command_band.assert_not_called()
                 live.read_observation.assert_not_called()
                 self.assertEqual(live.trace, [])
+
+    def _unsent(self):
+        class Reader:
+            __module__ = "harness.screen.read"
+
+            def read(self, frame):
+                raise AssertionError("obstructed capture reached the full state reader")
+
+        live = RankClient(1)
+        live.guard.pc = False
+        live.state.dirty_areas = ["board", "hand"]
+        live.state.mode_id, live.state.stage_id = "mode_multi_abyss", "act3autochess_m12"
+        live._desktop_recovery = live.state.game, live.state.round
+        live.facts["holdingsApplied"] = True
+        live.tasker = NS(screen_recognizers=True)
+        live.reader = Reader()
+        frame = NS(hit=Mock(side_effect=lambda n:n in ("Scene.BoardVisible","Scene.Obstruction")))
+        live.read_observation.side_effect = lambda entry:live.reader.read(frame)
+        modules = {"harness.screen.read": NS(integer=int),
+                   "harness.screen.state": NS(screen_snapshot=lambda f:live._observation),
+                   "desktop_recovery": NS(_joint_mode=Mock(side_effect=AssertionError("blocked frame")))}
+        self.enterContext(patch.dict(sys.modules, modules))
+        return live,frame
+
+    def test_unsent_reduction_only_on_mumu_m12_otherwise_full_native_block(self):
+        live,frame = self._unsent()
+        reader = live.reader
+        for pc,mode,stage,bind in ((False,"abyss","12",True), (True,"abyss","12",False),
+                                    (False,"funny","12",False), (False,"abyss","01",False)):
+            with self.subTest(pc=pc,mode=mode,stage=stage), patch("desktop_phase_watch._bind_probe",return_value=None) as start:
+                live.guard.pc = pc
+                live.state.mode_id, live.state.stage_id = "mode_multi_"+mode, "act3autochess_m"+stage
+                frame.hit.reset_mock()
+                result = desktop_hud.deployment_frame(live, started=perf_counter(), available=20, minimum=5)
+                self.assertEqual(result, ({},None,None))
+                self.assertIs(live.reader,reader)
+                self.assertEqual([m.args[0] for m in frame.hit.call_args_list],
+                                 ["Recovery.Notice","Scene.BoardVisible","Scene.Obstruction"])
+                if bind:
+                    start.assert_called_once_with(frame,1,unsent=True)
+                else:
+                    start.assert_not_called()
+        self.assertEqual(live.trace,[])
+
+    def test_changed_binding_never_causes_another_capture(self):
+        live,frame = self._unsent()
+        reader = live.reader
+        with patch("desktop_phase_watch._probe_obstruction",side_effect=RuntimeError("frame changed")):
+            with self.assertRaisesRegex(RuntimeError,"frame changed"):
+                desktop_hud.deployment_frame(live, started=perf_counter(), available=20, minimum=5)
+        self.assertIs(live.reader,reader)
+        live.read_observation.assert_called_once_with(entry="ReadScreen")
+        self.assertEqual(live.trace,[])
 
 
 def benchmark(rejections=False):

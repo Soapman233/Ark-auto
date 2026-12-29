@@ -5,7 +5,7 @@ import os
 import sys
 from types import SimpleNamespace as NS
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT=Path(__file__).resolve().parents[1]
 APP=Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT",ROOT)).resolve()
@@ -82,6 +82,30 @@ class BriefingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             entry.wait_for_briefing(self.live, 0)
         self.assertFalse(getattr(self.live, "_briefing_armed", False))
+
+    def test_slow_title_scene_and_status_cannot_arm_after_expiry(self):
+        for slow in ("title","scene","status"):
+            with self.subTest(slow=slow),patch.object(entry.time,"monotonic",return_value=10) as now:
+                self.live._briefing_armed=True
+                def advance(stage,result=None):
+                    if stage==slow:
+                        now.return_value=490
+                    return result
+                self.live.report.write.side_effect=lambda *a,**k:advance("status" if not k["waitingBriefing"] else "start")
+                self.live.observe=Mock(side_effect=lambda:advance("scene","briefing"))
+                with self.assertRaisesRegex(ValueError,"超时"):
+                    entry.wait_for_briefing(self.live,candidate=lambda _:advance("title",True))
+                self.assertFalse(self.live._briefing_armed)
+                self.assertEqual(self.live.observe.call_count,int(slow!="title"))
+
+    def test_no_second_observation_if_stopped_while_reading_title(self):
+        def title(live):
+            live.guard.check.side_effect=RuntimeError("stopped")
+            return True
+        with self.assertRaisesRegex(RuntimeError,"stopped"):
+            entry.wait_for_briefing(self.live,candidate=title)
+        self.live.observe.assert_not_called()
+        self.assertFalse(self.live._briefing_armed)
 
     def test_can_confirm_exactly_once(self):
         self.live.observe.side_effect = ["multiEntrance","unknown","briefing"]

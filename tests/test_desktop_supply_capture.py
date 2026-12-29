@@ -152,6 +152,55 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(old.read_bytes(),b"original")
         self.assertEqual(result["saved"],0)
 
+    def test_late_commit_failure_keeps_reviewable_prefix(self):
+        import desktop_supply_review as review
+        from unittest.mock import Mock
+        for failure in ("short-row","rename","short-image","repeat"):
+            with self.subTest(failure=failure):
+                folder=self.root/failure
+                folder.mkdir()
+                folder=folder/("a"*32)
+                folder.mkdir()
+                real_open=Path.open
+                frames=iter([b"first",b"first" if failure=="repeat" else b"second"])
+                progress=[]
+
+                def short_write(path,*args,**kw):
+                    stream=real_open(path,*args,**kw)
+                    if (args and args[0]=="xb" and
+                        (failure=="short-image" and path.name=="frame-001.part" or
+                         failure in ("short-row","repeat") and path.name=="frames.jsonl")):
+                        wrapper=Mock(wraps=stream)
+                        wrapper.__enter__=Mock(return_value=wrapper)
+                        wrapper.__exit__=Mock(side_effect=stream.__exit__)
+                        wrapper.write.side_effect=lambda b:stream.write(b[:3] if progress else b)
+                        return wrapper
+                    return stream
+
+                rename=Path.rename
+                def fail_second(path,target):
+                    if failure=="rename" and progress:
+                        raise OSError("locked")
+                    return rename(path,target)
+
+                with patch.object(Path,"open",short_write),patch.object(Path,"rename",fail_second):
+                    result=run(folder,lambda cmd:WINDOW if cmd==sample.FOCUS else next(frames),
+                               report=progress.append)
+                self.assertEqual([p["saved"] for p in progress],[1])
+                self.assertEqual((result["reads"],result["recorded"],result["saved"],result["bytes"]),(2,1,1,5))
+                self.assertEqual(result["message"],"采样读写失败，已停止。")
+                _,info,rows=review.manifest(folder.name,folder=folder)
+                self.assertTrue(info["partial"])
+                self.assertEqual([p["sha256"] for p in rows],[sha256(b"first").hexdigest()])
+                self.assertFalse(list(folder.glob("*.part")))
+
+    def test_never_remove_preexisting_staging_file(self):
+        pending=self.root/"frame-000.part"
+        pending.write_bytes(b"other")
+        result=run(self.root,self.read)
+        self.assertEqual(pending.read_bytes(),b"other")
+        self.assertEqual((result["saved"],result["recorded"]),(0,0))
+
 
 if find_spec("PIL") is not None:
     class CapturePixels(unittest.TestCase):

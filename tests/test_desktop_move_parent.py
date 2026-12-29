@@ -136,6 +136,28 @@ def audit_window(row, events, **kwargs):
 
 
 class MoveParent(unittest.TestCase):
+    def test_deployment_review_uses_the_earliest_visible_post_gesture_countdown(self):
+        for first, cap in ((16,33.91),(17,34.51)):
+            row, events = deployment(checked=18.61)
+            row["moveProof"]["postflightReview"] = dict(firstHudSec=first, gapMs=600, reason="source_unresolved")
+            caps = {}
+            self.assertEqual(audit_window(row, events, require_source=True, deadline_caps=caps), ({}, {1: 1}))
+            self.assertAlmostEqual(caps[1], EPOCH+cap, places=5)
+
+    def test_deployment_review_cannot_hide_an_impossible_gap_or_rewound_hud(self):
+        for options in [dict(gapMs=0),dict(gapMs=220),dict(gapMs=2100),dict(gapMs=float("nan")),
+                        dict(firstHudSec=15),dict(firstHudSec=19),dict(firstHudSec=True),
+                        dict(reason="confirmed"),dict(unknown=True)]:
+            row, events = deployment()
+            review = dict(firstHudSec=16,gapMs=120,reason="target_unresolved")
+            row["moveProof"]["postflightReview"] = {**review, **options}
+            caps = {}
+            errors, counts = audit_window(row, events, require_source=True, deadline_caps=caps)
+            with self.subTest(options=options):
+                self.assertTrue(errors)
+                self.assertFalse(counts)
+                self.assertFalse(caps)
+
     def test_native_caps_use_callback_upper_bounds_and_keep_the_earliest_round_limit(self):
         caps = {2: EPOCH+90}
         for options, limit in ((dict(checked=18.61), 34.51), (dict(before=17.5), 33.51),

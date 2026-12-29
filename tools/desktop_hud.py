@@ -77,6 +77,7 @@ def deployment_frame(live, *, started, available, minimum):
 def _capture(live, started, available, minimum, *, unsent):
     from harness.screen.read import integer
     from harness.screen.state import screen_snapshot
+    from desktop_phase_watch import _bind_probe, _probe_obstruction, _witnesses
 
     original = live.reader
     reader = copy(original)
@@ -86,7 +87,12 @@ def _capture(live, started, available, minimum, *, unsent):
     captures = []
 
     def read(frame):
+        # Limit this path to the archived MuMu ultimate recovery layout.
+        bind = (unsent and not live.guard.pc and live.state.mode_id == "mode_multi_abyss"
+                and live.state.stage_id == "act3autochess_m12")
+        binding = _bind_probe(frame, live.state.round, unsent=True) if bind else None
         snap = screen_snapshot(frame)
+        witnesses = _witnesses(frame, binding, snap)
         if not unsent and live.clock is not None and snap.get("screen") == "preparation":
             from desktop_spectator import require_own
             require_own(frame)
@@ -95,7 +101,7 @@ def _capture(live, started, available, minimum, *, unsent):
                 and not frame.hit("Recovery.Notice")):
             if unsent:
                 from desktop_recovery import _joint_mode
-                if not frame.hit("Scene.BoardVisible") or frame.hit("Scene.Obstruction"):
+                if not frame.hit("Scene.BoardVisible") or _probe_obstruction(frame, binding, witnesses):
                     return {}
                 try:
                     _joint_mode(frame, live.state.mode_id)

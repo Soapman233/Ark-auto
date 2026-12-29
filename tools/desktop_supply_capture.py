@@ -127,6 +127,34 @@ def capture_tag(sample, handoff_sha):
     return sha256(f"ArkAuto.supply.v1\0{sample}\0{handoff_sha or 'manual'}".encode()).hexdigest()
 
 
+def _commit_frame(log, line, target, data):
+    """Commit one read in a new, private sample folder. Keep any valid prefix on I/O failure."""
+    checkpoint = log.tell()
+    pending = None
+    try:
+        if target is not None:
+            path = target.with_suffix(".part")
+            with path.open("xb") as image:
+                pending = path
+                if image.write(data) != len(data):
+                    raise OSError("截图写入不完整。")
+        if log.write(line) != len(line):
+            raise OSError("采样记录写入不完整。")
+        log.flush()
+        if pending is not None:
+            if os.path.lexists(target):
+                raise FileExistsError(target)
+            pending.rename(target)
+            pending = None
+    except OSError:
+        # The log is exclusive and unbuffered. Never trim a prior committed row.
+        log.truncate(checkpoint)
+        raise
+    finally:
+        if pending is not None:
+            pending.unlink(missing_ok=True)
+
+
 def collect(folder, marker, source, cancelled, report, *, clock=time.monotonic, guard=None,
             handoff_session=None):
     """Persist only after a second foreground check. Incomplete samples never count as games."""
@@ -163,7 +191,7 @@ def collect(folder, marker, source, cancelled, report, *, clock=time.monotonic, 
                     elapsedMs=int(1000 * (clock()-started)), saved=saved, bytes=total, reads=reads, recorded=recorded)
 
     message = "采样时间已到。"
-    with (folder / "frames.jsonl").open("xb") as log:
+    with (folder / "frames.jsonl").open("xb", buffering=0) as log:
         try:
             while reads < int(DURATION / INTERVAL):
                 tick = clock()
@@ -179,23 +207,21 @@ def collect(folder, marker, source, cancelled, report, *, clock=time.monotonic, 
                 size = shape
                 digest = sha256(data).hexdigest()
                 check()
-                if previous != digest:
+                changed = previous != digest
+                if changed:
                     if total + len(data) > MAX_BYTES:
                         message = "已达到本次采样容量上限。"
                         break
                     name = f"frame-{saved:03d}.png"
-                    with (folder / name).open("xb") as image:
-                        image.write(data)
-                    total += len(data)
-                    saved += 1
-                    previous = digest
                 row = dict(index=reads, file=name, captureTag=tag, startMs=int(1000*(tick-started)),
                            readMs=int(1000*(received-started)), sha256=digest, size=size)
                 # Hash the exact bytes committed, including repeated reads.
                 line = (json.dumps(row)+"\n").encode("utf8")
-                if log.write(line) != len(line):
-                    raise OSError("采样记录写入不完整。")
-                log.flush()
+                _commit_frame(log, line, folder / name if changed else None, data)
+                if changed:
+                    total += len(data)
+                    saved += 1
+                    previous = digest
                 timeline.update(line)
                 recorded += 1
                 report(status(False, "只读采样中"))

@@ -51,7 +51,8 @@ SUITES = {
     "mumu_supply_view": ["SupplyTests", "HandoffEvidenceTests", "AttachedObservationTests"],
     "supply_attach": ["AttachmentTests"],
     "mumu_supply_policy": ["Policy"],
-    "phase_watch": ["PhaseWatch"],
+    "phase_watch": ["PhaseWatch","SameFrameObstruction"],
+    "hud": ["HudTests"],
     "draft_round.DraftHandoff": [
         "test_verified_ready_only_after_skip",
         "test_manual_battle_entry_and_interruption_do_not_authorize_a_draft",
@@ -181,7 +182,7 @@ def main():
               "test_ark_standard_fit.StandardFit"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 611)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 639)
 
 
 if __name__ == "__main__":

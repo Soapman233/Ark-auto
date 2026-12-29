@@ -213,21 +213,29 @@ class SameFrameObstruction(unittest.TestCase):
         def node(kind="OCR", **kw):
             return {"recognition": {"type":kind, "param":kw}}
 
-        self.tail = [n for n in gate.PREFIX if n not in (watch._BOND, watch._DETAIL)]
+        self.tail = [n for n in gate.PREFIX if n not in (watch._BOND, watch._DETAIL, watch._DIRECTION)]
         panel = ["Screen.OperatorDetails", "HandSale.Button", "Withdraw.Icon"]
         self.profile = {k:node() for k in self.tail + panel + [gate.E, gate.C]}
         self.profile[watch._BOND] = node("TemplateMatch")
         self.profile[watch._DETAIL] = node("Or", any_of=panel)
+        self.profile[watch._DIRECTION] = node("And", all_of=["Rest.Text", watch._ICON])
+        self.profile[watch._ICON] = node("TemplateMatch", template=["one","two"], threshold=[.72])
         self.profile[gate.O] = node("Or", any_of=[*gate.PREFIX,node("And", all_of=[gate.E,gate.C])])
         self.bond = leaf(watch._BOND, kind="TemplateMatch")
         self.detail = branch(watch._DETAIL, "Or", False, *map(leaf,panel))
         ready = branch("Or", "Or", True, leaf("Prep.ReadyText","准备就绪"))
         hud = branch("Screen.PrepHud", "And", True, leaf("Rest.Text","休息一下"), ready)
         self.scene = branch(watch._SCENE, "Or", True, self.bond, hud)
-        self.witnesses = self.scene, self.bond, self.detail
+        self.icon = leaf(watch._ICON, kind="TemplateMatch")
+        self.icon.all_results = [NS(score=s,box=[i,i,38,27]) for i,s in enumerate((.4,.5))]
+        self.icon.raw_detail["all"] = [dict(vars(r)) for r in self.icon.all_results]
+        self.witnesses = self.scene, self.bond, self.detail, self.icon
         self.result = branch(gate.O,"Or",False,*map(leaf,self.tail),branch("And","And",False,leaf(gate.E)))
         self.recognize = Mock(return_value=self.result)
-        self.ctx = NS(clone=Mock(return_value=NS(run_recognition=self.recognize)))
+        self.job = NS(job_id=31)
+        self.resource = NS(hash="active")
+        self.clone = NS(run_recognition=self.recognize, get_task_job=lambda:self.job, tasker=NS(resource=self.resource))
+        self.ctx = NS(clone=Mock(return_value=self.clone), get_task_job=lambda:self.job, tasker=NS(resource=self.resource))
         self.memo = NS(matches=Mock(return_value=True))
         self.hook = NS(cache=Mock(return_value=self.memo))
         self.frame = NS(context=self.ctx, node=NS(_ladder_hook=self.hook), results={}, hit=Mock(return_value=True),
@@ -285,6 +293,73 @@ class SameFrameObstruction(unittest.TestCase):
                 self.frame.hit.assert_called_once_with(self.gate.O)
                 self.frame.hit.reset_mock()
                 self.recognize.assert_not_called()
+
+    def test_no_picker_requires_both_templates_below_threshold_and_bound_and_node(self):
+        self.bind()
+        raw = self.icon.raw_detail["all"]
+        cfg = self.profile[watch._DIRECTION]["recognition"]["param"]
+        for change in (
+                patch.object(self.icon,"hit",True), patch.object(self.icon,"reco_id",0),
+                patch.object(self.icon,"all_results",self.icon.all_results[:1]),
+                patch.dict(self.icon.raw_detail,{"all":raw[:1]}),
+                patch.dict(raw[1],{"score":.51}), patch.dict(raw[1],{"box":[9,9,1,1]}),
+                patch.dict(cfg,{"all_of":["Rest.Text","Other.Icon"]}),
+                patch.object(self.clone,"get_task_job",return_value=NS(job_id=32))):
+            with change:
+                self.assertTrue(self.read())
+                self.frame.hit.assert_called_once_with(self.gate.O)
+                self.frame.hit.reset_mock()
+                self.recognize.assert_not_called()
+        for score in (.72,.99,float("nan"),False):
+            with patch.dict(raw[0],{"score":score}),patch.object(self.icon.all_results[0],"score",score):
+                self.assertTrue(self.read())
+                self.frame.hit.assert_called_once_with(self.gate.O)
+                self.frame.hit.reset_mock()
+                self.recognize.assert_not_called()
+
+    def test_unbound_jobs_and_malformed_snapshots_cannot_authorize_reuse(self):
+        for number in (0,True,None,-1):
+            with patch.object(self.job,"job_id",number):
+                self.assertIsNone(watch._bind_probe(self.frame,4))
+        for version in (None,False,""):
+            with patch.object(self.resource,"hash",version):
+                self.assertIsNone(watch._bind_probe(self.frame,4))
+        self.bind()
+        self.assertEqual(watch._witnesses(self.frame,self.binding,prep()),self.witnesses)
+        for snap in (waiting(4),dict(prep(),canReady=1),{}):
+            self.assertIsNone(watch._witnesses(self.frame,self.binding,snap))
+
+    def test_changed_task_or_resource_during_clone_aborts(self):
+        self.bind()
+        for target,key,value in ((self.job,"job_id",32),(self.resource,"hash","changed")):
+            with patch.object(target,key,getattr(target,key)):
+                def run(*args):
+                    setattr(target,key,value)
+                    return self.result
+                self.recognize.side_effect = run
+                with self.assertRaisesRegex(RuntimeError,watch.UNKNOWN):
+                    self.read()
+                self.frame.hit.assert_not_called()
+
+    def test_unsent_keeps_bond_in_both_full_and_dynamic_scenes(self):
+        self.binding = watch._bind_probe(self.frame,1,unsent=True)
+        self.assertIsNotNone(self.binding)
+        self.frame._ladder_vision = self.memo
+        self.frame.results.update({item.name:item for item in self.witnesses})
+        gate = self.gate
+        full = [name for name in gate.PREFIX if name not in (watch._DETAIL,watch._DIRECTION)]
+        at = full.index(watch._BOND)
+        self.result.best_result.sub_results.insert(at,self.bond)
+        self.result.raw_detail.insert(at,dict(name=watch._BOND,algorithm="TemplateMatch",
+                                              reco_id=self.bond.reco_id,box=None))
+        for name in (watch._SCENE,"recognition/Or/test"):
+            with patch.object(self.scene,"name",name):
+                self.recognize.reset_mock()
+                self.assertFalse(self.read())
+                plan = [*full,dict(recognition="And",all_of=[gate.E,gate.C])]
+                self.recognize.assert_called_once_with(gate.O,self.frame.image,{gate.O:dict(any_of=plan)})
+                self.frame.hit.assert_not_called()
+                self.assertNotIn(gate.O,self.frame.results)
 
     def test_incomplete_clone_or_changed_profile_rechecks_native(self):
         self.bind()

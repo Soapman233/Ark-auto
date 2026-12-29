@@ -489,10 +489,11 @@ internal static class SupplyReviewData
             if(index<=previous||previous==0&&index!=1||ms<time||!Hex(sha,64)||file!=$"frame-{frames.Count:000}.png")throw Invalid();
             var phase=Text(row,"phase");
             bool prompt=false;
-            if(allFrames){
+            if(allFrames||row.ContainsKey("promptHint")){
                 if(phase=="unscanned"||row["promptHint"] is not JsonValue valueHint||
-                   !valueHint.TryGetValue<bool>(out prompt)||prompt&&phase!="conflict")throw Invalid();
-            }else if(row.ContainsKey("promptHint"))throw Invalid();
+                   !valueHint.TryGetValue<bool>(out prompt)||prompt&&phase!="conflict"||
+                   !allFrames&&!prompt)throw Invalid();
+            }
             var label=phase switch {
                 "peer"=>"队友决策中","supply_unknown"=>"补给轮次待核对","unknown"=>"画面待核对",
                 "return_to_decision"=>"回到决策提示","conflict"=>"其他页面或提示冲突",
@@ -515,7 +516,7 @@ internal static class SupplyReviewData
             if(phase=="unscanned")label="未抽检，可查看原图";
             bool bound=!row.ContainsKey("session")||row["session"] is JsonValue sid&&
                        sid.TryGetValue<string>(out var source)&&source==session.Id;
-            if(allFrames&&!bound)throw Invalid();
+            if((allFrames||prompt)&&!bound)throw Invalid();
             var detail=prompt?"仅识别到文字，无法确认道具到账":!bound?"会话编号不符":phase=="unscanned"?"未抽检，需核对原图":
                        slots.Count==0?"暂无已核实占位":"已核实占用第 "+string.Join("、",slots)+" 格";
             var line=bound?$"第 {index} 帧　+{ms/1000.0:0.000} 秒{seconds}\n{label}":$"第 {index} 帧　已隔离";
@@ -689,7 +690,7 @@ public partial class Shell
         foreach(var item in sessions)chooser.Items.Add(new ComboBoxItem{Content=item.Title,Tag=item,ToolTip=item.Id});
         System.Windows.Automation.AutomationProperties.SetName(chooser,"补给采样会话");
         var analyze=new Button{Content="分析",MinWidth=64,Margin=new Thickness(8,0,0,0),
-            ToolTip="快速抽检，最多识别 14 张保存的截图。"};
+            ToolTip="快速抽检最多 14 张，优先核对疑似确认提示。可能漏帧，完整核对请用「逐帧分析」。"};
         var scanAll=new Button{Content="逐帧分析",MinWidth=88,Margin=new Thickness(6,0,0,0),
             ToolTip="离线识别该会话的全部已保存截图，最多 90 张，慢速设备最长等待 30 分钟，可随时停止。"};
         var show=new Button{Content="查看截图",Margin=new Thickness(10,0,0,0),IsEnabled=false};

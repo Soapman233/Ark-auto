@@ -60,21 +60,32 @@ def title_visible(live):
 
 
 def wait_for_briefing(live, timeout=480, *, candidate=title_visible):
+    live._briefing_armed = False
+    deadline = time.monotonic() + timeout
+
+    def remaining():
+        live.guard.check()
+        left = deadline - time.monotonic()
+        if not left > 0:
+            raise ValueError("等待开局超时，未提交匹配")
+        return left
+
     live.report.write("running", "已预热，请手动匹配标准模拟，等待本局简报",
                       waitingBriefing=True, start="jointBriefing")
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        live.guard.check()
-        scene = live.observe() if candidate(live) else None
-        live.guard.check()
+    while True:
+        remaining()
+        found = candidate(live)
+        remaining()
+        scene = live.observe() if found else None
+        remaining()
         if scene == "briefing":
             live.report.write("running", "正在复核标准模拟简报", waitingBriefing=False)
+            remaining()
             live._briefing_armed = True
             return
         if scene in ("preparation", "strategySelection", "squadSelection", "battle", "privateRoom"):
             raise ValueError("当前不是标准模拟开局简报，请到整备界面接管本局")
-        live.guard.event.wait(0.42)
-    raise ValueError("等待开局超时，未提交匹配")
+        live.guard.event.wait(min(0.42, remaining()))
 
 
 def _joint_style(live):
