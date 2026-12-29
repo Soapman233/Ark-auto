@@ -1149,6 +1149,28 @@ def _stopped_status(status, mumu_supply):
     return status.get("outcome") != outcome or str(status.get("passedRounds")) != result[2]
 
 
+def _duplicate_observation(result, proof, checks):
+    """Only the middle observation may be discarded. The accepted pair remains mandatory."""
+    from desktop_bench_review import duplicate_recovery_source
+    trace = result.get("recoveryFrames")
+    scope = dict(mode="joint",device="adb",token="127.0.0.1:16384",modeId="mode_multi_abyss")
+    if (result.get("recoverySource")!="mumu_frostleaf_duplicate"
+            or not duplicate_recovery_source(scope,proof)
+            or type(trace) is not list or len(trace)!=3):
+        return False
+    for i, sample in enumerate(trace):
+        if (type(sample) is not dict or set(sample)!={"status","atMs","frame","seconds"}
+                or type(sample["atMs"]) is not int or type(sample["seconds"]) is not int
+                or sample["status"]!=("duplicate" if i==1 else "verified")):
+            return False
+        check = checks[int(i==2)]
+        if (sample["seconds"]!=check["seconds"] or sample["frame"]!=check["frame"]
+                or i!=1 and sample["atMs"]!=check["atMs"]
+                or i and sample["atMs"]-trace[i-1]["atMs"]<150):
+            return False
+    return True
+
+
 def _deployment_fallback(row):
     """Bind a pre-drag timeout to the two post-failure HUD reads, never a move."""
     from desktop_move_guard import valid_no_input
@@ -1190,6 +1212,8 @@ def _deployment_fallback(row):
                 or any(type(check.get(k)) is not type(v) or check.get(k) != v for k, v in board.items())):
             return False
         prior = sec
+    if ("recoveryFrames" in result or "recoverySource" in result) and not _duplicate_observation(result,proof,checks):
+        return False
     return (checks[0]["frame"] != checks[1]["frame"]
             and row["timeLeftSec"] <= checks[1]["seconds"] + .1
             and ready["hudSeconds"][0] <= prior
@@ -1650,8 +1674,13 @@ def _formation_evidence(row, records, style_id, mode):
         gd = load_catalog(NEWSIM_CATALOG).for_mode(mode)
         name = _name(gd.raw["chess"], target)
         act = row["alphaArk"]["action"]
+        if not positive(uid) or not positive(act.get("uid")) or not positive(row["proposedCommand"].get("uid")):
+            return False
         if act != dict(kind="sell", uid=uid):
-            if (not layout or None not in own["hand"]
+            if ((not layout and summary["reason"] not in ("jointFormationLoss","jointBondLoss","finalFormationLoss"))
+                    or target not in own["board"] or None not in own["hand"]
+                    or type(obj(act.get("to")).get("idx")) is not int
+                    or type(obj(row["proposedCommand"].get("to")).get("idx")) is not int
                     or act != dict(kind="bench",uid=uid,to=dict(area="hand",idx=own["hand"].index(None)))):
                 return False
         code, proposal = decode(act, own)
@@ -3013,6 +3042,16 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
         errors.add("incompleteRounds")
     if release < (0, 5, 4) and any(obj(r.get("result")).get("reason") == "deployment_not_sent" for r in rows):
         errors.add("deploymentRecovery")
+    for row in rows:
+        details = obj(row.get("result"))
+        if "recoverySource" in details or "recoveryFrames" in details:
+            from desktop_bench_review import duplicate_recovery_source
+            if (release < (0,8,7) or row.get("decision")!="prep recovery"
+                    or details.get("reason")!="deployment_not_sent" or mode_id!="mode_multi_abyss"
+                    or not duplicate_recovery_source(req,details.get("moveProof"))):
+                errors.add("deploymentRecovery")
+    if "readyInterruption" in status or any("readyFailure" in r for r in rows):
+        errors.add("interruption")
     if release >= (0, 5, 2) and any("openingGuard" in obj(r.get("alphaArk"))
             and obj(r["alphaArk"]["openingGuard"]).get("device") != device for r in rows):
         errors.add("openingGuard")

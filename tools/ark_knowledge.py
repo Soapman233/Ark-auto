@@ -389,6 +389,31 @@ def build():
         fact('多人 补给 机密商店 录像 复训 识别 确认',
              '五段录像新增 5 张易混画面标注。只看标题和六格的简化模型在按作者留出的 163 张中拒识 22 张，'
              '还把历史其他页面误判成队友补给。保留完整特征。机密商店的本人提示、灰格或同名道具均不能证明标准补给入库。',compact)
+    exchange=ROOT/'runs/desktop/assessment087/exchange-fit/evaluation.json'
+    if exchange.is_file():
+        assert checksum(exchange)=='6d3c0fe9e990c00cb9a75fcfa71948b7e38a1bcee0b23a068bf64e6a29e736a1'
+        result=get(exchange)
+        assert not result['deployable'] and not result['independent'] and result['training']==13
+        assert result['targets']==['win','hidden','alive','formed'] and not result['deviceInputs']
+        old,new=result['leaveOneOut'],result['retrospective']
+        assert [old['games'],new['games'],old['swaps']+new['swaps'],old['improved']+new['improved']]==[18,32,29,7]
+        assert [new['totals'][k] for k in ('baseline','candidate','routed')]==[[13,1,24,0],[14,1,25,0],[13,1,24,0]]
+        fact('多人 四人终极 二本谢叙 满员 替补 换人 羁绊 成型 训练',
+             '满员换人要核对当轮可上场的替补和剩余时间，还要复查回合结束时的羁绊。'
+             '50 对模拟开局中 29 次替补登场均即时提高目标进度，轮末仍高于换人前的仅 7 次。'
+             '32 对追加开局主线 13→14，严格成型仍为 0。13 局拟合的选择器事后回测未触发，保留原策略。',exchange)
+    visibility=ROOT/'runs/desktop/assessment087/video-fit/phase/metrics.json'
+    if visibility.is_file():
+        assert checksum(visibility)=='86d301ebb974351978ac0f049958ba00e72d6af23bc785124bb11301c0da7096'
+        result=get(visibility)
+        assert not result['deployed'] and not result['deviceInputs'] and result['n']==145
+        assert [result[k]['overall']['correctKnown'] for k in ('video','author')]==[117,99]
+        assert result['author']['overall']['confusion']['other']['unknown']==28
+        assert sum(p['bothCorrect'] for p in result['video']['waitingThenReady'])==4
+        fact('多人 就绪 准备 等待 取消 录像 识别 回执 复训',
+             '同一按钮须结合顶部阶段和底部等待提示判断。五段录像的 142 个明确样本按录像留一判对 117 个，'
+             '按作者留一判对 99 个，后者把全部 28 个其他页面留作未知。等待画面变回准备不能证明谁取消了就绪，'
+             '也不能作为补点或提交成功的依据。',visibility)
     lessons=[]
     skills={s['id'] for s in ops['skills']}
     for s in ops['skills']:

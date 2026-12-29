@@ -420,6 +420,8 @@ public partial class Shell
         if(prefix.Length==0&&ReportText(record,"mode")=="joint"){
             if(state=="unknown")return "未收到结束回执。请核对本局记录，勿按旧提示操作。";
             if(PlainStop(record))return StopDetails(record);
+            if(state=="error"&&record["stopReason"]==null&&ReadyInterruption(record) is {Length:>0} readyNotice)
+                return "历史就绪记录 · "+readyNotice;
             if(state=="error"&&record["stopReason"]==null&&PreparationError(message) is {Length:>0} warning)
                 return warning;
         }

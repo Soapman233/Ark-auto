@@ -132,7 +132,35 @@ $members.Add(@'
         const string swap="已发送手势，未核实同回合手牌移出、目标干员及场上人数";
         const string blocked="已阻止重复点选未确认的商店卡牌";
         const string popup="Purchase confirmation did not open for engine slot 2; no confirmation sent";
+        foreach(var (input,stage,tip) in new[]{
+            ("not_sent","aborted","点击前中止"), ("not_sent","before_task","点击前中止"),
+            ("sent","click","已发出就绪点击"), ("sent","confirm","已发出就绪和确认点击"),
+            ("not_requested","distinct_frame","未取得两张独立"), ("unknown","task","就绪输入和回合结果待核对")}){
+            var ui=SupplyWindow();
+            var row=SupplyRow("error","未能确认就绪",true);
+            row["round"]=5;row["modeId"]="mode_multi_funny";
+            if(input!="not_requested")row["unverifiedReady"]=1;
+            row["unverifiedDeployments"]=1;
+            row["readyInterruption"]=new JsonObject{["game"]=0,["round"]=5,["mode"]="mode_multi_funny",
+                                                        ["input"]=input,["stage"]=stage};
+            ui.Tick(row);
+            Check(stage+"/wait",ui.running&&ui.lamp=="等待退出"&&!ui.Desc.Text.Contains(tip));
+            row["active"]=false;
+            ui.Tick(row);
+            Check(stage+"/exit",!ui.running&&ui.lamp=="请接手"&&ui.Desc.Text.Contains(tip)&&
+                ui.control.samples==0&&ui.closes==0);
+            Check(stage+"/history",HistoryNotice(HistoryRow(row)).Contains(tip));
+            if(input!="sent")continue;
+            foreach(var key in new[]{"round","modeId","unverifiedReady","recoveredAt","unbound"}){
+                var old=(JsonObject)row.DeepClone();
+                if(key=="unbound")old["readyInterruption"]!["game"]=false;
+                else if(key=="modeId"||key=="recoveredAt")old[key]="other";
+                else old[key]=4;
+                Check(stage+"/"+key,!HistoryNotice(HistoryRow(old)).Contains(tip));
+            }
+        }
         foreach(var (name,error,tip) in new[]{("swap",swap,"勿重复拖动"),("blocked",blocked,"勿重复购买"),
+                                                ("paid","付费刷新后余额和货格未变化，已阻止再次付费，请核对商店","勿重复刷新"),
                                                 ("popup",popup,"勿重复购买")}){
             var ui=SupplyWindow();
             var row=SupplyRow("error",error,true);

@@ -22,6 +22,45 @@ def require_proof(options):
                             max_hit=1, repeat=1, pre_delay=0)
 
 
+def _reuse_round(frame, expected):
+    """Battle.InProgress ends with a named Round.Number read on this exact Frame."""
+    key = "Round.Number"
+    try:
+        if key in frame.results or type(expected) is not int or not 1 <= expected <= 15:
+            return
+        battle = frame.results["Battle.InProgress"]
+        if (battle.name != "Battle.InProgress" or battle.hit is not True
+                or str(battle.algorithm) != "And"):
+            return
+        badge, number = battle.best_result.sub_results
+        _, detail = battle.raw_detail
+        if (badge.hit is not True or number.name != key or number.hit is not True
+                or str(number.algorithm) != "OCR" or type(number.reco_id) is not int
+                or number.reco_id <= 0 or detail["reco_id"] != number.reco_id
+                or detail["name"] != key or detail["algorithm"] != "OCR"
+                or detail["detail"] != number.raw_detail):
+            return
+        row, = number.filtered_results
+        raw, = number.raw_detail["filtered"]
+        if (raw != number.raw_detail["best"] or number.raw_detail["all"] != [raw]
+                or row.text != raw["text"] or list(row.box) != raw["box"]
+                or row.text != f"回合{expected}" or not .95 <= row.score <= 1
+                or not abs(row.score - raw["score"]) <= 1e-6):
+            return
+        # A named inline OCR with its own ROI is not a reference to this node.
+        source = frame.context.get_node_data(battle.name)["recognition"]
+        _, ref = source["param"]["all_of"]
+        if source["type"] != "And" or ref != key:
+            return
+        # No result crosses an image, a context or a callback. Frame.text
+        # still applies the native OCR type check and the normal parser.
+        if frame._ladder_vision.matches(frame):
+            frame.results.setdefault(key, number)
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError, OverflowError):
+        # Unknown recognition layout or no byte-exact hook: read as before.
+        return
+
+
 def observe_boundary(flow, context, argv, expected, *, leader=None, elapsed=None):
     frame = flow.Frame(context, argv.image)
     if frame.hit("Recovery.Notice") or frame.hit("Result.EndPanel"):
@@ -29,6 +68,8 @@ def observe_boundary(flow, context, argv, expected, *, leader=None, elapsed=None
     seen = next((name for name in SIGNALS if frame.hit(name)), None)
     if not seen:
         raise RuntimeError("未看到本轮等待队友或作战画面")
+    if seen == "Battle.InProgress":
+        _reuse_round(frame, expected)
     rnd = flow.integer(frame.text("Round.Number"), r"回合([0-9]+)")
     if rnd is None:
         # The boss HUD replaces Round.Number. Require a very recent same-task

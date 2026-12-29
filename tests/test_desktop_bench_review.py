@@ -26,6 +26,19 @@ def row(slot, score):
 
 
 class ReviewTests(unittest.TestCase):
+    def test_duplicate_recovery_is_limited_to_the_verified_source(self):
+        req=dict(mode="joint", device="adb", token="127.0.0.1:16384", modeId="mode_multi_abyss")
+        proof=dict(id=review.FROSTLEAF, stage="act3autochess_m12", modeId=req["modeId"], round=1,
+                   guarded=False, gesture=False, noInput=dict(reason="source_duplicate"))
+        self.assertTrue(review.duplicate_recovery_source(req,proof))
+        for field,value in (("device","pc"),("token",""),("token","127.0.0.1:16416"),("mode","solo"),
+                            ("modeId","mode_multi_funny"),("stageId","act3autochess_m01")):
+            self.assertFalse(review.duplicate_recovery_source({**req,field:value}, proof))
+        for field,value in (("id",review.OPERATOR),("round",True),("round",2),("stage","another"),
+                            ("modeId","mode_multi_funny"),("guarded",True),("gesture",True),
+                            ("noInput",{}),("noInput",dict(reason="native_budget"))):
+            self.assertFalse(review.duplicate_recovery_source(req, {**proof,field:value}))
+
     def setUp(self):
         class FieldRecognizer:
             __module__ = "field_infer"

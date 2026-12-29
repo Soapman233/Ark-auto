@@ -15,7 +15,7 @@ BREAKS = {"stop","match start","match end","match attached","match resumed","rea
 INVALID = (AttributeError, IndexError, KeyError, TypeError, ValueError, StopIteration)
 
 
-def _formed(view, style, gd, rnd, removing=None):
+def _formed(view, style, gd, rnd, removing=None, *, bench=False, blocked=()):
     from harness.core.bond_derive import can_derive_bonds, derive_bonds
     from desktop_core_guard import _formed as formed, _name
     own, match = view["self"], view["match"]
@@ -64,18 +64,68 @@ def _formed(view, style, gd, rnd, removing=None):
         return None
     if removing is None:
         return layers
-    # A replacement in the hand makes the sale ambiguous. Avoid intervening.
-    sale = [p for p in members(board,hand) if p["uid"]==removing]
-    if len(sale)!=1:
+    targets = [p for p in (board if bench else members(board,hand)) if p["uid"]==removing]
+    if len(targets)!=1:
         return None
-    name = _name(chess,sale[0])
-    if not name or sum(_name(chess,p)==name for p in all_cards)!=1:
+    target = targets[0]
+    name = _name(chess,target)
+    if not name:
+        return None
+    # Keep the prior sale rule, except for copies that AlphaArk has already
+    # withdrawn this turn. Vision counts a reserve even when it cannot field.
+    copies = [p for p in all_cards if p["uid"]!=removing and _name(chess,p)==name]
+    if not bench and any(p in board or sid=="vision" or p["uid"] not in blocked for p in copies):
         return None
     field = [p for p in board if p["uid"]!=removing]
     reserve = [p if p and p["uid"]!=removing else None for p in hand]
+    if bench:
+        # The proposal requests the first vacancy. Track stores a withdrawn
+        # operator in the rightmost vacancy. Neither slot makes it fieldable.
+        if None not in hand:
+            return None
+        reserve[len(hand)-1-hand[::-1].index(None)] = target
     if formed(style,members(field,reserve),chess,active(field,reserve)):
         return None
+    if bench or copies:
+        from harness.planning.layout import layout_tiles, permits, piece_features
+        side, tiles = own["deployField"], own["deployTiles"]
+        if side not in ("bossLeft","bossRight"):
+            return None
+        known = layout_tiles(gd.stage(match["stageId"]), side)
+        occupied = {f"{p['row']},{p['col']}" for p in board}
+        if (not tiles or len(occupied)!=len(board) or not occupied <= tiles.keys()
+                or any(known.get(k)!=v or v not in ("melee","ranged") for k,v in tiles.items())):
+            return None
+        occupied.remove(f"{target['row']},{target['col']}")
+        free = [tuple(map(int,k.split(","))) for k in tiles if k not in occupied]
+        # Every legal one-piece refill matters, including a different operator
+        # or an item-granted bond. Never count the proposed withdrawal itself.
+        for i,p in enumerate(hand):
+            if not p or p["uid"] in blocked:
+                continue
+            spec = piece_features(gd.chess(p["id"]))
+            tile = next((t for t in free if permits(tiles,spec,t)),None)
+            if tile is None:
+                continue
+            refill = field + [dict(p,row=tile[0],col=tile[1],dir="RIGHT")]
+            remaining = reserve.copy()
+            remaining[i] = None
+            if formed(style,members(refill,remaining),chess,active(refill,remaining)):
+                return None
     return name, layers
+
+
+def _removal(command, own, uid):
+    if type(uid) is not int or uid<=0 or type(command.get("uid")) is not int:
+        return None
+    if command == dict(name="sell",uid=uid):
+        return dict(kind="sell",uid=uid)
+    if None in own["hand"]:
+        dest = dict(area="hand",idx=own["hand"].index(None))
+        if (command == dict(name="move",uid=uid,dir="RIGHT",to=dest)
+                and type(command["to"]["idx"]) is int):
+            return dict(kind="bench",uid=uid,to=dest)
+    return None
 
 
 def _prior(row, style, gd):
@@ -121,7 +171,7 @@ def observe(live, row):
         return
 
 
-def loss(live, view, uid, name, conflicts):
+def loss(live, view, uid, name, conflicts, *, direct=False):
     prior = getattr(live,"_formed_last",None)
     if not prior:
         return False
@@ -132,33 +182,68 @@ def loss(live, view, uid, name, conflicts):
                 or live.req.get("style")!=style["id"] or live.req.get("modeId")!=MODE
                 or live.req.get("commander")!=BAND or s.game!=prior[0]
                 or prior[1:3]!=(style["id"],s.stage_id) or prior[3]==row["commandId"]
-                or conflicts or live.command!={"name":"sell","uid":uid}
+                or conflicts or live.backend.turn!=(s.game,15)
                 or getattr(live,"_ready_attempt",None)==(s.game,15)
                 or live.req.get("finishLayoutOnly") or live.model_state!=view
                 or any(live.facts.get(k) for k in ("rewardVisible","rewardPending","equipmentReward",
                                                   "levelPreview","ending","upgradePending","mimic"))):
             return False
-        sale = _formed(view,style,live.gd,15,uid)
-        if not sale or sale[0]!=name:
+        action = _removal(live.command,view["self"],uid)
+        blocked = live.backend.benched
+        if not action or not isinstance(blocked,set) or any(type(i) is not int or i<=0 for i in blocked):
+            return False
+        loss = _formed(view,style,live.gd,15,uid,bench=action["kind"]=="bench",blocked=blocked)
+        if not loss or loss[0]!=name:
             return False
         hud = live.observed["self"]
         if (hud.get("canReady") is not True or hud.get("lp")!=view["self"]["lp"]
                 or hud.get("bandId") not in (None,BAND) or hud["shop"].get("levelPreview")):
             return False
-        for key,n in sale[1].items():
+        for key,n in loss[1].items():
             seen=[b for b in hud["bonds"] if b and b["bondId"]==key]
             if (len(seen)!=1 or seen[0].get("layerReadFailed") or type(seen[0]["layers"]) is not int
                     or seen[0]["layers"]!=n or seen[0].get("active") is False):
                 return False
-        return _margin(row)
+        return _margin(row, direct=direct)
     except INVALID:
         return False
 
 
-def _margin(row):
+def _margin(row, *, direct=False):
     left, reserve = row.get("timeLeftSec"), row.get("reserveSec")
     return (all(type(v) in (int,float) and isfinite(v) for v in (left,reserve))
-            and 26 <= reserve and reserve+7 <= left <= 215)
+            and 26 <= reserve < left <= 215 and (direct or reserve+7 <= left))
+
+
+def ready_only(row):
+    """The last seven seconds above reserve permit protection without layout."""
+    return _margin(row, direct=True) and not _margin(row)
+
+
+def _withdrawn(rows, view):
+    """Rebuild AlphaArk's same-turn hand exclusions from direct move receipts."""
+    from desktop_move_audit import _receipts, _MissingProof
+    hand = {p["uid"]:p["id"] for p in view["self"]["hand"] if p}
+    result = set()
+    for row in rows:
+        cmd = row.get("command") or {}
+        uid = cmd.get("uid")
+        if (row.get("round")!=15 or row.get("decision")!="prep" or row.get("decisionSource")
+                or cmd.get("name")!="move" or uid not in hand or (cmd.get("to") or {}).get("area")!="hand"):
+            continue
+        state = row["state"]
+        if (state["match"]["stageId"]!=view["match"]["stageId"] or state["config"]["modeId"]!=MODE
+                or state["self"]["bandId"]!=BAND or not row.get("commandId")
+                or _removal(cmd,state["self"],uid)!=row["alphaArk"]["action"]
+                or not any(p["uid"]==uid and p["id"]==hand[uid] for p in state["self"]["board"])):
+            continue
+        try:
+            move, = _receipts(row, True, False, False, False)
+        except (OSError, _MissingProof):
+            continue
+        if move.op=="bench":
+            result.add(uid)
+    return result
 
 
 def audit_loss(row, records, style, gd):
@@ -173,11 +258,14 @@ def audit_loss(row, records, style, gd):
         proof = _prior(previous[0][1],style,gd)
         summary = row["coreGuard"]
         uid = summary["uid"]
-        return bool(proof and row["round"]==15 and summary["reason"]=="finalFormationLoss"
-                    and proof==(style["id"],row["state"]["match"]["stageId"],row["priorFormationId"])
-                    and row["commandId"]!=proof[2] and _margin(row)
-                    and row["proposedCommand"]=={"name":"sell","uid":uid}
-                    and row["alphaArk"]["action"]=={"kind":"sell","uid":uid}
-                    and _formed(row["state"],style,gd,15,uid)[0]==summary["name"])
+        action = _removal(row["proposedCommand"],row["state"]["self"],uid)
+        if (not proof or row["round"]!=15 or summary["reason"]!="finalFormationLoss"
+                or proof!=(style["id"],row["state"]["match"]["stageId"],row["priorFormationId"])
+                or row["commandId"]==proof[2] or not _margin(row, direct=row["command"]=={"name":"ready"})
+                or not action or row["alphaArk"]["action"]!=action):
+            return False
+        blocked = _withdrawn(records[previous[0][0]+1:index], row["state"])
+        loss = _formed(row["state"],style,gd,15,uid,bench=action["kind"]=="bench",blocked=blocked)
+        return bool(loss and loss[0]==summary["name"])
     except INVALID:
         return False

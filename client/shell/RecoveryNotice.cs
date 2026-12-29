@@ -71,7 +71,38 @@ public partial class Shell
         "战术原生任务或点击已失败，禁止继续确认" or "战术倒计时起点或时限已变化，停止点击" or
         "战术整备起点、回合或待提交操作已变化，停止点击" or "战术点击任务、时限或次序不符" or
         "战术选项或对局已变化，停止点击" or "战术点击时钟异常" or "战术输入与已选目标不符";
+    static string ReadyInterruption(JsonObject row)
+    {
+        if(!row.ContainsKey("readyInterruption"))return "";
+        const string unclear="就绪输入和回合结果待核对。请查看游戏中的就绪状态和倒计时，勿重复点击。";
+        static bool Number(JsonObject o,string name,out int n){
+            n=0;return o[name] is JsonValue v&&v.TryGetValue<int>(out n);
+        }
+        if(row["readyInterruption"] is not JsonObject info||info.Count!=5||
+           !Number(info,"round",out var round)||round is <1 or >15||
+           !Number(row,"round",out var current)||current!=round||
+           !Number(info,"game",out var game)||game<0||
+           ReportText(info,"mode") is not ("mode_multi_funny" or "mode_multi_abyss")||
+           row.ContainsKey("modeId")&&ReportText(row,"modeId")!=ReportText(info,"mode")||
+           row["outcome"]!=null||row["recoveredAt"]!=null||ReportFlag(row,"exitUnconfirmed")||
+           row.ContainsKey("active")&&!Exited(row))return unclear;
+        var input=ReportText(info,"input");
+        var stage=ReportText(info,"stage");
+        var prefix=$"第 {round} 回合";
+        if(input=="not_requested"&&stage=="distinct_frame"&&
+            Number(row,"unverifiedDeployments",out var deploy)&&deploy==1&&!row.ContainsKey("unverifiedReady"))
+            return prefix+"未取得两张独立且一致的整备画面。本次未拖动手牌或请求就绪，请核对在场人数和倒计时。";
+        if(!Number(row,"unverifiedReady",out var count)||count!=1)return unclear;
+        return (input,stage) switch {
+            ("not_sent","aborted" or "before_task")=>prefix+"的就绪流程在点击前中止。请核对游戏中的回合、倒计时和就绪状态。",
+            ("sent","click")=>prefix+"已发出就绪点击，结果未确认。请检查确认框和战斗画面，勿重复点击。",
+            ("sent","confirm")=>prefix+"已发出就绪和确认点击，结果未确认。请核对战斗画面，勿重复点击。",
+            _=>unclear
+        };
+    }
     static string PreparationError(string message)=>message switch {
+        "付费刷新后余额和货格未变化，已阻止再次付费，请核对商店"=>
+            "上次刷新结果未确认，已拦住再次付费。请核对余额和新货格，勿重复刷新。",
         "已阻止重复点选未确认的商店卡牌"=>"已阻止重复选卡。请核对余额、手牌和确认框，勿重复购买。",
         "已发送手势，未核实同回合手牌移出、目标干员及场上人数"=>
             "已发送部署手势，结果未确认。请核对场上干员、空位和手牌，勿重复拖动。",
@@ -197,6 +228,9 @@ public partial class Shell
                 _=>("待核对","结算结果无法确认。"+review,false)
             };
         }
+        if(!stopping&&state=="error"&&mode=="joint"&&MatchesRun(s,session,device,mode,version,buildId)&&
+           ReadyInterruption(s) is {Length:>0} readyNotice)
+            return ("请接手",readyNotice,false);
         if(!stopping&&state=="error"&&mode=="joint"&&MatchesRun(s,session,device,mode,version,buildId)&&
            TacticError(reason))
             return ("战术待核对",reason+"。请核对本局选牌和确认结果，勿重复提交。",false);

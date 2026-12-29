@@ -179,6 +179,9 @@ class Report:
                 time.sleep(.02)
 
     def observe(self, row):
+        if self.doc.get("mode") == "joint":
+            from desktop_ready_failure import observe
+            observe(self.doc, row)
         self.supply_observation = None
         kind = row.get("decision")
         result = row.get("result") if isinstance(row.get("result"), dict) else {}
@@ -323,8 +326,13 @@ class Report:
             self.doc["shopReconciled"] = self.doc.get("shopReconciled", 0) + 1
             message = "棋盘、手牌和道具已核对，继续整备"
         elif kind == "deployment unverified":
-            message = ("部署未核实，等待复核棋盘，未重复拖动" if proof.get("guarded")
-                       else "部署前画面未核实，未拖动")
+            if row.get("readyRequested") is True:
+                message = "保留阵容后的就绪回执待核对，正在退出"
+            elif (self.doc.get("readyInterruption") or {}).get("stage") == "distinct_frame":
+                message = "未取得两张独立且一致的整备画面，未拖动或请求就绪"
+            else:
+                message = ("部署未核实，等待复核棋盘，未重复拖动" if proof.get("guarded")
+                           else "部署前画面未核实，未拖动")
         elif kind in messages:
             message = messages[kind]
         else:
@@ -784,6 +792,12 @@ class DesktopLive(PrepLink):
         super().io_phase_entry(entry, override)
 
     def log(self, row):
+        if row.get("decision") == "ready unverified":
+            from desktop_ready_failure import matches
+            failure = getattr(self, "_ready_failure", None)
+            if (failure and self.state.round == row.get("round") and
+                    matches(failure, self.state.game, row.get("round"), self.state.mode_id)):
+                row["readyFailure"] = dict(failure)
         if desktop_phase_watch.is_break(row):
             if row.get("decision") != "stop":
                 self._supply_attached = None
@@ -880,6 +894,9 @@ class DesktopLive(PrepLink):
         session.desktop_ready_limit = limit
         session.desktop_ready_deadline = deadline
         session.desktop_ready_proof = None
+        from desktop_ready_failure import Attempt
+        self._ready_failure = None
+        trace = session.desktop_ready_trace = Attempt(key[0], expected, mode)
         try:
             result = super().flow(action, screen_tasks=screen_tasks, **kw)
             self.guard.check()
@@ -920,12 +937,19 @@ class DesktopLive(PrepLink):
                 self.squad10.ready(self,expected)
             self._desktop_verified_ready = (self.state.game, self.state.mode_id, expected)
             return dict(result, readyProof=proof)
+        except Exception:
+            if (session.desktop_ready_trace is trace and self._ready_attempt == key
+                    and (self.state.game, self.state.round) == key and getattr(self.state,"mode_id",None) == mode):
+                self._ready_failure = trace.failure()
+            raise
         finally:
+            session.desktop_ready_trace = None
             session.desktop_ready_check = None
             session.desktop_expected_ready = session.desktop_ready_proof = None
             session.desktop_ready_deadline = session.desktop_ready_mode = session.desktop_ready_limit = None
 
     def ready_battle(self, replay_state, *, screen_tasks=None):
+        self._ready_failure = None
         self.guard.check()
         if self.a.multi:
             # Model "end" and a repeated move can reach Ready without the

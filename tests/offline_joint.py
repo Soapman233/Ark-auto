@@ -11,6 +11,8 @@ SUITES = {
     "alpha": ["Selection"],
     "move_integrity": ["MoveIntegrity"],
     "drag_geometry": ["DragGeometry"],
+    "ready_failure": ["ReadyFailureTests"],
+    "shop_preview": ["ShopPreviewTests"],
     "ready_dispatch": ["DispatchTests","NativeReadyStatusTests"],
     "facing_scan": ["FacingScope"],
     "full_hand": ["FullHandTests"],
@@ -141,6 +143,7 @@ SUITES = {
         "test_battle_wait_cannot_be_backfilled_by_later_ready",
         "test_new_ready_identity_on_both_devices_and_all_receipt_shapes",
         "test_no_input_recovery_needs_two_distinct_current_board_frames",
+        "test_duplicate_observation_must_be_bound_to_the_accepted_pair",
         "test_partial_active_control_not_counted",
         "test_ready_after_delay_checks_the_matching_recovery_branch",
         "test_ready_hud_budget_can_shorten_but_cannot_extend_the_deadline",
@@ -182,7 +185,7 @@ def main():
               "test_ark_standard_fit.StandardFit"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 639)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 652)
 
 
 if __name__ == "__main__":

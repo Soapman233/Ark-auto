@@ -25,7 +25,8 @@ import desktop_deployment_recovery as recovery
 import desktop_hud as hud
 from desktop_worker import Report
 
-CASES=("frozen","changedCount","clockRollback","wrongRound","wrongMode","scriptedSuccess")
+CASES=("frozen","changedCount","clockRollback","wrongRound","wrongMode","scriptedSuccess","delayedSuccess")
+SUCCESS=("scriptedSuccess","delayedSuccess")
 
 
 def replay_case(name,app,ctrl,resource,logs):
@@ -42,18 +43,29 @@ def replay_case(name,app,ctrl,resource,logs):
     rec._install(inner,app.guard.check,LayoutUnverified,SaleNotSent)
     app.catalog_dir=KIT/"data"
     app.slots=app.reader.slots
+    # Restore the archived MuMu request identity only. capture.connect is
+    # patched to fail and the native controller has no connection to a device.
+    app.req.update(token="127.0.0.1:16384")
     app.report=Report(OUT,dict(app.req,session="offline-skip-"+name))
     app.report.write=Mock()
     del app.log
     rows=[dict(decision="prep start",round=1,t=time())]
     observed=[]
+    original_deadline=app.prep_deadline()
+    timer=app.start_prep_timer
+    shifts=[]
+    def checked_timer(*args,**kwargs):
+        timer(*args,**kwargs)
+        shift=app.prep_deadline()-original_deadline
+        shifts.append(round(1000*shift,3))
+        assert shift<=0,shift
     read=hud.deployment_frame
     def inspect(*args,**kw):
         snap,view,band=read(*args,**kw)
         assert (snap["screen"],snap["prepSeconds"],snap["round"],band)==("preparation",20,1,"band_bonus")
         assert view["self"]["deployCount"]==1 and view["self"]["deployCap"]==8
         observed.append(deepcopy(snap))
-        if len(observed)==2 and name!="frozen":
+        if len(observed)==(3 if name=="delayedSuccess" else 2) and name!="frozen":
             # Only emulate a fresh capture ID. Never alter the original image.
             snap=dict(snap,frame="a"*64)
         return snap,view,band
@@ -61,7 +73,7 @@ def replay_case(name,app,ctrl,resource,logs):
     terminal=decode_frame(ROOT/".runtime/trial10"/("joint034-r3end.png" if name=="wrongRound" else "joint034-r1b.png"))
     class Monitor(flow.Frame):
         def rows(self,node,*args,**kw):
-            if node=="Screen.Mode" and ctrl.events and name=="scriptedSuccess":
+            if node=="Screen.Mode" and ctrl.events and name in SUCCESS:
                 # The archived R1 battle is standard, not ultimate. Only
                 # the positive control overrides its recognized label.
                 return [NS(text="终极模拟",score=.999)]
@@ -85,29 +97,47 @@ def replay_case(name,app,ctrl,resource,logs):
     started=perf_counter()
     reason=None
     with patch.object(hud,"deployment_frame",inspect),patch.object(flow,"Frame",Monitor), \
+         patch.object(app,"start_prep_timer",checked_timer), \
          patch.object(harness.Live,"log",lambda owner,row:rows.append(deepcopy(dict(row,t=time())))):
         try:
             assert inner.dispatch(app,"Live.Step",app.facts)=="Live.Yield"
         except RuntimeError as exc:
-            if name=="scriptedSuccess":
+            if name in SUCCESS:
                 raise
             reason=str(exc)
         assert app.tasker.screen_recognizers.desktop_wait_owner is None
         assert getattr(app.tasker.screen_recognizers,"desktop_unsent_ready",None) is None
     elapsed=round((perf_counter()-started)*1000,1)
-    assert len(observed)==2 and observed[0]["frame"]==observed[1]["frame"]
+    assert len(observed)==(3 if name in ("frozen","delayedSuccess") else 2), observed
+    assert len({o["frame"] for o in observed})==1
     assert app.state.actions==steps and frozen==app.track.to_screen(include_overflow=True)
     assert app.state.pending_action is None and set(app.state.dirty_areas)=={"board","hand"}
     assert app.report.doc["actions"]==0 and not app.report.doc.get("verifiedDeployments")
     assert not any(r.get("decision")=="prep" for r in rows)
+    failed = app.report.doc.get("readyInterruption")
+    if name in SUCCESS:
+        assert not failed
+    else:
+        expected = {"frozen": "not_requested", "changedCount": "not_sent", "clockRollback": "not_sent"}
+        assert failed and failed["input"]==expected.get(name,"sent"), (name,failed,rows[-1])
+        assert failed["round"]==1 and failed["mode"]=="mode_multi_abyss"
     sends=[v[0] for v in ctrl.events]
     if name in ("frozen","changedCount","clockRollback"):
         assert not sends,ctrl.events
     else:
         assert sends==["TouchDown","TouchUp"],ctrl.events
-    if name=="scriptedSuccess":
+    if name in SUCCESS:
         assert not reason and [r["decision"] for r in rows[1:]]==["starting battle","prep recovery"],rows
         assert _deployment_fallback(rows[-1]) and rows[-1]["result"]["ready"]["readyProof"]["clicks"]==1
+        report=rows[-1]["result"]
+        if name=="delayedSuccess":
+            assert report["recoverySource"]=="mumu_frostleaf_duplicate"
+            frames=report["recoveryFrames"]
+            assert [s["status"] for s in frames]==["verified","duplicate","verified"]
+            assert frames[0]["frame"]==frames[1]["frame"]!=frames[2]["frame"]
+            assert [c["frame"] for c in report["checks"]]==[frames[0]["frame"],frames[2]["frame"]]
+        else:
+            assert "recoveryFrames" not in report
         assert app.report.doc["keptRosterReady"]==1 and app.report.doc["timedReady"]==1
         assert app.report.doc["readyRounds"]==[1] and app.report.doc["minReadyMarginSec"]>0
         assert app.facts["screen"]=="battle" and app.state.prep_round is None
@@ -123,6 +153,17 @@ def replay_case(name,app,ctrl,resource,logs):
         assert rows[-1]["decision"]=="deployment unverified" and rows[-1]["moveProof"]["noInput"]
         assert not app.report.doc.get("keptRosterReady")
         app.io_battle.assert_not_called()
+        failed=rows[-1]
+        print(name,failed["recoveryStage"],failed["readyInput"],getattr(app,"_ready_failure",None),flush=True)
+        assert failed["readyTerminalVerified"] is False
+        if name=="frozen":
+            assert len(failed["recoveryChecks"])==1
+            assert [r["status"] for r in failed["recoveryFrames"]]==["verified","duplicate","duplicate"]
+            assert (failed["recoveryStage"],failed["readyInput"])==("distinct_frame","not_requested")
+        elif name in ("wrongMode","wrongRound"):
+            assert (failed["recoveryStage"],failed["readyInput"])==("ready_after_input","sent")
+        else:
+            assert (failed["recoveryStage"],failed["readyInput"])==("ready_before_input","not_sent")
         if name!="frozen":
             assert [r["decision"] for r in rows[1:]]==["ready unverified","deployment unverified"],rows
             assert len(rows[-1]["recoveryChecks"])==2
@@ -142,14 +183,15 @@ def replay_case(name,app,ctrl,resource,logs):
         else:
             raise AssertionError("Repeated Ready")
         assert ctrl.events==before
-    result=dict(case=name,elapsedMs=elapsed,rawHud=observed,offlineEvents=ctrl.events,
+    assert shifts and max(shifts)<=0
+    result=dict(case=name,elapsedMs=elapsed,rawHud=observed,deadlineShiftsMs=shifts,offlineEvents=ctrl.events,
                 outcome=reason or "synthetic continuation",rows=rows,deviceInputs=0,
                 dragCount=0,ledgerUnchanged=True,simulatedRoundTransition=app.io_battle.called)
     (OUT/(name+".json")).write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf8")
     print(name,sends,reason or "synthetic continuation",flush=True)
 
 
-def timed_refusal(pc=False, seconds=6, local=130., prior=None):
+def timed_refusal(pc=False, seconds=6, local=130., prior=None, reason="native_budget"):
     """Build the original exception through the real passive preflight path."""
     proof,cmd=fixture()
     proof.pop("noInput")
@@ -182,7 +224,7 @@ def timed_refusal(pc=False, seconds=6, local=130., prior=None):
     if prior is not None:
         check.hud(99.5,prior)
     check.hud(100.,seconds)
-    check.missed("native_budget",seconds)
+    check.missed(reason,seconds)
     nodes=[]
     for i,name in enumerate(guard._PASSIVE,1):
         action=NS(name=name,action_id=i,success=True,action=NS(value="DoNothing"))
@@ -195,6 +237,81 @@ def timed_refusal(pc=False, seconds=6, local=130., prior=None):
 
 
 class Rejection(unittest.TestCase):
+    def test_unpersisted_timer_is_anchored_before_hud_can_restart_it(self):
+        for persisted in (False, True):
+            live,error=timed_refusal(seconds=20,local=115.)
+            live.state.prep_expires_at=None
+            def arm(rnd, start, remaining):
+                self.assertEqual((rnd,start+remaining),(1,115.))
+                if persisted:
+                    live.state.prep_expires_at=1115.
+            live.start_prep_timer.side_effect=arm
+            with patch.object(recovery,"perf_counter",return_value=101.):
+                self.assertEqual(recovery._carry_deadline(live,error,(0,1),live.guard.check),persisted)
+            live.start_prep_timer.assert_called_once()
+
+    def test_only_this_request_can_describe_failed_ready_input(self):
+        live,_=timed_refusal()
+        live._ready_attempt=(0,1)
+        valid=dict(game=0,round=1,mode=MODE,input="sent",stage="click")
+        live._ready_failure=valid
+        def status(prior=None):
+            return recovery._ready_failure_input(live,(0,1),MODE,prior)
+        self.assertEqual(status(),"sent")
+        self.assertEqual(status(valid),"unknown")
+        for update in (dict(round=2),dict(mode="other"),dict(game=1),dict(game=False),
+                       dict(stage="aborted"),dict(input="not_sent")):
+            live._ready_failure={**valid,**update}
+            self.assertEqual(status(),"unknown")
+        live._ready_failure=dict(valid,input="not_sent",stage="aborted")
+        self.assertEqual(status(),"not_sent")
+        live._ready_attempt=(0,2)
+        self.assertEqual(status(),"unknown")
+
+    def test_duplicate_gets_at_most_one_new_observation_on_the_original_clock(self):
+        for case,reads in (("distinct",3),("duplicate",3),("reversed",3),("jump",3),
+                           ("changed",2),("conflict",2),("unsupported",2),("wrong_device",2),
+                           ("budget",2),("late",2),("overrun",3),("stopped",2),("different_turn",2)):
+            with self.subTest(case=case):
+                owner,error=timed_refusal(seconds=20,reason="source_duplicate")
+                owner.req["token"]="127.0.0.1:16384"
+                if case=="unsupported":
+                    owner.req.pop("token")
+                now=100.
+                counts=[]
+                def take(live,guard,*,unsent):
+                    nonlocal now
+                    self.assertTrue(unsent)
+                    counts.append(True)
+                    index=len(counts)
+                    now+=.3
+                    seconds=20
+                    if index==2:
+                        if case=="wrong_device": live.guard.pc=True
+                        if case=="budget": live.deadline=now+6
+                        if case=="stopped": live.stop_event=NS(is_set=lambda:True)
+                        if case=="late": now=104.1
+                        if case=="different_turn": live.state.round=2
+                        if case=="conflict": seconds=19
+                    if index==3:
+                        seconds={"reversed":21,"jump":11,"duplicate":20}.get(case,19)
+                        if case=="overrun": now=105.01
+                    live._observation=dict(frame=("a" if index<3 or case=="duplicate" else "b")*64,
+                                           prepSeconds=seconds)
+                    view=deepcopy(live.observed)
+                    if case=="changed" and index==2:
+                        view["self"]["funds"]+=1
+                    return view
+                checks=[]
+                with (patch.object(recovery,"_frame",take), patch.object(rec,"perf_counter",lambda:now),
+                      patch.object(recovery,"perf_counter",lambda:now)):
+                    view=recovery._verify_pair(owner,error,(0,1),owner.guard.check,checks)
+                self.assertEqual(len(counts),reads)
+                self.assertEqual(bool(view),case=="distinct")
+                self.assertEqual([v["frame"] for v in checks],
+                                 ["a"*64,"b"*64] if view else ["a"*64])
+                owner.ready_battle.assert_not_called()
+
     def test_late_six_and_earlier_poll_expire_before_recovery_reads(self):
         for pc in (True,False):
             for seconds,prior,now,expected in ((6,None,100.65,106.), (7,7,100.5,106.5)):
@@ -281,7 +398,7 @@ if __name__=="__main__":
         for name in CASES:
             subprocess.run([sys.executable,"-B","-X","utf8",str(target),"--case",name],check=True)
         result=dict(offline=True,deviceInputs=0,verifiedLive=False,
-            setup="Actual R1 static HUD. First duplicate test has no substitutions. Other cases script a fresh second frame digest. The positive control also scripts the post-click mode on a different match's R1 battle. The wait loop is intercepted after dispatch.",
+            setup="Actual R1 static HUD. Frozen test has no substitutions. Others script a different second (or delayed third) digest. Positive controls also script the post-click mode on a different match's R1 battle. The wait loop is intercepted after dispatch.",
             cases=[json.loads((OUT/(n+".json")).read_bytes()) for n in CASES])
         (OUT/"recovery.json").write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf8")
     elif sys.argv[1:2]==["--case"] and sys.argv[2] in CASES:

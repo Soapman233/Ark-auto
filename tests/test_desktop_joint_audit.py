@@ -799,6 +799,33 @@ class AuditTests(unittest.TestCase):
             (START+28,"Motion.Deploy","Custom",False), (START+28.1,"Prep.Move","Custom",False)]
         return s
 
+    def test_duplicate_observation_must_be_bound_to_the_accepted_pair(self):
+        from desktop_joint_audit import _deployment_fallback
+        for i, mutate in enumerate((
+            lambda r:r["recoveryFrames"][1].update(atMs=149),
+            lambda r:r["recoveryFrames"][1].update(atMs=451),
+            lambda r:r["recoveryFrames"][0].update(atMs=False),
+            lambda r:r["recoveryFrames"][1].update(seconds=37),
+            lambda r:r["recoveryFrames"][1].update(frame="2"*64),
+            lambda r:r["recoveryFrames"][2].update(status="duplicate"),
+            lambda r:r["recoveryFrames"][2].update(accepted=True),
+            lambda r:r.pop("recoverySource"), lambda r:r.pop("recoveryFrames"),
+            lambda r:r.update(recoverySource="foreign"),
+            lambda r:r["moveProof"]["noInput"].update(reason="source_unresolved"),
+            lambda r:r["moveProof"]["noInput"].update(commandId="e"*32))):
+            with self.subTest(i=i):
+                row = self.unsent("duplicate-case-"+str(i)).rows[4]
+                r = row["result"]
+                r["cause"] = r["moveProof"]["noInput"]["reason"] = "source_duplicate"
+                r["checks"][1]["atMs"] = 600
+                frames = [dict(atMs=c["atMs"], seconds=c["seconds"], frame=c["frame"],
+                               status="verified") for c in r["checks"]]
+                frames.insert(1, dict(frames[0], status="duplicate", atMs=300))
+                r.update(recoverySource="mumu_frostleaf_duplicate", recoveryFrames=frames)
+                self.assertTrue(_deployment_fallback(row))
+                mutate(r)
+                self.assertFalse(_deployment_fallback(row))
+
     def test_no_input_recovery_needs_two_distinct_current_board_frames(self):
         for i, mutation in enumerate((
             lambda v:v.update(continuation="redecide"),lambda v:v.update(inputReplayed=True),

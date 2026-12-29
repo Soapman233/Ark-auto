@@ -100,7 +100,7 @@ def sample(seconds=30, op="buy", *, index=0, rnd=9, view=None):
 
 class PaidRefreshTests(unittest.TestCase):
     """Exercise the production decision chain with an in-memory shop endpoint."""
-    def submitted(self, price=1, seconds=75):
+    def submitted(self, price=1, seconds=75, *, alter=None, disputed=False):
         from desktop_shop_recovery import ShopRecovery
         from desktop_resolution import JointClock
 
@@ -111,6 +111,8 @@ class PaidRefreshTests(unittest.TestCase):
                 self.sent+=1
             def io_read(self, entry):
                 self.observed=self.frames.pop(0)
+                if not self.frames and self.after_read:
+                    self.after_read(self)
 
         class Trial(DesktopLive, ShopRecovery, _Recorded, Store):
             __init__=Replay.__init__
@@ -124,11 +126,16 @@ class PaidRefreshTests(unittest.TestCase):
         v["self"]["shop"].update(level=2,refreshPrice=price,slots=slots)
         t=Trial(v, seconds,dict(ok=True,count=4,action=dict(kind="refresh")))
         t.clock=JointClock()
-        t.sent,t.stop_event=0,None
+        t.sent,t.stop_event,t.after_read=0,None,None
         t.state.actions,t.state.shop_level=0,2
         t.facts.update(previous="Prep.ShopNext",multi=True)
         self.assertEqual(t.select(),"refresh")
         t.row.update(commandId="a"*32,round=6,decision="prep",actionId=t.action)
+        if alter:
+            for view in (t.observed, t.model_state):
+                alter(view["self"])
+        if disputed:
+            t._unconfirmed_card=(0,6,2,0,"chess_char_1_06_a",1)
         with patch("desktop_shop_window.perf_counter",return_value=0):
             t.io_refresh()
         before=dict(round=6,level=2,funds=8)
@@ -192,6 +199,102 @@ class PaidRefreshTests(unittest.TestCase):
                 if scenario=="nextRound":t.state.round=7
                 self.read(t,fresh)
                 t._check_repeat_refresh()
+
+    def blocked(self,t):
+        with self.assertRaisesRegex(RuntimeError,"阻止再次付费"):
+            t._check_repeat_refresh()
+        t.row.update(commandId="b"*32)
+        with self.assertRaisesRegex(RuntimeError,"阻止再次付费"):
+            t.io_refresh()
+        self.assertEqual((t.sent,t.state.actions),(1,1))
+
+    def test_unknown_before_never_loses_the_pending_cost(self):
+        for alter in (lambda own:own.update(funds=None),
+                      lambda own:own["shop"].update(refreshPrice=None),
+                      lambda own:own["shop"]["slots"].__setitem__(2,None),
+                      lambda own:own["shop"]["slots"][2].update(price=None),
+                      lambda own:own["shop"]["slots"][2].update(price=0),
+                      lambda own:own["shop"].update(slots=[dict(sold=True)]*5)):
+            with self.subTest(alter=alter):
+                t=self.submitted(alter=alter)
+                self.assertIsNotNone(t._previous_paid)
+                self.read(t,deepcopy(t.observed),deepcopy(t.observed))
+                self.blocked(t)
+
+    def test_unknown_after_cannot_prove_change_even_on_recheck(self):
+        for alter in (lambda own:own.update(funds=None),
+                      lambda own:own.update(funds=9),
+                      lambda own:own.update(funds=6),
+                      lambda own:own["shop"].update(refreshPrice=None),
+                      lambda own:own["shop"]["slots"].pop(),
+                      lambda own:own["shop"]["slots"].__setitem__(2,None),
+                      lambda own:own["shop"]["slots"][2].update(price=0),
+                      lambda own:own["shop"]["slots"][2].update(price=None)):
+            with self.subTest(alter=alter):
+                t=self.submitted()
+                changed=deepcopy(t.observed)
+                changed["self"]["shop"]["slots"][1]["id"]="chess_char_1_06_a"
+                alter(changed["self"])
+                self.read(t,deepcopy(t.observed),changed)
+                self.blocked(t)
+
+    def test_unknown_or_conflicting_model_after_debit_blocks_dispatch(self):
+        for side in ("observed","model_state"):
+            for field in ("slot","cash","quote","self.funds","self.shop.slots","self.shop.refreshPrice"):
+                with self.subTest(side=side,field=field):
+                    t=self.submitted()
+                    changed=deepcopy(t.observed)
+                    changed["self"]["funds"]=7
+                    self.read(t,changed)
+                    self.assertEqual(t.select(),"refresh")
+                    own=getattr(t,side)["self"]
+                    if field=="slot":
+                        own["shop"]["slots"][1]=None
+                    elif field=="cash":
+                        own["funds"]=None
+                    elif field=="quote":
+                        own["shop"]["slots"][1]["price"]=2
+                    else:
+                        getattr(t,side)["unread"]=[field]
+                    self.blocked(t)
+
+    def test_only_shorter_valid_deadline_survives_independent_read(self):
+        for deadline in (74.4,75,75.01,0,float("inf"),float("nan"),None,True):
+            with self.subTest(deadline=deadline):
+                t=self.submitted()
+                changed=deepcopy(t.observed)
+                changed["self"]["funds"]=7
+                t.after_read=lambda live:setattr(live.state,"_deadline",deadline)
+                if deadline in (74.4,75):
+                    self.read(t,deepcopy(t.observed),changed)
+                    self.assertEqual(t.prep_deadline(),deadline)
+                    t._check_repeat_refresh()
+                else:
+                    with self.assertRaisesRegex(RuntimeError,"重读期间"):
+                        self.read(t,deepcopy(t.observed),changed)
+                self.assertEqual(t.sent,1)
+
+    def test_only_strict_refresh_proof_releases_disputed_card(self):
+        for case in ("unknownBefore","partialAfter","debitOnly","newRackOnly","verified"):
+            with self.subTest(case=case):
+                unknown=lambda own:own["shop"]["slots"].__setitem__(2,None)
+                t=self.submitted(disputed=True,alter=unknown if case=="unknownBefore" else None)
+                t.log=Mock()
+                after=deepcopy(t.observed)
+                if case!="newRackOnly":
+                    after["self"]["funds"]=7
+                if case!="debitOnly":
+                    after["self"]["shop"]["slots"][1]["id"]="chess_char_1_06_a"
+                if case=="partialAfter":
+                    unknown(after["self"])
+                if case in ("unknownBefore","partialAfter"):
+                    self.read(t,deepcopy(t.observed),after)
+                    self.blocked(t)
+                else:
+                    self.read(t,after)
+                    t._check_repeat_refresh()
+                self.assertEqual(t._unconfirmed_card is None,case=="verified")
+                self.assertEqual(t.log.call_count,int(case=="verified"))
 
 
 class EconomyTests(unittest.TestCase):

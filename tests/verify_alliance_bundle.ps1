@@ -1,9 +1,9 @@
 # Validate the exact single-file release using an isolated offline extraction.
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$name='ArkAuto-Joint086-Alliance13-win-x64'
+$name='ArkAuto-Joint087-Alliance13-win-x64'
 $exe="$root/dist/$name.exe"
-$replaysDir="$root/runs/desktop/assessment086"
+$replaysDir="$root/runs/desktop/assessment087"
 $output="$replaysDir/bundle"
 $null=New-Item -ItemType Directory -Path $output -Force
 $check=New-Item -ItemType Directory -Path "$root/.runtime/verify-alliance-$([guid]::NewGuid().ToString('N'))"
@@ -51,9 +51,9 @@ try {
         $modules.Name -notcontains 'desktop_final_guard.py' -or
         $modules.Name -notcontains 'desktop_reverse.py' -or
         $modules.Name -notcontains 'desktop_tactic_clock.py' -or
-        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.8.6') {throw 'Wrong build or missing recovery module'}
+        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.8.7') {throw 'Wrong build or missing recovery module'}
     foreach ($module in 'control','supply_capture','supply_review','supply_scene','shop_gate','shop_window','shop_field','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
-                        'ready_dispatch','tactic_dispatch','round_order','obstruction','task_stop','replacement','spectator','policy_receipt','stop_channel','sale_guard',
+                        'ready_dispatch','ready_failure','tactic_dispatch','round_order','obstruction','task_stop','replacement','spectator','policy_receipt','stop_channel','sale_guard',
                         'mumu_supply_view','mumu_supply_policy','phase_watch') {
         if ($modules.Name -notcontains "desktop_$module.py") {throw "Missing desktop_$module.py"}
     }
@@ -109,7 +109,7 @@ try {
         'source_review','source_review --frames',
         'ready_stall','ready_stall --frames','wait_clock','prep_cache','prep_cache --replay','ready_identity','empty_ready','recovery','recovery --frames','hud',
         'alliance','alliance --policy','frostleaf','frostleaf --frames','briefing','briefing --pool','squad','squad --policy',
-        'core_guard','formation_guard','ready','clock','candidates','joint','reward','economy PaidRefreshTests','alliance --holdout'
+        'core_guard','formation_guard','ready','ready_failure','shop_preview','clock','candidates','joint','reward','economy PaidRefreshTests','alliance --holdout'
     )
     foreach ($test in $tests) {
         $case,$flag=$test.Split(' ')
@@ -321,7 +321,10 @@ try {
     $field=Get-Content "$output/first-field/bundle.json" -Raw -Encoding utf8|ConvertFrom-Json
     $continued=@($recovery.cases |Where-Object simulatedRoundTransition)
     if (!$recovery.offline -or $recovery.verifiedLive -or $recovery.deviceInputs -ne 0 -or
-        $recovery.cases.Count -ne 6 -or $continued.Count -ne 1 -or $continued[0].case -ne 'scriptedSuccess' -or
+        $recovery.cases.Count -ne 7 -or $continued.Count -ne 2 -or $continued[0].case -ne 'scriptedSuccess' -or
+        $continued[1].case -ne 'delayedSuccess' -or $continued[1].rawHud.Count -ne 3 -or
+        $continued[1].rows[-1].result.recoverySource -ne 'mumu_frostleaf_duplicate' -or
+        ($continued[1].rows[-1].result.recoveryFrames.status -join ',') -ne 'verified,duplicate,verified' -or
         @($recovery.cases |Where-Object {$_.dragCount -ne 0 -or !$_.ledgerUnchanged -or $_.deviceInputs -ne 0}).Count -or
         !$move.offline -or $move.realLiveTest -or $move.deviceInputs -ne 0 -or @($move.trials.psobject.Properties).Count -ne 6 -or
         $move.trials.nativeBudget.proof.noInput.reason -ne 'native_budget' -or

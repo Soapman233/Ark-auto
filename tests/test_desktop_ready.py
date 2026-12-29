@@ -17,6 +17,71 @@ from desktop_worker import DesktopLive, Report
 
 
 class ReadyTests(unittest.TestCase):
+    def battle(self):
+        key, signal = "Round.Number", "Battle.InProgress"
+        raw = dict(text="回合3", score=.99, box=[443, 21, 74, 24])
+        child = NS(name=key, algorithm="OCR", reco_id=32, hit=True, filtered_results=[NS(**raw)],
+                   raw_detail=dict(all=[raw], filtered=[raw], best=raw))
+        detail = dict(name=key, algorithm="OCR", reco_id=32, detail=child.raw_detail)
+        result = NS(name=signal, hit=True, algorithm="And", raw_detail=[{}, detail],
+                    best_result=NS(sub_results=[NS(hit=True), child]))
+        config = dict(recognition=dict(type="And", param=dict(all_of=[{}, key])))
+        ctx = NS(get_node_data=lambda _: config)
+        frame = NS(context=ctx, results={signal: result}, hit=lambda name: name == signal,
+                   _ladder_vision=NS(matches=lambda f: f is frame))
+        return frame, child, config
+
+    def test_native_battle_round_reuses_only_current_child(self):
+        frame, child, _ = self.battle()
+        frame.text = Mock(side_effect=lambda key: frame.results[key].filtered_results[0].text)
+        flow = NS(Frame=lambda *a: frame, integer=lambda text, _: int(text[2:]))
+        proof = ready.observe_boundary(flow, frame.context, NS(image=None), 3)
+        self.assertEqual(proof, dict(round=3, signal="Battle.InProgress"))
+        frame.text.assert_called_once_with("Round.Number")
+        self.assertIs(frame.results["Round.Number"], child)
+        other, _, _ = self.battle()
+        self.assertNotIn("Round.Number", other.results)
+
+    def test_untrusted_battle_falls_back_to_round_read(self):
+        for case in ("no-hook", "changed", "config", "inline", "identity", "duplicate", "conflict",
+                     "weak", "nan", "wrong", "existing", "incomplete", "detail"):
+            with self.subTest(case=case):
+                frame, child, config = self.battle()
+                parent = frame.results["Battle.InProgress"]
+                if case == "no-hook":
+                    del frame._ladder_vision
+                elif case == "changed":
+                    frame._ladder_vision.matches = lambda _: False
+                elif case == "config":
+                    config.clear()
+                elif case == "inline":
+                    config["recognition"]["param"]["all_of"][1] = dict(sub_name="Round.Number")
+                elif case == "identity":
+                    child.reco_id += 1
+                elif case == "duplicate":
+                    child.filtered_results *= 2
+                elif case == "conflict":
+                    child.raw_detail["all"] = []
+                elif case == "weak":
+                    child.filtered_results[0].score = child.raw_detail["best"]["score"] = .94
+                elif case == "nan":
+                    child.raw_detail["best"]["score"] = float("nan")
+                elif case == "wrong":
+                    child.filtered_results[0].text = child.raw_detail["best"]["text"] = "回合4"
+                elif case == "existing":
+                    frame.results["Round.Number"] = object()
+                elif case == "incomplete":
+                    parent.best_result.sub_results[0].hit = False
+                elif case == "detail":
+                    parent.raw_detail[-1]["detail"] = {}
+                previous = frame.results.copy()
+                frame.text = Mock(return_value="回合4")
+                flow = NS(Frame=lambda *a: frame, integer=lambda text, _: int(text[2:]))
+                with self.assertRaisesRegex(RuntimeError, "回合不一致"):
+                    ready.observe_boundary(flow, frame.context, NS(image=None), 3)
+                frame.text.assert_called_once_with("Round.Number")
+                self.assertEqual(frame.results, previous)
+
     def test_leader_only_when_recent_and_active(self):
         frame = NS(hit=lambda k:k=="Battle.LeaderActive", text=lambda n:"")
         flow = NS(Frame=lambda *a:frame, integer=lambda *a:None)

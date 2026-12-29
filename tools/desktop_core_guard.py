@@ -383,8 +383,8 @@ def _joint_skillful_pair(live, own, uid, active, available_hand):
 
 
 def _formed(style, board, chess, bonds):
-    # Mirror the 11 non-layout predicates in preset-formation.mjs. This
-    # narrow guard requires an empty reserve, even for the vision roster.
+    # Mirror the 11 non-layout predicates in preset-formation.mjs. The
+    # caller includes the hand in the membership list for vision.
     def on(bond, count=0):
         b = bonds.get(bond)
         return b and b["active"] is True and b["count"] >= count
@@ -418,13 +418,17 @@ def _formed(style, board, chess, bonds):
 
 
 def _joint_loss(live, own, uid, name, conflicts):
-    """Only stop a late, otherwise irreversible sale of a formed roster.
+    """Only stop a late, otherwise irreversible removal from a formed roster.
 
-    No spare pieces, open slots, bench transfers or inferred alternatives.
+    No spare pieces, open slots or inferred alternatives. AlphaArk excludes
+    the withdrawn UID from fielding for the rest of this preparation.
     The common end/ready checks and receipt path are still mandatory.
     """
     from harness.core.bond_derive import can_derive_bonds, derive_bonds
-    if (not live.a.multi or live.command.get("name")!="sell" or conflicts
+    bench = live.command.get("name") == "move"
+    if (not live.a.multi or conflicts
+            or (bench and live.command != dict(name="move",uid=uid,dir="RIGHT",to=dict(area="hand",idx=0)))
+            or (not bench and live.command != dict(name="sell",uid=uid))
             or live.gd.mode_id!=live.state.mode_id or not 10<=live.state.round<=15
             or type(own["funds"]) is not int or not 0<=own["funds"]<=2
             or any(own["hand"]) or any(own["temp"]) or not name):
@@ -435,9 +439,9 @@ def _joint_loss(live, own, uid, name, conflicts):
             or sum(_name(chess,p)==name for p in board)!=1
             or not any(p.get("uid")==uid and _name(chess,p)==name for p in board)):
         return
-    def active(cards):
-        return {b["bondId"]: b for b in derive_bonds(cards, live.gd, own["hand"]) if b["active"]}
-    before=active(board)
+    def active(cards, hand):
+        return {b["bondId"]: b for b in derive_bonds(cards, live.gd, hand) if b["active"]}
+    before=active(board,own["hand"])
     seen=[b for b in own["bonds"] if b and b.get("active")]
     if (len(seen)!=len(before) or any(b.get("layerReadFailed") or b.get("active") is not True
             or type(b.get("count")) is not int or type(b.get("tier")) is not int for b in seen)
@@ -449,7 +453,9 @@ def _joint_loss(live, own, uid, name, conflicts):
             or not _formed(live.style,board,chess,before)):
         return
     rest=[p for p in board if p["uid"]!=uid]
-    if not _formed(live.style,rest,chess,active(rest)):
+    reserve = [p for p in board if p["uid"] == uid] if bench else []
+    members = rest + reserve if live.style["id"] == "vision" else rest
+    if not _formed(live.style,members,chess,active(rest,reserve)):
         # A required bond may depend on a member outside the named core.
         # Apply exactly the same no-spares and unchanged-roster checks.
         return "jointFormationLoss" if name in live.style["core"] else "jointBondLoss"
@@ -787,14 +793,16 @@ def protect_core(live, *, conflicts=None):
             conflicts = _current_conflicts(live, view, conflicts)
         name = _name(live.gd.raw["chess"], target[0])
         reason = _loss(live, own, uid, name, conflicts)
-        if not reason and rnd == 15 and not bench and live.req["mode"] == "joint":
-            from desktop_final_guard import loss
-            if loss(live, view, uid, name, conflicts):
+        direct = False
+        if not reason and rnd == 15 and live.req["mode"] == "joint":
+            from desktop_final_guard import loss, ready_only
+            direct = ready_only(row)
+            if loss(live, view, uid, name, conflicts, direct=direct):
                 reason = "finalFormationLoss"
         if not reason:
             return False
         _require(live.a.multi == (live.req["mode"] == "joint"), "对局模式变化")
-        force_ready = _prior_guard(live, rnd) or getattr(live, "facing_pending", False)
+        force_ready = _prior_guard(live, rnd) or direct or getattr(live, "facing_pending", False)
         code, replacement = _finish(live, view, uid, bench=bench, force_ready=force_ready)
     except (_Ineligible, KeyError, IndexError, AttributeError, TypeError, StopIteration):
         return False

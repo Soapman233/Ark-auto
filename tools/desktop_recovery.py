@@ -731,9 +731,15 @@ def _install_ready(flow, guard):
         prompt_used = False
         nested_marker = None
         dispatch = None
+        diagnostic = None
         if joint:
             import desktop_ready
             import desktop_ready_dispatch as inputs
+            from desktop_ready_failure import Attempt
+            trace = getattr(session, "desktop_ready_trace", None)
+            if type(trace) is Attempt:
+                diagnostic = trace
+                diagnostic.enter(expected, mode)
             if session.desktop_expected_ready != expected:
                 raise RuntimeError("多人就绪请求回合不符")
             leader = getattr(nav, "boss_timing", None)
@@ -981,7 +987,12 @@ def _install_ready(flow, guard):
         try:
             if joint:
                 with inputs.watch(tasker, lambda: before_input(3), perf_counter) as dispatch:
+                    if diagnostic is not None:
+                        diagnostic.dispatch = dispatch
+                        diagnostic.started = True
                     result = task(tasker, entry, options)
+                    if diagnostic is not None:
+                        diagnostic.result = result
             else:
                 result = task(tasker, entry, options)
             if rejected is not None:

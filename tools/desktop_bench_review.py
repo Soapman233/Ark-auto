@@ -23,6 +23,21 @@ def eligible(mode, ident, rnd):
             or (ident == FROSTLEAF and mode == "mode_multi_abyss" and type(rnd) is int and rnd == 1))
 
 
+def duplicate_recovery_source(request, proof):
+    """Classify the verified MuMu opening only. Never grants a drag or Ready."""
+    return (isinstance(request, dict) and isinstance(proof, dict)
+            and request.get("mode") == "joint" and request.get("device") == "adb"
+            and request.get("token") == "127.0.0.1:16384"
+            and proof.get("id") == FROSTLEAF
+            and request.get("modeId") == proof.get("modeId")
+            and eligible(proof.get("modeId"), proof["id"], proof.get("round"))
+            and proof.get("stage") == "act3autochess_m12"
+            and request.get("stageId") in (None, proof["stage"])
+            and proof.get("guarded") is False and proof.get("gesture") is False
+            and isinstance(proof.get("noInput"), dict)
+            and proof["noInput"].get("reason") == "source_duplicate")
+
+
 def _score(value):
     return type(value) in (float, int) and 0 <= value <= 1 and isfinite(value)
 
