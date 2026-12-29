@@ -1664,7 +1664,11 @@ class AuditTests(unittest.TestCase):
                 lambda s: s.rows.pop())):
             s = self.example(str(i))
             change(s)
-            self.assertFalse(s.run()["accepted"], i)
+            report = s.run()
+            self.assertFalse(report["accepted"], i)
+            if i == 3:
+                self.assertEqual([r["round"] for r in report["rounds"] if r["prepCutoffs"]], [1])
+                self.assertEqual(sum(r["prepCutoffs"] for r in report["rounds"]), report["cutoffs"])
 
     def test_partial_active_control_not_counted(self):
         s = self.example()

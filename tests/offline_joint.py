@@ -12,6 +12,7 @@ SUITES = {
     "move_integrity": ["MoveIntegrity"],
     "drag_geometry": ["DragGeometry"],
     "ready_dispatch": ["DispatchTests"],
+    "facing_scan": ["FacingScope"],
     "full_hand": ["FullHandTests"],
     "task_stop": ["TaskStopTests"],
     "round_order": ["RoundOrderTests"],
@@ -172,7 +173,7 @@ def main():
               "test_ark_standard_fit.StandardFit"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 581)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 587)
 
 
 if __name__ == "__main__":

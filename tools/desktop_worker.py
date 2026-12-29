@@ -1278,7 +1278,7 @@ def launch(req, report, guard):
     report.write("starting", "正在加载 " + desktop_alpha.label(model) + " 和画面识别")
     from harness import live
     from harness.core.modes import MULTI_MODES
-    from desktop_fastview import FastView, joint_hand_scan
+    from desktop_fastview import FastView, joint_hand_scan, joint_facing_scan
     from desktop_facing import FacingGuard
     from desktop_move_guard import MoveGuard
     from desktop_shop_recovery import ShopRecovery
@@ -1326,7 +1326,9 @@ def launch(req, report, guard):
             from desktop_text import joint_observations
             samples=joint_observations()
         with desktop_alpha.bind(live, KIT, model, report), samples, \
+                joint_facing_scan(req["mode"]=="joint" and guard.pc) as fast_facing, \
                 joint_hand_scan(req["mode"]=="joint" and not guard.pc) as fast_hand:
+            report.doc["fastFacingScan"] = fast_facing
             report.doc["fastHandScan"] = fast_hand
             live.main(live_type=Session, launch=options, stop_event=guard.event)
     finally:

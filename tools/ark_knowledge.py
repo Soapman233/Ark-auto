@@ -283,6 +283,29 @@ def build():
         fact('多人 核心 卖出 拆阵 雪猎 谢拉格 保护',
              '合成阵容中，角峰、初雪、雪猎恰好维持谢拉格时，卖雪猎可能拆阵。有其他异名成员且卖后仍成型时可保留原选。'
              '两批 192 个售位中拦下 113 个拆阵动作，另外 79 个未误拦。仅核验特定后期条件。',sweep)
+    placement=ROOT/'runs/desktop/assessment083/field-audit/verified.json'
+    if placement.is_file():
+        assert checksum(placement)=='284e849c074df96432579b99ad07a88ca099a236cfd8dd35731498ef64e5f442'
+        review=get(placement)
+        assert review['strict'] and review['compared']==108 and not review['sourceDrift']
+        held=review['cohorts']['unseen']
+        assert [[held[arm][k] for k in ('win','hidden','alive','formed')]
+                for arm in ('baseline','candidate')]==[[35,14,52,0],[36,15,51,0]]
+        assert [review['receipts'][k] for k in ('receipt','immediateActive','saleThenAbsent')]==[11,0,10]
+        fact('多人 终极模拟 二本谢叙 角峰 谢拉格 部署 第三人 保留',
+             '免费改选后优先部署，108 对中 11 张均上场，未立即激活谢拉格，10 张随后售出。'
+             '64 对新开局仅 4 对触发，主线 35→36、隐藏战 14→15、本席存活 52→51、成型均为 0。'
+             '下一步先核对第三名异名成员的抓取、保留和部署空间。保留原策略。',placement)
+    negatives=ROOT/'runs/vision/joint083/supply/public-recipe.json'
+    if negatives.is_file():
+        assert checksum(negatives)=='6f05cef7a63d3141a9c26e437f8f4ba1ff3e54604029730933829b27ba79c135'
+        study=get(negatives)
+        assert study['modelEqual'] and not study['deployable'] and len(study['holdout']['added'])==37
+        assert study['holdout']['transitions']=={'unknown->other':28,'other->other':33}
+        assert len(study['originalInSample']['regressions'])==1
+        fact('多人 道具补给 机密商店 本人 录像 识别 复训',
+             '含本人提示或确认按钮的机密商店画面也可能与道具补给相似。37 张拒识负例复训后，'
+             '独立作者负例从 33/61 提至 61/61，但原有战术页新增一次拒识。缺少独立标准补给本人正例，仍需人工处理。',negatives)
     lessons=[]
     skills={s['id'] for s in ops['skills']}
     for s in ops['skills']:

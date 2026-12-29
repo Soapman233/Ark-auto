@@ -25,6 +25,8 @@ class ReadyTests(unittest.TestCase):
             return ready.observe_boundary(flow, None, NS(image=None), rnd, leader=leader, elapsed=elapsed)
         self.assertEqual(read(.71)["roundSource"], "leaderTransition")
         self.assertIsNone(read(None))
+        for invalid in (0, .0004, False, True, float("nan")):
+            self.assertIsNone(read(invalid))
         self.assertIsNone(read(2.6))
         self.assertIsNone(read(.71, 15))
         self.assertIsNone(read(.71, 10))

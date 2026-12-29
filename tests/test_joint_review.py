@@ -166,6 +166,42 @@ class JointReview(unittest.TestCase):
         with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool):
             self.check_current_review("v0.8.2")
 
+    def test_083_shared_short_suffix_allows_only_distinct_launches(self):
+        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
+        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
+                patch.object(sys.modules[__name__], "NAMES", names):
+            self.check_current_review("v0.8.3")
+
+    def check_083_launches(self, root, version, build):
+        first = json.loads((root/NAMES[0]/"request.json").read_bytes())["runId"]
+        middle = root/NAMES[1]
+        files = [middle/name for name in ("request.json","status.json","worker-exit.json")]
+        original = {p:p.read_bytes() for p in files}
+        for p in files:
+            doc = json.loads(original[p])
+            self.assertEqual(doc["runId"][:6],first[:6])
+            self.assertNotEqual(doc["runId"],first)
+            p.write_text(json.dumps(dict(doc,runId=first)),encoding="utf8")
+        result = progress.assess(root,version,build,check_entry=True)
+        self.assertEqual(result["lastSessions"],NAMES[2:])
+        self.assertEqual(result["verifiedWins"],2)
+        self.assertIn("reusedRun",result["failures"][0]["flags"])
+        for p in files:
+            p.write_bytes(original[p])
+        with TemporaryDirectory(dir=root) as folder:
+            extra = root/"20261226-013000-00ffff"
+            Path(folder).rename(extra)
+            try:
+                for mode in ("training","solo"):
+                    (extra/"request.json").write_text(
+                        '{"mode":"joint","mode":"'+mode+'"}',encoding="utf8")
+                    result = progress.assess(root,version,build,check_entry=True)
+                    self.assertEqual(result["unreadable"],[extra.name])
+                    self.assertEqual(result["current"],0)
+                    self.assertFalse(result["reviewCandidate"])
+            finally:
+                extra.rename(folder)
+
     def test_082_tactic_projection_preserves_types(self):
         import desktop_joint_audit as audit
         import test_desktop_tactic_dispatch as dispatch
@@ -471,7 +507,8 @@ class JointReview(unittest.TestCase):
                 result = progress.assess(root,version,build,check_entry=True)
                 self.assertEqual(result["lastSessions"], NAMES[2:])
                 self.assertFalse(result["reviewCandidate"])
-                self.assertIn("workerExit",result["failures"][0]["flags"])
+                reused = changed == files and value == ids[0] and ids[0][:6] == run_id[:6]
+                self.assertIn("reusedRun" if reused else "workerExit",result["failures"][0]["flags"])
                 for key in changed:
                     (folder/key).write_text(json.dumps(originals[key]),encoding="utf8")
         self.assertTrue(progress.assess(root,version,build,check_entry=True)["reviewCandidate"])
@@ -555,6 +592,8 @@ class JointReview(unittest.TestCase):
             clean = progress.assess(root, version, build, check_entry=True)
             self.assertTrue(clean["reviewCandidate"], clean)
             self.assertEqual(clean["readySummary"]["leastMargin"]["marginSec"], 2.5)
+            if release >= (0, 8, 3):
+                self.check_083_launches(root, version, build)
             if release >= (0, 8, 2):
                 self.check_082_origin(root, version, build)
                 self.check_082_run_id(root, version, build)

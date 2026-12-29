@@ -720,9 +720,9 @@ def _install_ready(flow, guard):
         closed_at = None
         hud_seconds = []
         click_budget = prep_started = next_prep = None
-        # Consuming a prompt with no readable round clears verified. Keep
-        # the original click identity and deadline independent of that flag.
-        click_task = terminal_deadline = None
+        # A dimmed prompt consumes verified. Preserve the last input time
+        # separately for the read-only leader transition, never to re-arm it.
+        click_task = input_at = terminal_deadline = None
         mode = (getattr(owner.state, "mode_id", None) if waiting
                 else getattr(session, "desktop_ready_mode", None))
         deadline = getattr(session, "desktop_ready_deadline", None) if joint else None
@@ -736,6 +736,9 @@ def _install_ready(flow, guard):
             import desktop_ready_dispatch as inputs
             if session.desktop_expected_ready != expected:
                 raise RuntimeError("多人就绪请求回合不符")
+            leader = getattr(nav, "boss_timing", None)
+            leader_data = getattr(leader, "data", None)
+            boss_id = leader_data.get("bossId") if isinstance(leader_data, dict) else None
             _ready_window(deadline, 3)
             if entry == "Battle.ReadyBattle" and getattr(tasker, "context", None) is not None:
                 from harness.screen.session import _NestedTasks
@@ -761,7 +764,7 @@ def _install_ready(flow, guard):
         def confirm(task_id):
             # OCR and the same-task lookup can finish well after a fresh
             # prompt was first seen. Consume it once, at the input boundary.
-            nonlocal prompt_used, terminal_deadline
+            nonlocal prompt_used, input_at, terminal_deadline
             before_input(3)
             check_terminal()
             now = perf_counter()
@@ -770,13 +773,14 @@ def _install_ready(flow, guard):
                     or click_budget is None or click_budget - round((now-verified[1])*1000) <= 3000):
                 raise RuntimeError("本次就绪确认框已过期或已处理，不重复提交")
             prompt_used = True
+            input_at = now
             terminal_deadline = now + desktop_ready.TERMINAL_TIMEOUT_MS / 1000
             if dispatch is not None:
                 dispatch.arm(inputs.CONFIRM, task_id)
 
         def check(context, argv):
             nonlocal rejected, verified, proof, closed_at, deadline, click_budget, prep_started, next_prep
-            nonlocal click_task, terminal_deadline
+            nonlocal click_task, input_at, terminal_deadline
             kind = json.loads(argv.custom_recognition_param)
             if dispatch is not None and dispatch.error is not None:
                 return (0, 0, 1, 1) if kind == _READY_ABORT else None
@@ -843,13 +847,22 @@ def _install_ready(flow, guard):
             if joint and kind == desktop_ready.PROOF:
                 try:
                     guard()
-                    if click_task is None or argv.task_detail.task_id != click_task:
+                    if (type(click_task) is not int or click_task <= 0
+                            or type(argv.task_detail.task_id) is not int or argv.task_detail.task_id != click_task):
                         raise RuntimeError("多人就绪回执任务已变化，不重复提交")
                     check_terminal()
-                    elapsed = (perf_counter()-verified[1] if verified and verified[0] == argv.task_detail.task_id
-                               else None)
+                    # If both the prompt and the boss HUD hide the round,
+                    # only the original task's leader may attest to the
+                    # transition. receipt() and Dispatch.finish still require
+                    # the actual successful click and any confirmation.
+                    same_leader = (isinstance(boss_id, str) and boss_id.strip()
+                                   and leader is nav.boss_timing and leader.data is leader_data
+                                   and leader_data.get("bossId") == boss_id
+                                   and leader_data.get("modeId") == mode)
+                    elapsed = perf_counter() - input_at if input_at is not None else None
                     proof = desktop_ready.observe_boundary(flow, context, argv, expected,
-                                                             leader=nav.boss_timing, elapsed=elapsed)
+                                                           leader=leader if same_leader else None,
+                                                           elapsed=elapsed)
                     if proof is None:
                         return None
                     _joint_mode(flow.Frame(context, argv.image), mode)
@@ -942,8 +955,8 @@ def _install_ready(flow, guard):
                     confirm(argv.task_detail.task_id)
                 verified = argv.task_detail.task_id, perf_counter()
                 if joint and len(hud_seconds) == 2 and not confirming:
-                    click_task = verified[0]
-                    terminal_deadline = verified[1] + desktop_ready.TERMINAL_TIMEOUT_MS / 1000
+                    click_task, input_at = verified
+                    terminal_deadline = input_at + desktop_ready.TERMINAL_TIMEOUT_MS / 1000
                 if dispatch is not None and not confirming:
                     dispatch.arm(inputs.ONCE if len(hud_seconds) == 1 else inputs.CLICK, verified[0])
                 return result

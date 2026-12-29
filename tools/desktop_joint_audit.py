@@ -2427,6 +2427,7 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
         if not layout:
             errors.add("earlyLayout")
     return dict(round=rnd, actions=len(prep), deployed=deployed, lastObservedDeployment=last_deployed,
+                prepCutoffs=sum(r.get("decision") == "prep cutoff" for r in rows),
                 readyRequests=len(attempts), readyUnverified=sum(r.get("decision") == "ready unverified" for r in rows),
                 startingBattle=len(starts), readyReceipt=success, readySignal=proof.get("signal") if verified else None,
                 **(dict(readyTask=task, confirmedPrompt=proof.get("confirmedPrompt")) if native_ready is not None else {}),
@@ -2559,7 +2560,7 @@ def _worker_exit_matches(req, status, exit_record, session, *, require_run_id):
             and type(exit_record.get("exitCode")) is int and exit_record["exitCode"] == 0)
 
 
-def audit_session(directory, *, seen_commands=None):
+def audit_session(directory, *, seen_commands=None, seen_runs=None):
     """Measure one session. Never infer a victory or absence of input from a missing file."""
     path = Path(directory)
     raw = path.name == "decisions.jsonl" or (path / "decisions.jsonl").is_file()
@@ -2647,6 +2648,14 @@ def audit_session(directory, *, seen_commands=None):
     release = tuple(map(int, version.groups())) if version else ()
     strict_evidence = joint and not raw and release >= (0, 8, 2)
     if strict_evidence:
+        # Reserve the whole launch identity even when a later exit check fails.
+        # Independent launches may share the short suffix of the session name.
+        run = req.get("runId")
+        if (seen_runs is not None and isinstance(run, str) and re.fullmatch("[a-f0-9]{32}", run)
+                and session and session.endswith("-"+run[:6])):
+            if run in seen_runs:
+                errors.add("reusedRun")
+            seen_runs.add(run)
         if "stopChannel" in req:
             from desktop_stop_channel import event_name
             try:
@@ -2979,7 +2988,7 @@ def audit_session(directory, *, seen_commands=None):
         errors.add("noDeviceEvidence")
     if not any(r["deviceActions"] for r in rounds):
         errors.add("noGameplayEvidence")
-    structural = {"readyOrigin", "reusedCommand", "invalidCommandId", "buildMismatch", "openingStyle", "entryCount", "partialAttach", "multipleGames", "mixedMatch", "interruption", "noSettlement", "operatorAssisted",
+    structural = {"readyOrigin", "reusedRun", "reusedCommand", "invalidCommandId", "buildMismatch", "openingStyle", "entryCount", "partialAttach", "multipleGames", "mixedMatch", "interruption", "noSettlement", "operatorAssisted",
                   "outsideMatch", "eventTime", "duration", "roundSequence", "invalidRound", "incompleteRounds",
                   "recoveryOrder", "receiptOrder", "deploymentRecovery", "recoveryBoard", "tacticChain","tacticCounts",
                   "readySequence","supplyChain", "inputAfterReady", "inputAfterStop",
@@ -3021,11 +3030,11 @@ def audit_session(directory, *, seen_commands=None):
 
 def audit_sessions(directories):
     reports, names, starts = [], set(), set()
-    seen_commands = set()
+    seen_commands, seen_runs = set(), set()
     for directory in directories:
-        report = audit_session(directory, seen_commands=seen_commands)
+        report = audit_session(directory, seen_commands=seen_commands, seen_runs=seen_runs)
         session, at = report["session"], report["startedAt"]
-        duplicate = bool((session and session in names) or (at and at in starts))
+        duplicate = bool((session and session in names) or (at and at in starts) or "reusedRun" in report["flags"])
         report["duplicate"] = duplicate
         if duplicate:
             report["flags"].append("duplicateSample")

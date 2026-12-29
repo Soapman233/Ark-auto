@@ -4,6 +4,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[多人回执与倒计时对照](docs/多人回执与倒计时对照-v0.8.3.md)记录首领战计时、跨局去重、PC 朝向轮廓、作者隔离复训和 108 对终极模拟。[错例复训](tools/ark_supply_retrain.py) · [部署对照](tools/alpha_reward_field.py) · [就绪回执](tests/test_desktop_ready_dispatch.py) · [界面复核](tests/desktop_audit_summary.ps1)
+
 [多人任务身份与谢拉格对照](docs/多人任务身份与谢拉格对照-v0.8.2.md)记录出售前后羁绊核对、启动编号、预检延迟、暗光识别与免费选取实验。[同开局模拟](tools/alpha_kjerag_series.py) · [选择条件](tools/joint_kjerag.mjs) · [桌面阵容保护](tools/desktop_core_guard.py) · [保护回执](tests/test_desktop_formation_audit.py)
 
 [多人录像复训与连续性核验](docs/多人录像复训与连续性核验-v0.8.1.md)记录 1,007 张标注的四轮复训、开战动画反例与 38 局限时对照资料。界面模型不能触发操作。[查重](tools/ark_recording_inventory.py) · [训练](tools/ark_hud_replay.py) · [错例筛选](tools/ark_hud_review.py) · [阵容跟踪](tools/alpha_formation_trace.py)

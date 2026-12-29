@@ -11,7 +11,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 STYLE_CATALOG = ROOT/"client/data/styles.json"
 sys.path.insert(0, str(ROOT/"tools"))
-from desktop_joint_audit import DEVICE, MODES, audit_sessions, number
+from desktop_joint_audit import DEVICE, MODES, audit_sessions, load, number
 
 GOAL = 3
 ID = re.compile(r"\d{8}-\d{6}-[a-f0-9]{6}")
@@ -124,7 +124,8 @@ def assess(folder, version, build=None, *, check_entry=False):
             if not path.is_dir() or not ID.fullmatch(path.name):
                 continue
             try:
-                req = json.loads((path/"request.json").read_bytes())
+                # Reject ambiguous keys before filtering solo/training records.
+                req = load(path/"request.json", set(), "request")
                 if req.get("mode") in ("solo","training"):
                     continue
                 if (req.get("session")!=path.name or not isinstance(req.get("device"),str)

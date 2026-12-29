@@ -17,6 +17,31 @@ public partial class Shell
             $"回合通过 {audit["acceptedRounds"]??0}/{rounds.Length}",
             $"就绪回执 {audit["readyReceipts"]??0} 次"
         };
+        static int? Count(JsonObject row,string key) =>
+            row[key] is JsonValue v && v.TryGetValue<int>(out var n) ? n : null;
+        var problems=new List<string>();
+        var timedOut=0;
+        foreach(var row in rounds){
+            if(Count(row,"round") is not int n || n is <1 or >15)continue;
+            var flags=Values(row["flags"]).ToHashSet();
+            var why=new List<string>();
+            if(Count(row,"prepCutoffs") is int cuts && cuts>0){
+                timedOut+=cuts;
+                why.Add("整备超时");
+            }
+            if(flags.Contains("lateReady"))why.Add("就绪超出计时预算");
+            if(Count(row,"readyUnverified")>0)why.Add("就绪结果未确认");
+            else if(Count(row,"readyRequests")==0 && flags.Contains("readyCount"))why.Add("未记录到就绪请求");
+            else if(flags.Contains("missingReadyProof"))why.Add("缺少同轮就绪凭据");
+            else if(flags.Contains("readyReceipt"))why.Add("就绪回执未核实");
+            else if(flags.Contains("readyTiming"))why.Add("就绪计时未核实");
+            else if(flags.Contains("deviceReadyCount"))why.Add("就绪操作次数不符");
+            else if(flags.Contains("readySequence"))why.Add("就绪操作顺序未核实");
+            if(why.Count>0)problems.Add($"第 {n} 回合{string.Join("，",why)}");
+        }
+        if(issues.Contains("prepCutoff")&&(timedOut==0||Count(audit,"cutoffs")>timedOut))
+            problems.Add("有整备超时记录，回合未核实");
+        details.InsertRange(2,problems);
         if(audit["minimumMarginSec"]!=null)
             details.Add($"计时 {audit["timedRounds"]} 回合，最小估算余量 {audit["minimumMarginSec"]} 秒");
         var measured=rounds.Where(r=>r["prepIntervals"]?["longestMs"] is JsonValue).ToArray();
@@ -40,7 +65,6 @@ public partial class Shell
         if(issues.Contains("supplyChain"))details.Add(supplyTitle+"的选择、确认或到账记录未通过核验");
         else if(audit["supplyPicks"]?.GetValue<int>()>0)
             details.Add($"{supplyTitle}已核实入库 {audit["supplyHandoffs"]} 次");
-        if(issues.Contains("prepCutoff"))details.Add("整备超时");
         if(issues.Overlaps(["coreProtection","protectionCount"]))details.Add("核心保护记录不一致");
         if(issues.Contains("reserveExhausted"))details.Add("就绪预留不足");
         if(issues.Contains("scanClock"))details.Add("整备读盘计时未核实");

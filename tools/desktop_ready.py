@@ -35,8 +35,9 @@ def observe_boundary(flow, context, argv, expected, *, leader=None, elapsed=None
         # Ready click, this round's boss state and a positive live leader timer.
         # receipt() still verifies BOTH pre-click readings and actual input.
         if (seen == "Battle.LeaderActive" and leader is not None and expected in (14, 15)
-                and elapsed is not None and 0 <= elapsed <= 2.5
-                and leader.data.get("round") == expected and leader.data.get("bossId")
+                and type(elapsed) in (int, float) and 0 < elapsed <= 2.5 and round(elapsed*1000) > 0
+                and type(leader.data.get("round")) is int and leader.data["round"] == expected
+                and leader.data.get("bossId")
                 and not leader.data.get("endedAt")):
             from time import time
             seconds = leader.timer(frame, time())

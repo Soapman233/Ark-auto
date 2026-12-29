@@ -112,7 +112,9 @@ class DispatchTests(unittest.TestCase):
             with gate.watch(NS(screen_recognizers=NS(desktop_dispatch_required=True)), Mock(), Mock()):
                 self.fail("missing native sink")
 
-    def prompt(self, number, *, task=7, delay=.3, hits=(True,True), action_ok=True):
+    def prompt(self, number, *, task=7, delay=.3, hits=(True,True), action_ok=True,
+               boss=None, rnd=3, terminal_task=7, gap=.5, repeat=False, confirm_ok=True,
+               terminal_round=None, swap=False, poll=False):
         """Two HUDs, a prompt and a boundary. Simulate notifications, never an input."""
         import desktop_ready as ready
         import desktop_recovery as recovery
@@ -121,19 +123,22 @@ class DispatchTests(unittest.TestCase):
         self.prompt_hits=Mock(side_effect=hits)
         self.modes=[]
         def analyze(_,argv):
-            value = number if argv.image=="prompt" else 3
+            value = number if argv.image=="prompt" else rnd
             return NS(detail=dict(readyRound=value)) if value is not None else None
-        nav=NS(expected_round=3,analyze=analyze,boss_timing=None)
+        nav=NS(expected_round=rnd,analyze=analyze,boss_timing=boss)
         def frame(_,image):
             def hit(name):
                 if name=="Battle.ReadyPrompt":
                     return self.prompt_hits()
-                return image=="terminal" and name=="Battle.InProgress"
-            return NS(label=image,hit=hit,text=lambda name,**kw:3 if name=="Round.Number" else image)
+                return image=="terminal" and name==("Battle.LeaderActive" if boss else "Battle.InProgress")
+            visible = terminal_round if boss else rnd
+            return NS(label=image,hit=hit,text=lambda name,**kw:visible if name=="Round.Number" else image)
         ctx=NS(get_node_data=lambda _:dict(next=[],repeat=1,pre_delay=0,
                action=dict(type="Click",param=dict(target=gate.ONCE,target_offset=[0]*4))))
-        session=NS(resource=ctx,desktop_expected_ready=3,desktop_ready_mode="mode_multi_funny",
+        mode="mode_multi_abyss" if rnd==15 else "mode_multi_funny"
+        session=NS(resource=ctx,desktop_expected_ready=rnd,desktop_ready_mode=mode,
                    desktop_ready_deadline=121.,_recognizers={"ArkNavigation":NS(active=nav)})
+        self.session=session
         self.events=gate.Dispatch(lambda:session.desktop_ready_deadline, lambda:self.now, False)
         def run(_,entry,options):
             self.assertEqual(options[gate.CONFIRM]["all_of"],["Battle.ReadyPrompt","Battle.RememberRound"])
@@ -154,11 +159,28 @@ class DispatchTests(unittest.TestCase):
                 self.assertIsNone(self.events.error)
                 nodes.append(NS(name=name,completed=True,recognition=NS(reco_id=100+i,detail=getattr(result,"detail",{})),
                                 action=NS(action_id=i,action="Click" if i>1 else "DoNothing",name=name,
-                                          success=action_ok or i!=2)))
-            self.assertTrue(see(ready.PROOF,"terminal"))
+                                          success=action_ok if i==2 else confirm_ok if i==3 else True)))
+            if repeat:
+                self.assertIsNone(see("rememberRound","prompt"))
+                self.assertTrue(see(recovery._READY_ABORT,"prompt"))
+                return None
+            if swap=="id":
+                boss.data["bossId"]="different"
+            elif swap:
+                nav.boss_timing=NS(data=dict(boss.data),timer=boss.timer)
+            if poll:
+                self.now+=.5
+                self.assertIsNone(see(ready.PROOF,"terminal",terminal_task))
+            self.now+=gap
+            if not see(ready.PROOF,"terminal",terminal_task):
+                # No second click while polling a passive terminal.
+                self.now+=6
+                self.assertTrue(see(recovery._READY_ABORT,"terminal"))
+                return None
             nodes.append(NS(name=ready.TERMINAL,completed=True))
             return NS(nodes=nodes,finished=lambda name:name==ready.TERMINAL)
-        flow=NS(Frame=frame,integer=lambda x,*_:int(x),recognition_data=lambda r:[r.detail],run_task=run)
+        flow=NS(Frame=frame,integer=lambda x,*_:int(x) if x is not None else None,
+                recognition_data=lambda r:[r.detail],run_task=run)
         recovery._install_ready(flow,lambda:None)
         with (patch.object(recovery,"perf_counter",lambda:self.now),
               patch.object(recovery,"_joint_mode",lambda hud,_:self.modes.append(hud.label)),
@@ -196,6 +218,63 @@ class DispatchTests(unittest.TestCase):
                     self.prompt(None,**kw)
                 self.assertEqual(self.prompt_hits.call_count,n)
                 self.assertEqual(len(self.events.records),1)
+
+    def test_leader_after_hidden_round_prompt_uses_last_authorized_input(self):
+        for rnd in (14,15):
+            for prompt in (rnd,None):
+                for gap in (.55,2.5):
+                    with self.subTest(rnd=rnd,visible=prompt,gap=gap):
+                        mode="mode_multi_abyss" if rnd==15 else "mode_multi_funny"
+                        boss=NS(data=dict(round=rnd,bossId="leader",modeId=mode),
+                                timer=Mock(return_value=119))
+                        proof=self.prompt(prompt,rnd=rnd,boss=boss,gap=gap)
+                        self.assertEqual(proof["round"],rnd)
+                        self.assertEqual(proof["roundSource"],"leaderTransition")
+                        self.assertEqual(proof["leaderSeconds"],119)
+                        self.assertEqual(proof["transitionMs"],round(gap*1000))
+                        self.assertEqual(proof["hudSeconds"],[18,17])
+                        self.assertTrue(proof["confirmedPrompt"])
+                        self.assertEqual([x["actionId"] for x in proof["inputChecks"]],[2,3])
+                        self.assertEqual(boss.timer.call_count,1)
+
+    def test_hidden_prompt_cannot_extend_leader_window_or_change_identity(self):
+        for changes,opts in (({},dict(gap=2.501)),({},dict(gap=0)),({},dict(terminal_task=8)),
+                             ({},dict(terminal_round=13)),({},dict(swap=True)),({},dict(swap="id")),
+                             ({},dict(terminal_task=7.0)),
+                             (dict(round=15),{}),(dict(bossId=None),{}),(dict(endedAt=12),{}),
+                             (dict(modeId="mode_multi_abyss"),{})):
+            with self.subTest(changes=changes,opts=opts):
+                data=dict(round=14,bossId="leader",modeId="mode_multi_funny")
+                data.update(changes)
+                boss=NS(data=data,timer=Mock(return_value=119))
+                with self.assertRaises(RuntimeError):
+                    self.prompt(None,rnd=14,boss=boss,**opts)
+                self.assertEqual(len(self.events.records),2)
+                self.assertFalse(getattr(self.session,"desktop_ready_proof",None))
+                boss.timer.assert_not_called()
+        for gap in (2.,2.001):
+            boss=NS(data=dict(round=14,bossId="leader",modeId="mode_multi_funny"),
+                    timer=Mock(side_effect=[None,118]))
+            if gap==2.:
+                proof=self.prompt(None,rnd=14,boss=boss,gap=gap,poll=True)
+                self.assertEqual(proof["transitionMs"],2500)
+            else:
+                with self.assertRaises(RuntimeError):
+                    self.prompt(None,rnd=14,boss=boss,gap=gap,poll=True)
+                self.assertEqual(boss.timer.call_count,1)
+            self.assertEqual(len(self.events.records),2)
+
+    def test_leader_cannot_substitute_for_confirmation_or_authorize_replay(self):
+        for opts,timer,count in ((dict(repeat=True),119,2),(dict(confirm_ok=False),119,2),
+                                 (dict(action_ok=False),119,1),(dict(delay=2.1),119,1),
+                                 ({},0,2),({},None,2),({},181,2)):
+            with self.subTest(opts=opts,timer=timer):
+                boss=NS(data=dict(round=14,bossId="leader",modeId="mode_multi_funny"),
+                        timer=Mock(return_value=timer))
+                with self.assertRaises(RuntimeError):
+                    self.prompt(None,rnd=14,boss=boss,**opts)
+                self.assertEqual(len(self.events.records),count)
+                self.assertFalse(getattr(self.session,"desktop_ready_proof",None))
 
 
 def native():
