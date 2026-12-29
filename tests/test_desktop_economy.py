@@ -100,7 +100,7 @@ def sample(seconds=30, op="buy", *, index=0, rnd=9, view=None):
 
 class PaidRefreshTests(unittest.TestCase):
     """Exercise the production decision chain with an in-memory shop endpoint."""
-    def submitted(self, price=1, seconds=75, *, alter=None, disputed=False):
+    def proposed(self, price=1, seconds=75):
         from desktop_shop_recovery import ShopRecovery
         from desktop_resolution import JointClock
 
@@ -131,13 +131,19 @@ class PaidRefreshTests(unittest.TestCase):
         t.facts.update(previous="Prep.ShopNext",multi=True)
         self.assertEqual(t.select(),"refresh")
         t.row.update(commandId="a"*32,round=6,decision="prep",actionId=t.action)
-        if alter:
-            for view in (t.observed, t.model_state):
-                alter(view["self"])
+        return t
+
+    def submitted(self, price=1, seconds=75, *, alter=None, disputed=False):
+        t=self.proposed(price, seconds)
         if disputed:
             t._unconfirmed_card=(0,6,2,0,"chess_char_1_06_a",1)
         with patch("desktop_shop_window.perf_counter",return_value=0):
             t.io_refresh()
+        # A receipt must retain a pending cost even if a field was lost
+        # after submission. Invalid initial requests are covered separately.
+        if alter:
+            for view in (t.observed, t.model_state):
+                alter(view["self"])
         before=dict(round=6,level=2,funds=8)
         t._receipt(dict(action="refresh",clicked=True,before=before,after=dict(before,funds=8-price)))
         return t
@@ -149,6 +155,66 @@ class PaidRefreshTests(unittest.TestCase):
             ShopRecovery.io_read(t,"Screen.ReadPreparation")
         self.assertFalse(t.frames)
         t.model_state=deepcopy(t.observed)
+
+    def test_initial_request_rechecks_inputs_before_dispatch(self):
+        for field in ("funds","price","missing","level","free","tactic","self.funds","self.shop.refreshPrice"):
+            with self.subTest(field=field):
+                t=self.proposed()
+                if field=="funds":t.observed["self"]["funds"]=0
+                elif field=="price":t.row["state"]["self"]["shop"]["refreshPrice"]=0
+                elif field=="missing":t.model_state["self"]["shop"]["refreshPrice"]=None
+                elif field=="level":t.observed["self"]["shop"]["level"]=3
+                elif field=="free":t.model_state["self"]["shop"]["freeRefreshes"]=1
+                elif field=="tactic":t.state.tactic_free_refreshes=1
+                else:t.observed["unread"]=[field]
+                with patch("desktop_shop_window.perf_counter",return_value=0), self.assertRaisesRegex(
+                        RuntimeError,"刷新报价"):
+                    t.io_refresh()
+                self.assertEqual((t.sent,t.state.actions),(0,0))
+
+    def test_optional_quote_metadata_and_solo_still_work(self):
+        t=self.proposed(price=0)
+        t.observed["self"]["shop"].pop("refreshPrice")
+        t.observed["self"]["shop"]["slots"][1]=None
+        with patch("desktop_shop_window.perf_counter",return_value=0):
+            t.io_refresh()
+        self.assertEqual(t.sent,1)
+        t=self.proposed()
+        t.clock=None
+        t.observed["self"]["funds"]=0
+        t.io_refresh()
+        self.assertEqual(t.sent,1)
+
+    def test_unresolved_refresh_survives_nonsettling_receipts(self):
+        for name,receipt in (("freeze",dict(action="freeze",clicked=True)),
+                             ("move",dict(submitted=True)), ("equip",dict(submitted=True)),
+                             ("g.buy",dict(submitted=False,reason="sold")),
+                             ("buy",dict(submitted=True,alreadyTracked=True))):
+            with self.subTest(name=name):
+                t=self.submitted()
+                self.read(t,deepcopy(t.observed),deepcopy(t.observed))
+                t.command=dict(name=name)
+                t.row.update(commandId="b"*32,command=t.command)
+                t._receipt(receipt)
+                same=deepcopy(t.observed)
+                if name.endswith("buy"):
+                    same["self"]["shop"]["slots"][0]=dict(sold=True)
+                self.read(t,same)
+                with self.assertRaisesRegex(RuntimeError,"阻止再次付费"):
+                    t.select()
+                self.assertEqual((t.sent,t.state.actions),(1,2))
+
+    def test_clock_can_still_replace_stale_proposal_with_ready(self):
+        t=self.submitted()
+        self.read(t,deepcopy(t.observed),deepcopy(t.observed))
+        t.command=dict(name="buy")
+        t._receipt(dict(submitted=False,reason="sold"))
+        t.state._deadline=11
+        self.assertEqual(t.select(),"ready")
+        t.command=dict(name="refresh")
+        with self.assertRaisesRegex(RuntimeError,"阻止再次付费"):
+            t.io_refresh()
+        self.assertEqual(t.sent,1)
 
     def test_two_stale_reads_cannot_dispatch_another_paid_refresh(self):
         t=self.submitted()

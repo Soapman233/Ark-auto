@@ -414,6 +414,31 @@ def build():
              '同一按钮须结合顶部阶段和底部等待提示判断。五段录像的 142 个明确样本按录像留一判对 117 个，'
              '按作者留一判对 99 个，后者把全部 28 个其他页面留作未知。等待画面变回准备不能证明谁取消了就绪，'
              '也不能作为补点或提交成功的依据。',visibility)
+    protection=ROOT/'runs/desktop/assessment088/hold-evaluation.json'
+    if protection.is_file():
+        assert checksum(protection)=='359fca02315263dfacb20d8ed40d9e612bf07efb458cfe829cc54aa0cbf4ae9b'
+        result=get(protection)
+        broad,narrow=(result[k]['groups'] for k in ('hold','close'))
+        assert [q[k]['n'] for q in (broad,narrow) for k in ('reused','new')]==[20,48,20,32]
+        assert [broad['new'][arm]['win'] for arm in ('baseline','candidate')]==[25,23]
+        assert sum(q['candidate']['refresh'] for q in broad.values())==90
+        assert narrow['reused']['candidate']['formedAtRoundEnd']==1 and not narrow['new']['first']
+        fact('多人 四人终极 二本谢叙 奥斯塔 满员 替补 成型 刷新',
+             '满员补位后不要只为了保住暂时的羁绊反复刷新。四人终极模拟的 20 对旧开局和 48 对新开局中，'
+             '广泛保护累计改选刷新 90 次，新开局主线 25→23。只在已成型且即将拆阵时收手，'
+             '保住旧样本第 9 轮的奥斯塔，第 10 轮又失去成型，另 32 对新开局未触发。两种策略均未采用。',protection)
+    dense=ROOT/'runs/desktop/assessment088/visibility/result-dense/metrics.json'
+    if dense.is_file():
+        assert checksum(dense)=='9e73ff5837aade093dd01fda54d963bdddde012ec8cd56bd7606db3382cb02c9'
+        result=get(dense)
+        assert result['offline'] and not result['deployed'] and not result['deviceInputs'] and len(result['scales'])==39
+        text=result['metrics']['text']
+        assert [text[k]['correctKnown'] for k in ('legacy','hold','sparse')]==[133,186,60]
+        assert text['hold']['known']==190 and text['hold']['unknownAccepted']==2 and not text['hold']['falseReady']
+        fact('多人 就绪 准备 等待 录像 错例 复训 识别',
+             '重复看同局录像时先按作者留出整局，再分开统计陌生页面和相似画面。五段录像补标 400 帧，'
+             '39 档字形复核在 190 张明确留片中判对 186 张、拒判 4 张，10 张模糊留片有 2 张误作其他页面。'
+             '稀疏去重后 61 张明确留片判对 60 张。没有新局盲测，识别结果不能授权点击。',dense)
     lessons=[]
     skills={s['id'] for s in ops['skills']}
     for s in ops['skills']:

@@ -719,6 +719,9 @@ def _install_ready(flow, guard):
         closed = set()
         closed_at = None
         hud_seconds = []
+        backdrops = []
+        blurred = False
+        prompt_gap = None
         click_budget = prep_started = next_prep = None
         # A dimmed prompt consumes verified. Preserve the last input time
         # separately for the read-only leader transition, never to re-arm it.
@@ -770,7 +773,7 @@ def _install_ready(flow, guard):
         def confirm(task_id):
             # OCR and the same-task lookup can finish well after a fresh
             # prompt was first seen. Consume it once, at the input boundary.
-            nonlocal prompt_used, input_at, terminal_deadline
+            nonlocal prompt_used, input_at, terminal_deadline, prompt_gap
             before_input(3)
             check_terminal()
             now = perf_counter()
@@ -778,6 +781,10 @@ def _install_ready(flow, guard):
                     or not 0 <= now - verified[1] <= desktop_ready.PROMPT_MAX_SEC
                     or click_budget is None or click_budget - round((now-verified[1])*1000) <= 3000):
                 raise RuntimeError("本次就绪确认框已过期或已处理，不重复提交")
+            if blurred:
+                prompt_gap = round((now-verified[1])*1000)
+                if not 0 < prompt_gap <= 2000:
+                    raise RuntimeError("就绪提示时序异常，未重复确认")
             prompt_used = True
             input_at = now
             terminal_deadline = now + desktop_ready.TERMINAL_TIMEOUT_MS / 1000
@@ -786,7 +793,7 @@ def _install_ready(flow, guard):
 
         def check(context, argv):
             nonlocal rejected, verified, proof, closed_at, deadline, click_budget, prep_started, next_prep
-            nonlocal click_task, input_at, terminal_deadline
+            nonlocal click_task, input_at, terminal_deadline, blurred
             kind = json.loads(argv.custom_recognition_param)
             if dispatch is not None and dispatch.error is not None:
                 return (0, 0, 1, 1) if kind == _READY_ABORT else None
@@ -906,9 +913,21 @@ def _install_ready(flow, guard):
                         # prompt fallback. Reject before any further OCR.
                         if result is not None and result.detail.get("readyRound") != expected:
                             raise RuntimeError("Ready round changed or unreadable")
-                        if not flow.Frame(context, argv.image).hit("Battle.ReadyPrompt"):
+                        modal = flow.Frame(context, argv.image)
+                        if not modal.hit("Battle.ReadyPrompt"):
                             raise RuntimeError("未核实本次就绪确认框，已停止输入")
-                        _joint_mode(flow.Frame(context, argv.image), mode)
+                        try:
+                            _joint_mode(modal, mode)
+                        except RuntimeError as error:
+                            # Only the fully blurred PC dialog can obscure both
+                            # identifiers. Never replace a spectator/focus veto.
+                            if (str(error) != "未核实本局多人模式，已停止接管"
+                                    or result is not None or len(backdrops) != 2
+                                    or not desktop_ready.blurred_prompt(modal, backdrops, argv.task_detail, dispatch)):
+                                raise
+                            # Keep the mandatory same-task, successful native
+                            # click lookup below. A backdrop alone grants nothing.
+                            blurred = True
                     else:
                         if (not result or result.detail.get("readyRound") != expected
                                 or prep_started is None):
@@ -929,6 +948,12 @@ def _install_ready(flow, guard):
                                 previous=anchor["seconds"]
                         seconds, deadline = _joint_ready_clock(flow, hud, mode,
                             prep_started, deadline, previous, limit=limit)
+                        if (mode == "mode_multi_abyss" and nested_marker is None
+                                and getattr(getattr(guard, "__self__", None), "pc", False) is True
+                                and getattr(session, "desktop_pc_controller", None) is not None
+                                and getattr(session, "desktop_dispatch_required", False) is True
+                                and hud.roi("Screen.Funds") == [1192, 534, 30, 26]):
+                            backdrops.append(desktop_ready.backdrop(argv.image))
                         if nested_marker is not None:
                             index = len(hud_seconds)
                             if tuple(context.get_hit_count(n) for n in _READY_STEPS) != (index, 0):
@@ -1014,6 +1039,10 @@ def _install_ready(flow, guard):
                 if dispatch is not None:
                     dispatch.finish(result, receipt)
                 check_terminal()
+                if prompt_gap is not None:
+                    if receipt.get("confirmedPrompt") is not True or len(receipt.get("inputChecks", ())) != 2:
+                        raise RuntimeError("就绪确认缺少本次输入回执")
+                    receipt.update(promptSource="verifiedBackdrop", promptGapMs=prompt_gap)
                 session.desktop_ready_deadline = deadline
                 session.desktop_ready_proof = receipt
             return result

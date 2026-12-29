@@ -4,7 +4,7 @@ using namespace Microsoft.CodeAnalysis.CSharp
 using namespace Microsoft.CodeAnalysis.CSharp.Syntax
 using namespace System.Collections.Generic
 
-# Use the host's Roslyn and .NET 9+ runtime. No shell, controller or decoder is loaded.
+# Compile only the data class and list callbacks. No WPF, process or image decoder.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $file = Join-Path $PSScriptRoot '../client/shell/SupplyReview.cs'
@@ -13,6 +13,21 @@ $classes = @($tree.GetRoot().DescendantNodes() | Where-Object {
     $_ -is [ClassDeclarationSyntax] -and $_.Identifier.ValueText -ceq 'SupplyReviewData'
 })
 if ($classes.Count -ne 1) { throw 'Expected one SupplyReviewData declaration.' }
+function Get-ReviewShellMethod([string]$FileName,[string]$Method) {
+    $path = Join-Path $PSScriptRoot "../client/shell/$FileName.cs"
+    $root = [CSharpSyntaxTree]::ParseText([IO.File]::ReadAllText($path)).GetRoot()
+    $methods = @($root.DescendantNodes() | Where-Object {
+        $_ -is [MethodDeclarationSyntax] -and $_.Identifier.ValueText -ceq $Method -and
+        $_.Parent -is [ClassDeclarationSyntax] -and $_.Parent.Identifier.ValueText -ceq 'Shell'
+    })
+    if ($methods.Count -ne 1) { throw "Expected one Shell.$Method in $FileName." }
+    $methods[0].ToString()
+}
+$callbacks = @(
+    Get-ReviewShellMethod 'SupplyReview' 'AddSupplyReview'
+    Get-ReviewShellMethod 'SupplySamples' 'AddSampleButton'
+    Get-ReviewShellMethod 'Shell.xaml' 'Val'
+) -join [Environment]::NewLine
 $fixture = @'
 using System;
 using System.IO;
@@ -20,8 +35,119 @@ using System.Linq;
 using System.Collections.Generic;
 using System.Text.Json.Nodes;
 using System.Security.Cryptography;
+using System.Threading.Tasks;
 
 // INSERT_DATA_CLASS
+
+// Only the list boundary is simulated. Hold its second metadata request until
+// after the sample callback, so a queued click can be delivered mid-refresh.
+sealed class ReviewListProbe
+{
+    enum Visibility { Visible,Collapsed }
+    enum MessageBoxButton { OK,YesNo }
+    enum MessageBoxImage { Warning,Question }
+    enum MessageBoxResult { Yes,No }
+    record Thickness(int A,int B,int C,int D);
+    static class MessageBox {
+        internal static MessageBoxResult Show(ReviewListProbe ui,string text,string title,params object[] args)
+            => MessageBoxResult.Yes;
+    }
+    class Button {
+        public object? Content,Margin,ToolTip;
+        public Visibility Visibility;
+        public bool IsEnabled=true;
+        public event Action<object,object>? Click;
+        public void Deliver()=>Click?.Invoke(this,this);
+    }
+    class WrapPanel {
+        public object? Margin;
+        public bool IsLoaded=true;
+        public List<object> Children=new();
+        public event Action<object,object>? Loaded;
+        public void Load()=>Loaded?.Invoke(this,this);
+    }
+    Button Btn(string name,Action callback){
+        var b=new Button{Content=name};b.Click+=(_,_)=>callback();return b;
+    }
+    bool preview,busy,running,closing,Replay,Equipped=true;
+    string Device="adb",port="16384",target="";
+    object? live;
+    Task<JsonObject>? listingSupply;
+    ReviewListProbe control=>this;
+    readonly TaskCompletionSource<JsonObject> pending=new();
+    JsonObject initial=new(),capture=new();
+    SupplyReviewData.Session[]? opened;
+    readonly List<string> warnings=new();
+    int lists,unexpected;
+    void Buttons(){}
+    void LampState(string text){}
+    void Log(string text,string tone=""){if(tone=="warn")warnings.Add(text);}
+    void Problem(Exception error)=>unexpected++;
+    void StopSampling()=>unexpected++;
+    string? ChooseSupplyImport(){unexpected++;return null;}
+    Task<JsonObject> SampleSupply(Action<int,int> progress)=>Task.FromResult(capture);
+    Task<JsonObject> ReviewSupply(string? id=null,string? file=null,string? sha=null,
+                                  string? importPath=null,string? allFramesManifest=null){
+        if(id!=null||file!=null||sha!=null||importPath!=null||allFramesManifest!=null)unexpected++;
+        return ++lists==1?Task.FromResult(initial):pending.Task;
+    }
+    void OpenSupplyReview(SupplyReviewData.Session[] sessions)=>opened=sessions;
+    // INSERT_LIST_CALLBACKS
+
+    internal void Run(string test,JsonObject packet,JsonObject item,Action<bool,string> check){
+        void Expect(bool ok,string label)=>check(ok,test+" "+label);
+        string id=item["id"]!.ToString(),old=id[..8]+new string('d',24);
+        var next=item.DeepClone().AsObject();
+        next["reads"]=3;next["saved"]=2;next["elapsedMs"]=1500;
+        next["partial"]=test=="partial";
+        var prior=next.DeepClone().AsObject();prior["id"]=old;
+        initial=packet.DeepClone().AsObject();
+        initial["samples"]=new JsonArray(prior);
+        capture=new JsonObject{["folder"]=id,["reads"]=3,["saved"]=2,["elapsedMs"]=1500,
+                               ["recorded"]=test=="partial"?2:3};
+        var host=new WrapPanel();
+        AddSampleButton(host);
+        var row=(WrapPanel)host.Children.Single();row.Load();
+        var sample=(Button)row.Children[0];
+        var entry=(Button)row.Children[2];
+        Expect(entry.Visibility==Visibility.Visible&&entry.IsEnabled&&opened==null,"old list available");
+        sample.Deliver();
+        Expect(lists==2&&listingSupply!=null&&!entry.IsEnabled&&!sample.IsEnabled,"refresh in progress");
+        entry.Deliver();
+        Expect(opened==null,"queued click cannot open the old list");
+        if(test=="cancel")pending.SetCanceled();
+        else if(test=="failure")pending.SetException(new IOException());
+        else {
+            if(test=="saved")next["saved"]=1;
+            if(test=="reads")next["reads"]=4;
+            if(test=="elapsed")next["elapsedMs"]=1501;
+            if(test=="tail")next["partial"]=true;
+            if(test=="invalid")next["valid"]=false;
+            var data=initial.DeepClone().AsObject();
+            if(test!="missing")data["samples"]!.AsArray().Add(next);
+            pending.SetResult(data);
+        }
+        Expect(listingSupply==null&&sample.IsEnabled&&opened==null&&unexpected==0,"no implicit review or preview");
+        entry.Deliver();
+        if(test is "cancel" or "failure"){
+            Expect(entry.Visibility==Visibility.Collapsed&&opened==null&&warnings.Count>0,"no stale fallback");
+            return;
+        }
+        bool matched=test is "complete" or "partial";
+        var marked=opened!.Where(s=>s.Title.StartsWith("本次采样",StringComparison.Ordinal)).ToArray();
+        Expect(opened![0].Id==old&&opened.Length==(test=="missing"?1:2),"order unchanged");
+        Expect(matched?marked.Length==1&&marked[0].Id==id:marked.Length==0&&warnings.Count>0,"exact capture only");
+        if(test=="complete"){
+            opened=null;
+            capture=new JsonObject{["reads"]=0,["recorded"]=0,["saved"]=0};
+            sample.Deliver();
+            Expect(opened==null&&lists==2&&unexpected==0,"empty follow-up does not fetch or open");
+            entry.Deliver();
+            Expect(opened is {Length:2}&&opened.All(s=>!s.Title.Contains("本次采样")),"old capture no longer current");
+        }
+    }
+}
+
 public static class ReviewTests
 {
     public static int Run()
@@ -44,6 +170,8 @@ public static class ReviewTests
         JsonObject Packet()=>new(){["ok"]=true,["ready"]=false,["verifiedLive"]=false,["deviceInputs"]=0};
         var sample=new JsonObject{["id"]=id,["manifestSha"]=manifest,["valid"]=true,["created"]="2026-01-01",
             ["reads"]=1,["saved"]=1,["elapsedMs"]=500,["partial"]=false};
+        foreach(var test in new[]{"complete","partial","cancel","failure","missing","invalid","reads","saved","elapsed","tail"})
+            new ReviewListProbe().Run(test,Packet(),sample,Check);
         var list=Packet();
         Check(!SupplyReviewData.PendingImports(list),"legacy list has no temporary import warning");
         list["pendingImports"]=false;
@@ -265,6 +393,15 @@ public static class ReviewTests
         var focused=Shot(1,0,"conflict");
         focused["promptHint"]=true;
         var focusedReview=Review(focused,Shot(2,500,"unscanned"));
+        Check(focusedReview.Summary.Contains("确认文字 1 张 · 整备 0 张")&&
+              focusedReview.Frames[0].Slots.Contains("无法确认道具到账"),"prompt alone is not a receipt");
+        var paired=Review(focused,Shot(2,500,"preparation"));
+        Check(paired.Summary.Contains("确认文字 1 张 · 整备 1 张")&&paired.Summary.Contains("请核对本人回合")&&
+              paired.Summary.Contains("装备栏变化")&&!paired.Summary.Contains("已到账"),"review clues require inspection");
+        var unrelated=Shot(2,500,"preparation");
+        unrelated["session"]=other[..32];
+        Check(Review(Shot(1,0),unrelated).Summary.Contains("确认文字 0 张 · 整备 0 张"),
+              "unbound preparation excluded from summary");
         Check(focusedReview.NextFocus(-1)==0&&focusedReview.Frames[0].Focus.Contains("确认提示")&&
               focusedReview.Frames[0].Slots.Contains("无法确认")&&focusedReview.Summary.Contains("已抽检"),
               "quick prompt is only a location for review");
@@ -388,6 +525,7 @@ public static class ReviewTests
 }
 '@
 $source = $fixture.Replace('// INSERT_DATA_CLASS',$classes[0].ToString())
+$source = $source.Replace('// INSERT_LIST_CALLBACKS',$callbacks)
 $refs = [List[MetadataReference]]::new()
 $runtime = [IO.Path]::GetDirectoryName([object].Assembly.Location)
 foreach ($lib in 'System.Private.CoreLib','System.Runtime','System.Collections','System.Linq','System.IO.FileSystem.DriveInfo',

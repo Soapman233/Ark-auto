@@ -151,6 +151,12 @@ $members.Add(@'
                 ui.control.samples==0&&ui.closes==0);
             Check(stage+"/history",HistoryNotice(HistoryRow(row)).Contains(tip));
             if(input!="sent")continue;
+            foreach(var mode in new[]{"mode_multi_normal","mode_multi_hard","mode_multi_abyss","mode_multi_other"}){
+                var alternate=(JsonObject)row.DeepClone();
+                alternate["modeId"]=mode;
+                alternate["readyInterruption"]!["mode"]=mode;
+                Check(stage+"/"+mode,HistoryNotice(HistoryRow(alternate)).Contains(tip)==(mode!="mode_multi_other"));
+            }
             foreach(var key in new[]{"round","modeId","unverifiedReady","recoveredAt","unbound"}){
                 var old=(JsonObject)row.DeepClone();
                 if(key=="unbound")old["readyInterruption"]!["game"]=false;
@@ -161,6 +167,8 @@ $members.Add(@'
         }
         foreach(var (name,error,tip) in new[]{("swap",swap,"勿重复拖动"),("blocked",blocked,"勿重复购买"),
                                                 ("paid","付费刷新后余额和货格未变化，已阻止再次付费，请核对商店","勿重复刷新"),
+                                                ("unread","刷新报价或余额未核实，未执行交易","已在刷新前停止"),
+                                                ("conflict","刷新报价、店级或余额与本轮决策不符，未执行交易","已在刷新前停止"),
                                                 ("popup",popup,"勿重复购买")}){
             var ui=SupplyWindow();
             var row=SupplyRow("error",error,true);

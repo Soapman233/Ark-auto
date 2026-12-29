@@ -13,9 +13,9 @@ from desktop_ready_failure import Attempt, ONCE, CLICK, CONFIRM, observe, matche
 MODE = "mode_multi_abyss"
 
 
-def job(*tail):
-    a = Attempt(0, 1, MODE)
-    a.enter(1, MODE)
+def job(*tail, mode=MODE):
+    a = Attempt(0, 1, mode)
+    a.enter(1, mode)
     a.started = True
     names = ["Battle.ReadyBattle","Scene.Navigate","Scene.PrepAccess",ONCE,*tail]
     nodes, records = [], []
@@ -89,6 +89,28 @@ class ReadyFailureTests(unittest.TestCase):
             observe(doc,row)
             self.assertEqual(doc["readyInterruption"],f)
             observe(doc,next_row)
+            self.assertNotIn("readyInterruption",doc)
+
+    def test_interrupted_click_survives_all_joint_modes_only(self):
+        from desktop_worker import Report
+        import json
+        for mode in ("mode_multi_funny", "mode_multi_normal", "mode_multi_hard", "mode_multi_abyss"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as d:
+                r = Report(Path(d),dict(mode="joint", modeId=mode, session="offline", device="pc"))
+                f = job(CLICK,mode=mode).failure()
+                self.assertTrue(matches(f,0,1,mode))
+                self.assertEqual((f["input"],f["stage"]), ("sent","click"))
+                r.observe(dict(decision="ready unverified",round=1,readyFailure=f))
+                r.observe(dict(decision="stop"))
+                doc = json.loads((Path(d)/"status.json").read_bytes())
+                self.assertEqual(doc["readyInterruption"],f)
+                self.assertEqual(doc["unverifiedReady"],1)
+                self.assertFalse(doc.get("readyRounds"))
+        for other in ("mode_multi_other","mode_solo","",None,[]):
+            f = job(CLICK,mode=other).failure()
+            self.assertFalse(matches(f,0,1,other))
+            doc = dict(mode="joint",modeId=other)
+            observe(doc,dict(decision="ready unverified",round=1,readyFailure=f))
             self.assertNotIn("readyInterruption",doc)
 
     def test_report_on_disk_retains_input_but_no_success(self):

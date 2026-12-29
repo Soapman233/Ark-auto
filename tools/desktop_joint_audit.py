@@ -247,8 +247,23 @@ def _native_ready(actions, done, starts, device, first, last, click, proof, *, d
             return None
         began_at[name] = began
         prior_id, prior_end, task = index, finished, owner
-    if (require_dispatch or "inputChecks" in proof) and not _input_checks(proof, steps, starts, began_at, deadline):
+    blurred = "promptSource" in proof or "promptGapMs" in proof
+    if (require_dispatch or "inputChecks" in proof or blurred) and not _input_checks(proof, steps, starts, began_at, deadline):
         return None
+    if blurred:
+        from desktop_ready import PROMPT_MAX_SEC
+        gap = proof.get("promptGapMs")
+        if (device!="pc" or proof.get("modeId")!="mode_multi_abyss" or deadline is None
+                or proof.get("confirmedPrompt") is not True or proof.get("promptSource")!="verifiedBackdrop"
+                or not positive(gap) or gap>PROMPT_MAX_SEC*1000 or proof["clickBudgetMs"]-gap<=3000):
+            return None
+        # The monotonic interval starts just before arming the first input
+        # and ends just before arming the second. The native starts are
+        # inside those two intervals. Also enforce the original native limits.
+        first_input, second_input = proof["inputChecks"]
+        delta = round((began_at["Battle.ConfirmReady"]-began_at["Battle.ClickReady"])*1000)
+        if not delta-second_input["waitMs"]-2 <= gap <= delta+first_input["waitMs"]+2:
+            return None
     if deadline is not None:
         from desktop_ready import CLICK_TIMEOUT_MS, PROMPT_MAX_SEC, TERMINAL_TIMEOUT_MS
         # Native lifecycle timestamps share the same millisecond clock. A
@@ -1135,7 +1150,9 @@ def _stopped_status(status, mumu_supply):
         return True
     if status.get("state") != "done" or not isinstance(message, str):
         return False
-    if message == "正在整备":
+    if message in ("正在整备", "正在就绪", "本轮就绪未能确认，请检查游戏画面",
+                   "保留阵容后的就绪回执待核对，正在退出", "未取得两张独立且一致的整备画面，未拖动或请求就绪",
+                   "部署前画面未核实，未拖动", "部署未核实，等待复核棋盘，未重复拖动"):
         return True
     if mumu_supply:
         from desktop_mumu_supply_view import HANDOFF
@@ -2408,7 +2425,7 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
            require_identity=False, style_id=None, native_ready=None, strict_ready=False, strict_shop=False,
            strict_timeline=False, check_click_window=False, check_origin=False, require_verified_at=False,
            strict_move_clock=False, require_dispatch=False, move_deadline=None, withdrawal_times=None,
-           allow_bond_guard=False, strict_core=False):
+           allow_bond_guard=False, strict_core=False, allow_backdrop=False):
     errors = set()
     rows = [r for r in records if r.get("round") == rnd]
     if not _facing_evidence(rows):
@@ -2432,6 +2449,11 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
     proof = obj(receipt.get("readyProof"))
     verified = (positive(proof.get("round")) and proof["round"] == rnd and proof.get("signal") in READY_SIGNALS
                 and positive(proof.get("clicks")) and proof["clicks"] == 1 and type(proof.get("confirmedPrompt")) is bool)
+    blurred = "promptSource" in proof or "promptGapMs" in proof
+    if blurred and (not allow_backdrop or not native_ready or mode!="mode_multi_abyss"
+                    or not require_identity or not strict_ready or not require_dispatch):
+        verified = False
+        errors.add("readySequence")
     if "roundSource" in proof:
         verified = (verified and proof["roundSource"] == "leaderTransition" and rnd in (14, 15)
                     and proof["signal"] == "Battle.LeaderActive" and positive(proof.get("leaderSeconds"))
@@ -2609,6 +2631,8 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
                 readyRequests=len(attempts), readyUnverified=sum(r.get("decision") == "ready unverified" for r in rows),
                 startingBattle=len(starts), readyReceipt=success, readySignal=proof.get("signal") if verified else None,
                 **(dict(readyTask=task, confirmedPrompt=proof.get("confirmedPrompt")) if native_ready is not None else {}),
+                **(dict(promptSource=proof["promptSource"],promptGapMs=proof["promptGapMs"])
+                   if blurred and success and task is not None else {}),
                 **({k: proof[k] for k in ("modeId", "hudSeconds", "clickBudgetMs")}
                    if require_identity and success else {}),
                 readySource=result.get("reason") if recovered else row.get("decisionSource") or cmd,
@@ -3083,6 +3107,7 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
     rounds = [_round(n, rows, clicks, gestures, required, mode_id, other, require_candidates,
                      require_identity=release >= (0, 4, 8), style_id=style_id, native_ready=native_ready,
                      allow_bond_guard=release >= (0, 8, 2), strict_core=release >= (0, 8, 5),
+                     allow_backdrop=release >= (0, 8, 8),
                      strict_ready=release >= (0, 6, 1), strict_shop=release >= (0, 6, 2),
                      strict_timeline=strict_timeline, check_click_window=release >= (0, 6, 3),
                      check_origin=strict_origin, require_verified_at=release >= (0, 7, 1),

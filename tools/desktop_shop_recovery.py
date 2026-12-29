@@ -367,6 +367,60 @@ def _refresh_read(state, view, level):
             tuple(quotes) if quotes else None)
 
 
+def _check_refresh_quote(live):
+    """Compare the available decision inputs before dispatch, without another capture."""
+    if getattr(live, "clock", None) is None or not (live.state.mode_id or "").startswith("mode_multi_"):
+        return
+    model = live.model_state["self"]
+    shop = model.get("shop") or {}
+    funds, price = model.get("funds"), shop.get("refreshPrice")
+    level = getattr(live.state, "shop_level", None)
+    if level is None:
+        level = shop.get("level")
+    # A routing-only view has no quote. An actual model shop must have a
+    # usable price and balance, even if its rack has some unknown slots.
+    free = getattr(live.state, "tactic_free_refreshes", None)
+    if (("shop" in model or level is not None or funds is not None)
+            and (type(funds) is not int or type(price) is not int or price not in (0, 1) or funds < price
+                 or (type(free) is int and free > 0 and price != 0))):
+        raise RuntimeError("刷新报价或余额未核实，未执行交易")
+    for view in (live.observed, live.model_state, live.row.get("state") or {}):
+        own = view.get("self") or {}
+        seen = own.get("shop") or {}
+        unread = view.get("unread") or ()
+        free = seen.get("freeRefreshes")
+        if ("self.funds" in unread or "self.shop.refreshPrice" in unread
+                or any(value is not None and (type(value) is not int or value != expected)
+                       for value, expected in ((own.get("funds"), funds), (seen.get("level"), level),
+                                               (seen.get("refreshPrice"), price)))
+                or (type(free) is int and free > 0 and price != 0)):
+            raise RuntimeError("刷新报价、店级或余额与本轮决策不符，未执行交易")
+
+
+def _carry_paid(live, result):
+    """Keep a pending debit over receipts that cannot settle it or change the rack."""
+    prior = live._previous_paid
+    if not prior or prior[0] != _shop_turn(live.state) or prior[1] != live.state.actions:
+        return None
+    command = live.command.get("name", "").removeprefix("g.")
+    if command in ("move", "freeze", "equip", "destroy", "cancel") or (
+            command == "buy" and isinstance(result, dict)
+            and (result.get("submitted") is False or result.get("alreadyTracked") is True)):
+        return (prior[0], prior[1] + 1, *prior[2:])
+    return None
+
+
+def _refresh_ready_window(live):
+    """Let the outer joint clock veto a late proposal. Dispatch always rechecks."""
+    if not live._previous_paid or live.clock is None:
+        return False
+    from desktop_clock import remaining_seconds
+    left = remaining_seconds(live.prep_deadline())
+    boss = live.state.round in (live.gd.boss_round, live.gd.hidden_round)
+    return (live.model_state["self"].get("canReady") is True and live.track.deployed_chess_count() > 0
+            and (left is None or left <= live.clock._reserve_for(live.command["name"], boss)))
+
+
 def _paid_snapshot(live, receipt):
     """A click creates a pending cost even if the original rack was incomplete.
 
@@ -405,8 +459,11 @@ def _stale_paid(live, view):
     funds, price, slots = read
     if price == 0:
         return False
+    # A sold badge can appear after a declined purchase. At unchanged
+    # balance it does not establish that a new offer was drawn.
     return (price != 1 or before is None or not slots or len(slots) != len(offers)
-            or not (funds == before - 1 or funds == before and slots != offers))
+            or not (funds == before - 1 or funds == before and any(
+                new != old and new != ("sold",) for old, new in zip(offers, slots))))
 
 
 def _verified_refresh(live, proof):
@@ -571,6 +628,7 @@ class ShopRecovery:
 
     def _receipt(self, result):
         desktop_shop_field.invalidate(self)
+        carry = _carry_paid(self, result)
         self._shop_refresh = None
         self._previous_paid = None
         self._refresh_seen = False
@@ -587,6 +645,9 @@ class ShopRecovery:
             self._shop_refresh = proof
         if paid and self.state.actions == paid[1]:
             self._previous_paid = paid
+        elif carry and self.state.actions == carry[1]:
+            self._previous_paid = carry
+            self._refresh_seen = True
         return value
 
     def _check_shop_rescan(self, view):
@@ -695,7 +756,7 @@ class ShopRecovery:
                 result = super().io_decide()
         else:
             result = super().io_decide()
-        if self.command.get("name") in ("refresh", "g.refresh"):
+        if self.command.get("name") in ("refresh", "g.refresh") and not _refresh_ready_window(self):
             self._check_repeat_refresh()
         if (self.command.get("name") in ("buy", "g.buy")
                 and repeats_paid(self, self.model_state, self.command.get("slot"))):
@@ -745,6 +806,7 @@ class ShopRecovery:
 
     def io_refresh(self):
         self._check_repeat_refresh()
+        _check_refresh_quote(self)
         desktop_shop_window.dispatch(self, "refresh")
         return super().io_refresh()
 

@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace as NS
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from time import perf_counter
 from tempfile import TemporaryDirectory
 
@@ -17,6 +17,64 @@ from desktop_worker import DesktopLive, Report
 
 
 class ReadyTests(unittest.TestCase):
+    def test_blurred_dialog_requires_current_click_and_all_vetoes(self):
+        def check(fault):
+            task = NS(task_id=42, nodes=[NS(completed=True), NS(completed=True, name="Battle.ClickReady",
+                      action=NS(action_id=91), recognition=NS(reco_id=80))])
+            record = dict(taskId=42, actionId=91, recognitionId=80)
+            dispatch = NS(nested=False, pending=None, matched=None, presses=1, error=None, task=42,
+                          records=[record])
+            if fault in record:
+                record[fault] -= 1
+            if fault == "nested":
+                dispatch.nested = True
+            if fault == "duplicate":
+                dispatch.records.append(record)
+            if fault == "notPressed":
+                dispatch.presses = 0
+            def ocr(text, score=.99):
+                return NS(text=text, score=score)
+            def node(key):
+                if key in ("Round.Number", "Screen.Mode"):
+                    text = "回合5" if fault == key == "Round.Number" else (
+                        "标准模拟" if fault == key == "Screen.Mode" else "1")
+                    return NS(algorithm="OCR", all_results=[ocr(text, .7 if fault == "uncertain" else .1)])
+                if key == "Battle.ReadyPrompt":
+                    labels = ("确认准备吗？", "确认" if fault != "wrongButton" else "购买")
+                    children = [NS(hit=True, filtered_results=[ocr(text)]) for text in labels]
+                    return NS(hit=True, algorithm="And", best_result=NS(sub_results=children))
+                return None if fault == "failed" else NS(hit=key == fault)
+            def rows(key, *, roi, **kw):
+                label = "取消" if roi[0] == 300 else "剩余资金将在离开休整期时清空"
+                return [ocr("其他" if fault == label else label)]
+            image = Mock()
+            image.__getitem__ = Mock(return_value=NS(mean=lambda **kw:(30, 40, 50 if fault=="grey" else 150)))
+            frame = NS(image=image, node=node, rows=rows)
+            with patch.object(ready,"backdrop",return_value=None), \
+                 patch.object(ready,"_same_backdrop",return_value=fault!="background"):
+                return ready.blurred_prompt(frame, [], task, dispatch)
+        self.assertTrue(check("ok"))
+        for fault in ("taskId", "actionId", "recognitionId", "nested", "duplicate", "notPressed", "background",
+                      "Round.Number", "Screen.Mode", "uncertain", "wrongButton", "grey", "failed", "取消",
+                      "剩余资金将在离开休整期时清空", "Recovery.Notice", "Result.EndPanel", *ready.SIGNALS):
+            with self.subTest(fault=fault):
+                self.assertFalse(check(fault))
+
+    def test_backdrop_rejects_duplicate_and_unrelated_frames(self):
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("NumPy is provided with the desktop image reader")
+        a = np.random.default_rng(88).uniform(0,240,(36,64,3))
+        b = a + 1
+        self.assertTrue(ready._same_backdrop([a,b],a+2))
+        self.assertFalse(ready._same_backdrop([a,a.copy()],a+2))
+        self.assertFalse(ready._same_backdrop([a,b],np.zeros_like(a)))
+        for ys,xs in ((slice(3),slice(4,10)),(slice(3),slice(21,27)),(slice(26,None),slice(25,55))):
+            changed = b.copy()
+            changed[ys,xs] = 255-changed[ys,xs]
+            self.assertFalse(ready._same_backdrop([a,b],changed))
+
     def battle(self):
         key, signal = "Round.Number", "Battle.InProgress"
         raw = dict(text="回合3", score=.99, box=[443, 21, 74, 24])

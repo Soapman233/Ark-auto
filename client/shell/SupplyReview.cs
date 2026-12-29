@@ -480,7 +480,7 @@ internal static class SupplyReviewData
            elapsed!=session.ElapsedMs||!Flag(data,"partial",session.Partial))throw Invalid();
         var frames=new List<Frame>();
         var signals=new List<Signal>();
-        int previous=0,time=0,scanned=0;
+        int previous=0,time=0,scanned=0,prompts=0,preps=0;
         foreach(var node in rows){
             if(node is not JsonObject row||row["taken"] is not JsonArray {Count: <=3} taken)throw Invalid();
             int index=Count(row,"index",reads-(session.Partial?1:0)),ms=Count(row,"readMs",Math.Min(elapsed,44999));
@@ -517,6 +517,8 @@ internal static class SupplyReviewData
             bool bound=!row.ContainsKey("session")||row["session"] is JsonValue sid&&
                        sid.TryGetValue<string>(out var source)&&source==session.Id;
             if((allFrames||prompt)&&!bound)throw Invalid();
+            if(bound&&prompt)prompts++;
+            if(bound&&phase=="preparation")preps++;
             var detail=prompt?"仅识别到文字，无法确认道具到账":!bound?"会话编号不符":phase=="unscanned"?"未抽检，需核对原图":
                        slots.Count==0?"暂无已核实占位":"已核实占用第 "+string.Join("、",slots)+" 格";
             var line=bound?$"第 {index} 帧　+{ms/1000.0:0.000} 秒{seconds}\n{label}":$"第 {index} 帧　已隔离";
@@ -527,7 +529,8 @@ internal static class SupplyReviewData
         if(scanned!=reviewed)throw Invalid();
         var partial=session.Partial?"　末次读取未保存。":"";
         var mode=allFrames?"已逐帧分析":"已抽检";
-        return new(session,$"{mode} {reviewed} 张　可查 {frames.Count(f=>f.Bound)} 张　采样 {elapsed/1000.0:0.0} 秒"+partial,
+        return new(session,$"{mode} {reviewed} 张　可查 {frames.Count(f=>f.Bound)} 张　采样 {elapsed/1000.0:0.0} 秒"+partial+
+                   $"\n确认文字 {prompts} 张 · 整备 {preps} 张。请核对本人回合、选中格、确认和装备栏变化。",
                    MarkFocus(frames,signals));
     }
 
@@ -592,22 +595,23 @@ public partial class Shell
     Task<JsonObject>? listingSupply;
 
     // The history page requests metadata only. Re-entering it reuses an in-flight list.
-    Func<Task> AddSupplyReview(WrapPanel row,Button sample)
+    Func<JsonObject?,Task> AddSupplyReview(WrapPanel row,Button sample)
     {
         SupplyReviewData.Session[] sessions=[];
         var import=new Button{Content="导入采样",Margin=new Thickness(10,0,0,0),IsEnabled=false,
             ToolTip="选择旧版采样目录中的 sample.json，仅复制这份记录到本机。"};
         row.Children.Add(import);
         var entry=Btn("补给复核",()=>{
-            if(!busy&&!running&&!closing&&sessions.Length>0)OpenSupplyReview(sessions);
+            if(!busy&&!running&&!closing&&row.IsLoaded&&listingSupply==null&&sessions.Length>0)OpenSupplyReview(sessions);
         });
         entry.Margin=new Thickness(10,0,0,0);
         entry.Visibility=Visibility.Collapsed;
         entry.ToolTip="仅离线查看本机采样，手动选择要分析的记录";
         row.Children.Add(entry);
-        async Task<bool> Refresh(SupplyReviewData.Session? added=null,bool imported=false){
+        async Task<bool> Refresh(SupplyReviewData.Session? added=null,bool imported=false,JsonObject? captured=null){
             if(preview||closing||!row.IsLoaded)return false;
-            import.IsEnabled=sample.IsEnabled=false;
+            sessions=[];
+            entry.IsEnabled=import.IsEnabled=sample.IsEnabled=false;
             Task<JsonObject>? request=null;
             try{
                 request=listingSupply??=control.ReviewSupply();
@@ -617,19 +621,29 @@ public partial class Shell
                 if(SupplyReviewData.PendingImports(data))
                     Log("检测到导入暂存项。若导入曾中断，记录目录可能仍有截图副本。","warn");
                 sessions=added==null?listed:SupplyReviewData.AfterImport(listed,added,imported);
+                if(captured!=null){
+                    int index=Array.FindIndex(sessions,s=>s.Valid&&s.Id==Val(captured,"folder")&&
+                        s.Saved==captured["saved"]?.GetValue<int>()&&s.Reads==captured["reads"]?.GetValue<int>()&&
+                        s.ElapsedMs==captured["elapsedMs"]?.GetValue<int>()&&
+                        s.Partial==(Val(captured,"reads")!=Val(captured,"recorded")));
+                    if(index>=0)sessions[index]=sessions[index] with {Title="本次采样 · "+sessions[index].Title};
+                    else Log("本次采样未在列表中核实。请按完整采样编号核对目录，勿用旧记录替代。","warn");
+                }
                 entry.Visibility=sessions.Any(s=>s.Valid)?Visibility.Visible:Visibility.Collapsed;
                 if(sessions.Length>0&&entry.Visibility==Visibility.Collapsed)
                     Log("补给采样记录均不完整，无法复核。请检查记录目录。","warn");
                 return true;
-            }catch(OperationCanceledException){}
-            catch(Exception){
+            }catch(OperationCanceledException){
+                entry.Visibility=Visibility.Collapsed;
+                if(!closing&&row.IsLoaded)Log("补给列表刷新已取消，请重新打开运行记录。","warn");
+            }catch(Exception){
                 if(!closing&&row.IsLoaded){
                     sessions=[];entry.Visibility=Visibility.Collapsed;
                     Log("未能读取补给采样目录，请重新打开运行记录。","warn");
                 }
             }finally{
                 if(listingSupply==request)listingSupply=null;
-                import.IsEnabled=sample.IsEnabled=!closing;
+                entry.IsEnabled=import.IsEnabled=sample.IsEnabled=!closing&&row.IsLoaded;
             }
             return false;
         }
@@ -663,7 +677,17 @@ public partial class Shell
             }
         };
         row.Loaded+=async (_,_)=>await Refresh();
-        return ()=>Refresh();
+        return captured=>{
+            if(captured!=null)return Refresh(captured:captured);
+            // A later empty or interrupted attempt must not label an earlier sample.
+            const string marker="本次采样 · ";
+            for(int i=0;i<sessions.Length;i++){
+                var s=sessions[i];
+                if(s.Title.StartsWith(marker,StringComparison.Ordinal))
+                    sessions[i]=s with {Title=s.Title[marker.Length..]};
+            }
+            return Task.CompletedTask;
+        };
     }
 
     static System.Windows.Media.Imaging.BitmapSource DecodeSupply(JsonObject data,SupplyReviewData.Frame frame,SupplyReviewData.Session session)

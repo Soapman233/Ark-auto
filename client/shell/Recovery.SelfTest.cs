@@ -90,6 +90,25 @@ internal static partial class Recovery
             var receipt=requestInfo.DeepClone().AsObject();
             receipt["session"]=session;receipt["state"]="done";receipt["outcome"]="completed";
             Check(ReferenceEquals(CheckHistory(receipt,requestInfo,session),receipt),"保留来源一致的结算");
+            const string failedSession="20261229-123456-abcdef";
+            var start=requestInfo.DeepClone().AsObject();
+            start["runId"]="abcdef1234567890abcdef1234567890";start["modeId"]="mode_multi_abyss";
+            var interrupted=start.DeepClone().AsObject();
+            interrupted["state"]="error";interrupted["session"]=failedSession;
+            interrupted["readyInterruption"]=new JsonObject{["mode"]="mode_multi_abyss",["input"]="sent"};
+            Check(ReferenceEquals(CheckHistory(interrupted,start,failedSession),interrupted),"同任务就绪中断");
+            foreach(var key in new[]{"runId","missing","modeId","device","prefix"}){
+                var req=start.DeepClone().AsObject();
+                var row=interrupted.DeepClone().AsObject();
+                if(key=="runId")row[key]="abcdef1234567890abcdef1234567891";
+                if(key=="missing")row.Remove("runId");
+                if(key=="device")row.Remove("device");
+                if(key=="modeId")req[key]="mode_multi_funny";
+                if(key=="prefix"){req["runId"]=new string('b',32);row["runId"]=req["runId"]!.DeepClone();}
+                var checkedRow=CheckHistory(row,req,failedSession);
+                Check(checkedRow["unverified"]?.GetValue<bool>()==true&&checkedRow["readyInterruption"]==null,
+                      "就绪提示来源不明 "+key);
+            }
             foreach(var key in new[]{"device","mode","clientVersion","buildId"}){
                 var conflict=receipt.DeepClone().AsObject();
                 conflict[key]="other";

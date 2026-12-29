@@ -69,6 +69,18 @@ internal static partial class Recovery
     internal static JsonObject CheckHistory(JsonObject status,JsonObject request,string session)
     {
         status=CheckSession(status,session);
+        // A history error has no successful exit receipt to bind it. Do this
+        // before merging any request fields into the history row.
+        if(status.ContainsKey("readyInterruption")&&
+           (request["runId"] is not JsonValue run||!run.TryGetValue<string>(out var id)||
+            id==null||!Regex.IsMatch(id,@"\A[0-9a-f]{32}\z")||
+            !session.EndsWith("-"+id[..6],StringComparison.Ordinal)||
+            !JsonNode.DeepEquals(status["runId"],run)||
+            status["readyInterruption"] is not JsonObject info||
+            request["modeId"] is JsonValue m&&m.ToString().Length>0&&!JsonNode.DeepEquals(info["mode"],m)||
+            !new[]{"device","mode","clientVersion","buildId"}.All(k=>status[k]!=null)))
+            return new JsonObject{["session"]=session,["state"]="unknown",["unverified"]=true,
+                ["message"]="就绪记录与启动任务不一致，请核对原始记录。"};
         // Check the actual receipt before the view adds request metadata. Earlier
         // start errors can lack optional fields, a completion must carry its own.
         foreach(var key in new[]{"device","mode","clientVersion","buildId"}){

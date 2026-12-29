@@ -154,12 +154,12 @@ public partial class Shell
                     first=false;
                     Log($"补给首张已保存，交接后用时 {elapsed.ElapsedMilliseconds} 毫秒。");
                 }
-                CoreLine.Text=$"只读采样 · 已保存 {n} 张 · 采样最多还剩 {Math.Max(0,45-ms/1000)} 秒。回合或提交结果不明时请勿补点。";
+                CoreLine.Text=$"只读采样 · 已保存 {n} 张 · 采样最多还剩 {Math.Max(0,45-ms/1000)} 秒。回整备后请展开装备栏。回合或提交结果不明时请勿补点。";
             },ticket);
             if(closing)return;
             int saved=result["saved"]?.GetValue<int>()??0;
             bool partial=Val(result,"reads")!=Val(result,"recorded");
-            CoreLine.Text=Val(result,"message")+(saved>0?$"已保存 {saved} 张，"+(partial?"末次读取未收录。":"")+"请在「运行记录」复核。":"未保存画面。");
+            CoreLine.Text=Val(result,"message")+(saved>0?$"已保存 {saved} 张，"+(partial?"末次读取未收录。":"")+"请在「运行记录」按日志编号复核本人回合、选中格、确认和装备栏变化。":"未保存画面。");
             Log(CoreLine.Text+" 不会自动恢复接管。"+(saved>0?" 采样编号 "+Val(result,"folder"):""),partial||saved==0?"warn":"");
         }catch(Exception ex){
             if(closing)return;
@@ -212,14 +212,14 @@ public partial class Shell
                 return;
             }
             if(MessageBox.Show(this,
-                "请在手动游玩的道具补给出现时开始。采样期间由你自己选择、确认并查看装备栏。\n\n"+
-                "仅从已连接的 MuMu 0 号机读取官服游戏画面，最多 45 秒、90 帧或 128 MB。完整截图可能包含昵称等信息，保存在本机记录目录的 supply-samples 中，不上传。切出游戏会停止，短暂弹窗仍可能被记录。\n\n"+
+                "请在道具补给即将出现时开始。按游戏倒计时手动操作，记录本人回合、选中格号和名称、确认前后的画面。回到整备后展开装备栏核对新增道具。结果不明时勿补点。\n\n"+
+                "仅从已连接的 MuMu 0 号机读取官服游戏画面，最多 45 秒、90 次读取或 128 MB。完整截图可能包含昵称等信息，保存在本机记录目录的 supply-samples 中，不上传。切出游戏会停止，短暂弹窗仍可能被记录。\n\n"+
                 "不会点击、匹配或更改停止标记。现在开始采样？",
                 "补给采样",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
             if(busy||running||closing)return;
             active=busy=true;live=null;target="";Buttons();sample.Content="停止采样";
             LampState("准备采样");
-            bool savedFrames=false;
+            JsonObject? captured=null;
             try{
                 var result=await control.SampleSupply((n,ms)=>{
                     if(!sample.IsEnabled||closing)return;
@@ -228,15 +228,15 @@ public partial class Shell
                 });
                 if(closing)return;
                 var saved=result["saved"]?.GetValue<int>()??0;
-                savedFrames=saved>0;
+                if(saved>0)captured=result;
                 var text=Val(result,"message")+(Val(result,"reads")!=Val(result,"recorded")?"末次读取未收录。":"")+(saved>0?
-                    $"\n已保存 {saved} 张。请在「运行记录」点「补给复核」，选择记录后点击「分析」。\n本机目录　supply-samples\\{Val(result,"folder")}":"\n未保存画面。");
+                    $"\n已保存 {saved} 张。列表刷新后点「补给复核」，核对完整编号后选择本次记录。短暂画面可用「逐帧分析」。\n本机目录　supply-samples\\{Val(result,"folder")}":"\n未保存画面。");
                 Log(text);
                 MessageBox.Show(this,text,"补给采样");
             }catch(Exception ex){if(!closing)Problem(ex);}
             finally{
                 active=busy=false;sample.IsEnabled=true;sample.Content="补给采样";
-                if(!closing){LampState("待机");Buttons();if(savedFrames)await refreshReview();}
+                if(!closing){LampState("待机");Buttons();await refreshReview(captured);}
             }
         };
     }

@@ -2,6 +2,8 @@
 
 from desktop_ready_dispatch import ONCE, CLICK, CONFIRM
 
+JOINT_MODES = ("mode_multi_funny", "mode_multi_normal", "mode_multi_hard", "mode_multi_abyss")
+
 
 def _id(n):
     return type(n) is int and n > 0
@@ -79,7 +81,7 @@ class Attempt:
 def matches(info, game, rnd, mode):
     return (type(info) is dict and type(game) is int and type(info.get("game")) is int and
             info["game"] == game >= 0 and _id(rnd) and _id(info.get("round")) and info["round"] == rnd and
-            len(info)==5 and mode in ("mode_multi_funny","mode_multi_abyss") and info.get("mode") == mode and
+            len(info)==5 and mode in JOINT_MODES and info.get("mode") == mode and
             (info.get("input"),info.get("stage")) in (
                 ("not_sent","before_task"),("not_sent","aborted"),("sent","confirm"),("sent","click"),
                 ("unknown","action_started"),("unknown","task"),("unknown","unbound")))
@@ -100,7 +102,6 @@ def observe(doc, row):
     if kind == "ready unverified":
         failure = row.get("readyFailure")
         if (type(failure) is dict and matches(failure, failure.get("game"), rnd, failure.get("mode"))
-                and failure["mode"] in ("mode_multi_funny", "mode_multi_abyss")
                 and doc.get("modeId",failure["mode"]) == failure["mode"]):
             doc["readyInterruption"] = dict(failure)
         return
@@ -117,7 +118,7 @@ def observe(doc, row):
     from desktop_move_guard import valid_no_input
     proof = row.get("moveProof")
     if (isinstance(proof,dict) and proof.get("round")==rnd and valid_no_input(proof,row.get("command"))
-            and proof.get("modeId") in ("mode_multi_funny","mode_multi_abyss")
+            and proof.get("modeId") in JOINT_MODES
             and doc.get("modeId",proof["modeId"])==proof["modeId"]):
         doc["readyInterruption"] = dict(round=rnd,game=proof["noInput"]["game"],
                                         mode=proof["modeId"],input="not_requested",stage="distinct_frame")

@@ -124,6 +124,8 @@ SUITES = {
         "test_066_noop_and_recovery_do_not_claim_shop_inputs",
         "test_066_rotated_native_input_identity_and_damage",
         "test_064_input_floor_recomputed_from_the_effective_deadline",
+        "test_088_backdrop_requires_pc_ultimate_and_binding_to_both_inputs",
+        "test_completed_status_cannot_hold_failed_ready_messages",
         "test_065_scan_applied_is_boolean_or_absent",
         "test_065_recovery_cannot_lend_a_sale_to_another_round",
         "test_ready_063_second_check_keeps_native_click_deadline",
@@ -185,7 +187,7 @@ def main():
               "test_ark_standard_fit.StandardFit"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 652)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 660)
 
 
 if __name__ == "__main__":

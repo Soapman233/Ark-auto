@@ -455,6 +455,16 @@ class AuditTests(unittest.TestCase):
         for value in (None, True, "", "unknown", 0, 10**400):
             self.assertFalse(_terminal_stop(dict(done, equipmentStopMs=value, recoveredAt=value)))
 
+    def test_completed_status_cannot_hold_failed_ready_messages(self):
+        from desktop_joint_audit import _stopped_status
+        for msg in ("正在就绪","本轮就绪未能确认，请检查游戏画面",
+                    "保留阵容后的就绪回执待核对，正在退出","未取得两张独立且一致的整备画面，未拖动或请求就绪",
+                    "部署前画面未核实，未拖动","部署未核实，等待复核棋盘，未重复拖动"):
+            for mu in (True,False):
+                self.assertTrue(_stopped_status(dict(state="done",message=msg),mu))
+                self.assertFalse(_stopped_status(dict(state="running",message=msg),mu))
+        self.assertFalse(_stopped_status(dict(state="done"),True))
+
     def test_standard_prewarm_conflicts_are_versioned_and_reach_session_flags(self):
         s = self.example(device="adb")
         s.req.update(modeId="", commander="", ownerPid=12, ownerCreatedUtcFileTime=123)
@@ -615,9 +625,9 @@ class AuditTests(unittest.TestCase):
 
     def ready_061(self, *, before=21, elapsed=1250, hud=(21, 21), budget=20500,
                   initial=None, confirm=None, wrong_task=None, strict=True, preceding=(), rank=False,
-                  pressed=500, check_click_window=False):
+                  pressed=500, check_click_window=False, backdrop=None, device="adb",
+                  mode="mode_multi_funny", allow_backdrop=False, key=False):
         """Millisecond lifecycle events, including the click origin at 500 ms."""
-        mode = "mode_multi_funny"
         view = dict(config=dict(modeId=mode), match=dict(stageId="map", round=3),
                     self=dict(deployCount=1, deployCap=8, board=[dict(kind="chess", uid=2)], canReady=True))
         proof = dict(round=3, signal="Battle.InProgress", modeId=mode, hudSeconds=list(hud),
@@ -647,11 +657,44 @@ class AuditTests(unittest.TestCase):
             node = dict(name=name, action_id=idx)
             actions.append((t, dict(node, action="Click" if point else "DoNothing", success=True,
                                     detail={"point": point} if point else {})))
+            if device=="pc" and step=="ClickReady":
+                actions[-1][1].update(action="LongPressKey" if key else "LongPress",
+                                    detail=dict(duration=100,**({"keycode":[67]} if key else {"point":[1197,102]})))
             starts[idx] = [(t, dict(node, task_id=task, reco_id=idx, parent=dict(kind="node", id=idx)))]
             done[idx] = [(t, dict(node, completed=True, node_id=idx, reco_id=idx), task)]
+        if backdrop is not None:
+            proof.update(inputChecks=[dict(taskId=77,actionId=i,recognitionId=i,waitMs=1,
+                           remainingMs=round(before*1000)-ms-1) for i,ms in enumerate((pressed,confirm),2) if ms is not None])
+            backdrop(proof)
         return _round(3, [*preceding, *rows], [START+pressed/1000], Counter(), require_proof=True, mode=mode, require_identity=True,
-                      require_candidates=True, native_ready=(actions, done, starts, "adb"), strict_ready=strict,
+                      require_candidates=True, native_ready=(actions, done, starts, device), strict_ready=strict,
+                      allow_backdrop=allow_backdrop,require_dispatch=backdrop is not None,
                       check_click_window=check_click_window)
+
+    def test_088_backdrop_requires_pc_ultimate_and_binding_to_both_inputs(self):
+        def case(mutate=lambda p:None, **overrides):
+            def attach(proof):
+                proof.update(promptGapMs=400,promptSource="verifiedBackdrop")
+                mutate(proof)
+            args=dict(allow_backdrop=True,device="pc",mode=MULTI,confirm=900,check_click_window=True)
+            return self.ready_061(**dict(args,**overrides),backdrop=attach)
+        for key in (True,False):
+            row=case(key=key)
+            self.assertTrue(row["readyReceipt"],row)
+            self.assertEqual(row["promptGapMs"],400)
+        for kwargs in (dict(device="adb"),dict(allow_backdrop=False),dict(confirm=None),
+                       dict(mode="mode_multi_funny"),dict(wrong_task="ConfirmReady"),dict(confirm=1200)):
+            row=case(**kwargs)
+            self.assertFalse(row["readyReceipt"],kwargs)
+            self.assertNotIn("promptSource",row)
+        for mutate in (lambda p:p.pop("promptSource"),lambda p:p.pop("promptGapMs"),
+                       lambda p:p.update(promptGapMs=True),lambda p:p.update(promptGapMs=410),
+                       lambda p:p.update(promptGapMs=390),lambda p:p.update(promptGapMs=2001),
+                       lambda p:p.update(promptSource="unknown"),lambda p:p.pop("inputChecks"),
+                       lambda p:p["inputChecks"][1].update(recognitionId=2)):
+            row=case(mutate)
+            self.assertFalse(row["readyReceipt"])
+            self.assertIn("readySequence",row["flags"])
 
     def test_ready_063_second_check_keeps_native_click_deadline(self):
         for ms, allowed in ((999, True), (1000, False), (1001, False)):

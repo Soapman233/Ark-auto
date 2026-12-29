@@ -8,6 +8,81 @@ TERMINAL_TIMEOUT_MS = 5500
 SIGNALS = ("Battle.MultiReadyWaiting", "Battle.InProgress", "Battle.LeaderActive", "Battle.JointDefense")
 
 
+def backdrop(image):
+    """A task-local thumbnail, excluding the central dialog when compared."""
+    if getattr(image, "shape", None) != (720, 1280, 3) or image.dtype.name != "uint8":
+        return None
+    return image[::2, ::2].reshape(36, 10, 64, 10, 3).mean(axis=(1, 3))
+
+
+def _same_backdrop(previous, current):
+    import numpy as np
+    if (current is None or len(previous) != 2 or any(p is None for p in previous)
+            or np.array_equal(*previous)):
+        return False
+    # Require a distinctive match independently in mode, round, upper
+    # board, left roster and three lower shop/bench regions. Never compare
+    # the actual overlay, or let a static border compensate for another area.
+    regions = (np.s_[:3, 4:10], np.s_[:3, 21:27], np.s_[:10, 1:25], np.s_[3:10, 25:54],
+               np.s_[26:, :25], np.s_[26:, 25:55], np.s_[26:, 55:])
+    for ref in previous:
+        for region in regions:
+            a, b = ref[region], current[region]
+            if not (min(a.std(), b.std()) > 8 and np.abs(a-b).mean() <= 10
+                    and np.corrcoef(a.ravel(), b.ravel())[0, 1] >= .95):
+                return False
+    return True
+
+
+def blurred_prompt(frame, prior, task, dispatch):
+    """Additional proof for a PC dialog obscuring both round and mode.
+
+    The caller still requires _own_ready_prompt, live budget, focus, mode
+    before and after the dialog, and the normal terminal receipt.
+    """
+    if (not dispatch or dispatch.error or dispatch.nested or dispatch.presses != 1
+            or len(dispatch.records) != 1 or dispatch.pending or dispatch.matched
+            or type(task.task_id) is not int or task.task_id != dispatch.task):
+        return False
+    nodes = [n for n in task.nodes if n.completed]
+    record = dispatch.records[0]
+    if (len(nodes) < 2 or nodes[-1].name != "Battle.ClickReady"
+            or record["taskId"] != task.task_id or record["actionId"] != nodes[-1].action.action_id
+            or record["recognitionId"] != nodes[-1].recognition.reco_id
+            or not _same_backdrop(prior, backdrop(frame.image))):
+        return False
+    # A filtered miss is insufficient. Reject any readable title, alternate
+    # round or uncertain characters beyond a single low-confidence digit.
+    for name, limit in (("Round.Number", .30), ("Screen.Mode", .50)):
+        result = frame.node(name)
+        if result is None or str(result.algorithm) != "OCR" or len(result.all_results) != 1:
+            return False
+        row = result.all_results[0]
+        if not (0 <= row.score < limit and len(row.text) == 1 and row.text in "0123456789"):
+            return False
+    for key in ("Recovery.Notice", "Result.EndPanel", *SIGNALS):
+        veto = frame.node(key)
+        if veto is None or veto.hit is not False:
+            return False
+    prompt = frame.node("Battle.ReadyPrompt")
+    if not prompt or not prompt.hit or str(prompt.algorithm) != "And":
+        return False
+    children = prompt.best_result.sub_results
+    if len(children) != 2:
+        return False
+    for node, text in zip(children, ("确认准备吗？", "确认")):
+        if (not node.hit or len(node.filtered_results) != 1 or node.filtered_results[0].text != text
+                or not .95 <= node.filtered_results[0].score <= 1):
+            return False
+    for roi, text in (([468, 314, 347, 41], "剩余资金将在离开休整期时清空"),
+                      ([300, 445, 84, 55], "取消")):
+        rows = frame.rows("Screen.Mode", roi=roi, only_rec=False, expected=".*")
+        if len(rows) != 1 or rows[0].text != text or not .95 <= rows[0].score <= 1:
+            return False
+    b, g, r = frame.image[451:495, 1010:1050].mean(axis=(0, 1))
+    return bool(r > 100 and r > max(b, g) * 1.6)
+
+
 def require_proof(options):
     # The native terminal also accepts disconnect, drafts and results. Keep the
     # native boundary as the cheap first check, verify on its exact image.

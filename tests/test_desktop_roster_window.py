@@ -61,6 +61,106 @@ class Offline(DesktopLive, Prediction):
 
 
 class RosterTests(unittest.TestCase):
+    def closing(self, pc=False, *, count=1, rnd=15, sale=False, mode="mode_multi_abyss"):
+        from desktop_worker import KIT
+        stage="act3autochess_m01"
+        base=[dict(kind="chess",id=k,items=[],uid=i+1) for i,k in enumerate(
+              ("chess_char_1_06_a","chess_char_6_20_a","chess_char_4_15_a","chess_char_3_09_a"))]
+        field=[dict(p,row=9,col=3+i,dir="RIGHT") for i,p in enumerate(base[:2])]
+        screen=dict(self=dict(board=field,hand=[None]*(10-count)+base[2:2+count],temp=[None]*5))
+        if (KIT/"harness").is_dir():
+            sys.path.insert(0,str(KIT))
+            try:
+                from harness.catalog import NEWSIM_CATALOG, load
+                from harness.core.track import Track
+                from harness.planning.layout import layout_tiles
+            finally:
+                sys.path.pop(0)
+            gd=load(NEWSIM_CATALOG).for_mode(mode)
+            tiles=layout_tiles(gd.stage(stage),"bossLeft")
+            t=Track(gd)
+            t.calibrate(screen)
+        else:
+            # Public checkout has no game catalog. Two ground tiles and a
+            # separate ledger still exercise the real timing and spare checks.
+            from copy import deepcopy
+            tiles={"9,3":"ground","9,4":"ground"}
+            spec={p["id"]:"ground" for p in base}
+            gd=NS(mode_id=mode,boss_round=14,hidden_round=15,chess=spec.get,stage={stage:stage}.__getitem__)
+            t=NS(gd=gd,deployed_chess_count=lambda:len(field),to_screen=lambda **kw:deepcopy(screen))
+            layout=NS(layout_tiles=lambda key,side:dict(tiles),piece_features=lambda x:x,
+                      permits=lambda cells,x,pos:cells.get(f"{pos[0]},{pos[1]}")==x)
+            mock=patch.dict(sys.modules, {"harness.planning.layout":layout})
+            mock.start()
+            self.addCleanup(mock.stop)
+        own=t.to_screen(include_overflow=True)["self"]
+        own.update(canReady=True,deployCount=2,deployCap=2,deployTiles=tiles,deployField="bossLeft",
+                   shop=dict(slots=[],level=5),funds=5)
+        uid=own["board"][0]["uid"]
+        cmd=dict(name="sell",uid=uid) if sale else dict(name="move",uid=uid,dir="RIGHT",to=dict(area="hand",idx=0))
+        view=dict(config=dict(modeId=mode),match=dict(round=rnd,stageId=stage),self=own)
+        return JointClock(pc=pc),cmd,dict(track=t,view=view,boss=True,rnd=rnd)
+
+    def test_closing_single_legal_refill_short_window(self):
+        for pc,sale,threshold in ((False,True,40.1),(True,True,42.0),(False,False,41.8),(True,False,42.8)):
+            for left in (39,threshold,threshold+.01,100):
+                c,cmd,args=self.closing(pc,sale=sale)
+                cost=c.reserve(cmd,left,**args)
+                w=c.last_replacement
+                self.assertEqual(left<=cost,left<=threshold)
+                self.assertEqual("closing" in w,left<=threshold)
+                if left<=threshold:
+                    self.assertEqual(w["closing"]["source"],"onlySpare")
+                    self.assertEqual(cost,threshold)
+                    self.assertEqual(w["afterSec"],round(26+w["moveSec"],1))
+                    if not sale:
+                        self.assertEqual(w["firstSec"],w["moveSec"])
+
+    def test_closing_measured_excess_uses_monotonic_clock_once(self):
+        for pc,base in ((False,33.0),(True,34.4)):
+            for wall,observed,previous,expected in (
+                    (7,7,15,5.0),(1,7,15,0),(7,4,15,0),(7,7,14,0),(4.5,4.5,15,0)):
+                c,cmd,args=self.closing(pc,count=2)
+                with patch("desktop_clock.time.perf_counter",side_effect=(0,wall)):
+                    c.reserve(dict(name="refresh"),base+1+observed,rnd=previous,boss=True)
+                    cost=c.reserve(cmd,base+1,**args)
+                self.assertEqual(cost,round(base+expected,1))
+                self.assertEqual(len(c._samples["refresh"]),int(previous==15))
+                self.assertEqual(c._pending,(15,"move",base+1))
+
+    def test_closing_does_not_add_twice_or_charge_sale_delay_to_field(self):
+        for pc,base in ((False,35.7),(True,37.8)):
+            c,cmd,args=self.closing(pc,count=2,sale=True)
+            with patch("desktop_clock.time.perf_counter",side_effect=(0,7)):
+                c.reserve(dict(name="refresh"),base+8,rnd=15,boss=True)
+                self.assertEqual(c.reserve(cmd,base+1,**args),round(base+2.5,1))
+            self.assertEqual(c.last_replacement["moveSec"],4.2 if pc else 3.5)
+            c,cmd,args=self.closing(pc)
+            with patch("desktop_clock.time.perf_counter",side_effect=(0,10)):
+                c.reserve(cmd,49,**args)
+                self.assertEqual(c.reserve(cmd,39,**args),46)
+                self.assertNotIn("closing",c.last_replacement)
+
+    def test_closing_needs_matching_roster_and_confirmed_scene(self):
+        for case in ("standard","empty","duplicate","normal","waiting","wrongRound","stale",
+                     "wrongSide","unknownMap","unavailable","spares","uncertain","wrongTile"):
+            with self.subTest(case=case):
+                c,cmd,args=self.closing(count=0 if case=="empty" else 2 if case=="spares" else 1,
+                                        mode="mode_multi_funny" if case=="standard" else "mode_multi_abyss")
+                own=args["view"]["self"]
+                if case=="normal":args["boss"]=False
+                if case=="waiting":own["shop"]["rewardPhase"]=True
+                if case=="wrongRound":args["rnd"]=14
+                if case=="stale":own["hand"][-1]["id"]="different"
+                if case=="duplicate":own["hand"][-1]["uid"]=cmd["uid"]
+                if case=="wrongSide":own["deployField"]="normal"
+                if case=="unknownMap":args["view"]["match"]["stageId"]="unknown"
+                if case=="unavailable":args["unavailable"]={own["hand"][-1]["uid"]}
+                if case=="uncertain":own["deployCap"]=3
+                if case=="wrongTile":own["deployTiles"]={}
+                c.reserve(cmd,36,**args)
+                self.assertNotIn("closing", c.last_replacement or {})
+
     def test_both_devices_hold_at_limit_and_continue_above(self):
         for pc, limit in ((False, 22), (True, 23.4)):
             for seconds in (19, 21.477, 21.977, limit):

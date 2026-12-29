@@ -1,0 +1,23 @@
+{
+  "date": "2026-12-30",
+  "checkedAt": "2026-12-30T00:26:20+08:00",
+  "status": "partial",
+  "lastSuccess": "2026-12-26",
+  "since": "2026-12-24",
+  "queries": [
+    "卫戍协议 教程",
+    "site:bilibili.com/video 卫戍协议 多人 联合模拟 就绪 确认 补给 教程 2026-12-30",
+    "site:bilibili.com/video/ 卫戍协议 四人终极模拟 二本谢叙 谢拉格 补牌 换人 after:2026-12-23",
+    "site:bilibili.com/video/ \"卫戍协议\" 电表倒转 高难 复奏 运营 2026年12月 after:2026-12-23",
+    "site:bilibili.com/video/ 卫戍协议 终极模拟 四合院 远见 迅捷 站位 开局 复盘 12月 after:2026-12-23",
+    "site:bilibili.com/video \"卫戍协议\" \"2026-12-29\" 多人 新手教程",
+    "site:bilibili.com/video \"卫戍协议\" \"2026-12-28\" 终极模拟 运营 新赛季"
+  ],
+  "verifiedBy": "仅复核公开搜索摘要与既有索引，未播放视频。",
+  "limitations": "站内按发布时间检索及两条候选直链均未能打开。站外检索仍返回窗口前的旧内容。没有核实到窗口内的新分集，保留上次成功日期，不新增运营规则。",
+  "rechecked": [
+    "BV1HiC1ztE9g P1",
+    "BV1XSkqzQEfD P1"
+  ],
+  "entries": []
+}

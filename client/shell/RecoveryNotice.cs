@@ -82,7 +82,7 @@ public partial class Shell
            !Number(info,"round",out var round)||round is <1 or >15||
            !Number(row,"round",out var current)||current!=round||
            !Number(info,"game",out var game)||game<0||
-           ReportText(info,"mode") is not ("mode_multi_funny" or "mode_multi_abyss")||
+           ReportText(info,"mode") is not ("mode_multi_funny" or "mode_multi_normal" or "mode_multi_hard" or "mode_multi_abyss")||
            row.ContainsKey("modeId")&&ReportText(row,"modeId")!=ReportText(info,"mode")||
            row["outcome"]!=null||row["recoveredAt"]!=null||ReportFlag(row,"exitUnconfirmed")||
            row.ContainsKey("active")&&!Exited(row))return unclear;
@@ -101,6 +101,8 @@ public partial class Shell
         };
     }
     static string PreparationError(string message)=>message switch {
+        "刷新报价或余额未核实，未执行交易" or "刷新报价、店级或余额与本轮决策不符，未执行交易"=>
+            "已在刷新前停止。请核对商店等级、刷新价格和余额。",
         "付费刷新后余额和货格未变化，已阻止再次付费，请核对商店"=>
             "上次刷新结果未确认，已拦住再次付费。请核对余额和新货格，勿重复刷新。",
         "已阻止重复点选未确认的商店卡牌"=>"已阻止重复选卡。请核对余额、手牌和确认框，勿重复购买。",
