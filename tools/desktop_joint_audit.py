@@ -321,7 +321,7 @@ def _check_ready_collisions(ready, peers, errors):
 def native_events(folder, pid, zone, device, errors, window=None, tactics=None, ready=None, supply=None,
                   *, reject_mumu_supply=False, timeline=None, check_shop_inputs=False, check_sales=False,
                   check_ready_origin=False, check_tactic_origin=False, check_tactic_receipts=False,
-                  reject_failed_task=False, tactic_bounds=None):
+                  reject_failed_task=False, tactic_bounds=None, strict_tactics=False):
     """Count actual run_action records. Join lifecycle events only as supporting evidence."""
     clicks, other = [], []
     files = [*folder.glob("maafw*.log"), *folder.glob("maafw*.log.gz")]
@@ -335,7 +335,8 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
     tactic_receipts = None
     if check_tactic_receipts:
         from desktop_tactic_dispatch import TacticReceipts
-        tactic_receipts = TacticReceipts(zone, reject_failed_task=reject_failed_task, window=window)
+        tactic_receipts = TacticReceipts(zone, reject_failed_task=reject_failed_task, window=window,
+                                        strict=strict_tactics)
     shop_ids = set()
     sale_done, sale_actions = {}, {}
     shop_names = tuple(f'"{name}"'.encode() for name, op in GESTURES.items() if op not in ("move", "equip"))
@@ -914,12 +915,48 @@ def _tactic_prediction(draft, slot):
     return True
 
 
-def _tactic_chain(rows, native, mode, band, stages, *, require_dispatch=False, bounds=None):
+def _tactic_schedule(draft, handoff, read, submit, confirm):
+    """Cross-check the 084 native delays against independent monotonic observations."""
+    rec = draft["result"]
+    match = draft["state"]["match"]
+    proof = rec["tacticTiming"]
+    checks = proof["checks"]
+    dispatch = proof["inputChecks"]
+    # The card action is made after Read and inference. A confirmation frame
+    # cannot be observed until the 325 ms post-pick delay has completed.
+    inference = draft.get("inferMs", 0)
+    if (not number(inference) or inference < 0
+            or inference > (submit-read)*1000 + 2
+            or inference > checks[1]["observedMs"]-checks[0]["checkedMs"]+2
+            or checks[2]["observedMs"]-checks[1]["checkedMs"]-dispatch[0]["waitMs"] < 300
+            or round((draft["t"]-confirm)*1000) < 225):
+        return False
+    # Python equality accepts integer-valued floats and bools as slot numbers.
+    if (any(type(v) is not int for v in (match["round"], rec["round"], rec["before"]["round"],
+                rec["card"]["idx"], handoff["round"], handoff["result"]["slot"]))
+            or any(key in handoff for key in ("commandId","command","actionId","action"))
+            or match["sp"].get("taken") is not None or rec["card"]["soldOut"] is not False):
+        return False
+    return all(type(c["idx"]) is int and isinstance(c["id"], str) and c["id"].strip()
+               for c in match["sp"]["cards"])
+
+
+def _tactic_chain(rows, native, mode, band, stages, *, require_dispatch=False, bounds=None, strict=False):
     """Every selection needs native evidence and a matching return to preparation."""
     from desktop_tactic_clock import valid_clock
     rounds = {"mode_multi_funny":(3,9), "mode_multi_normal":(6,9),
               "mode_multi_hard":(3,9,11), "mode_multi_abyss":(3,9,11)}
     try:
+        if strict:
+            if not require_dispatch or bounds is None:
+                return False
+            for row in rows:
+                # Bounty and supply also use "card". Only a six-slot tactic
+                # selection must always be accompanied by its own receipt.
+                cards = obj(obj(obj(row.get("state")).get("match")).get("sp")).get("cards")
+                if (row.get("decision")!="tactic draft" and obj(row.get("command")).get("name")=="card"
+                        and isinstance(cards,list) and any(obj(c).get("kind")=="tactic" for c in cards)):
+                    return False
         marked = [(i,r) for i,r in enumerate(rows) if r.get("decision") in ("tactic draft","tactic handoff")
                   or "tacticTiming" in obj(r.get("result"))]
         if len(marked)%2 or len(native)!=2*len(marked):
@@ -970,6 +1007,8 @@ def _tactic_chain(rows, native, mode, band, stages, *, require_dispatch=False, b
                     return False
                 ids.add(event["action_id"])
             read, submit, pick, confirm = [at for at,_ in records]
+            if strict and not _tactic_schedule(draft,handoff,read,submit,confirm):
+                return False
             if bounds is not None:
                 # TacticSubmit runs synchronously. Both recognition and node
                 # completion belong between submission and Live.log. Native
@@ -996,8 +1035,26 @@ def _tactic_chain(rows, native, mode, band, stages, *, require_dispatch=False, b
                 return False
             last = rnd
         return True
-    except (AttributeError,KeyError,TypeError,IndexError,ValueError,ImportError):
+    except (AttributeError,KeyError,TypeError,IndexError,ValueError,OverflowError,ImportError):
         return False
+
+
+def _tactic_times(rows):
+    """Invoke only after the native events and both log projections agree."""
+    result = []
+    for row in rows:
+        if row.get("decision")!="tactic draft":
+            continue
+        proof = row["result"]["tacticTiming"]
+        read, pick, confirm = proof["checks"]
+        first, last = proof["inputChecks"]
+        result.append(dict(round=row["round"], readMs=read["checkedMs"],
+                           pickMs=pick["checkedMs"]-pick["observedMs"],
+                           confirmMs=confirm["checkedMs"]-confirm["observedMs"],
+                           dispatchWaitMs=first["waitMs"]+last["waitMs"],
+                           throughConfirmMs=confirm["checkedMs"]+last["waitMs"],
+                           remainingMs=last["remainingMs"]))
+    return result
 
 
 def _is_ready(row):
@@ -2730,7 +2787,7 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
                                   check_ready_origin=strict_origin, check_tactic_origin=release >= (0,7,9),
                                   check_tactic_receipts=release >= (0,8,0),
                                   reject_failed_task=release >= (0,8,1),
-                                  tactic_bounds=tactic_bounds) if eligible else ([], [])
+                                  tactic_bounds=tactic_bounds, strict_tactics=release >= (0,8,4)) if eligible else ([], [])
     settlement = (_settlement(terminal, status, rows, mode_id, errors, strict_timeline=strict_timeline)
                   if "noSettlement" not in errors else "missing")
     ordered, ids, start_rounds = [], [], []
@@ -2937,7 +2994,7 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
     tactic_picks = sum(r.get("decision")=="tactic draft" and "tacticTiming" in obj(r.get("result")) for r in rows)
     if release >= (0,5,6) or tactic_picks or counts["tactic handoff"]:
         if not _tactic_chain(rows,tactic_nodes,mode_id,band,stages,require_dispatch=release >= (0,7,9),
-                             bounds=tactic_bounds):
+                             bounds=tactic_bounds,strict=release >= (0,8,4)):
             errors.add("tacticChain")
         for key,count in (("tacticPicks",tactic_picks),("tacticHandoffs",counts["tactic handoff"])):
             if type(status.get(key)) is not int or status[key]!=count:
@@ -3017,6 +3074,9 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
                 controlled=controlled, continuous=continuous, accepted=accepted, passedSamples=int(accepted),
                 actions=counts["prep"], deviceActions=sum(gestures.values()), deviceReady=len(clicks),
                 tacticPicks=tactic_picks, tacticHandoffs=counts["tactic handoff"],
+                tacticTimes=(_tactic_times(rows) if eligible and release >= (0,8,4) and not errors.intersection(
+                    {"tacticChain","tacticCounts","workerMismatch","deviceLogUnreadable","deviceInputMalformed"})
+                    else []),
                 supplyPicks=supply_picks, supplyHandoffs=counts["supply handoff"],
                 verifiedMoves=sum(verified_moves.values()) if strict_moves and eligible else None,
                 readyReceipts=sum(r["readyReceipt"] for r in rounds),

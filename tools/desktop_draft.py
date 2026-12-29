@@ -67,18 +67,26 @@ def _same_draft(live, link):
             and (rnd is None or type(rnd) is int and rnd == key[2]+1))
 
 
-def _turn(frame):
-    if not frame.hit("Tactic.Screen"):
+def _turn(frame, *, reading=False):
+    if not reading and not frame.hit("Tactic.Screen"):
         return False
     text = frame.rows("Bounty.MultiTurn")
-    return len(text) == 1 and text[0].text.strip() == "当前轮到你决策" and text[0].score >= .90
+    if not (len(text) == 1 and text[0].text.strip() == "当前轮到你决策" and text[0].score >= .90):
+        return False
+    if reading:
+        # Reader.read will request this same scene. Native Frame.first_hit
+        # caches its named children on this image only. If an earlier scene
+        # wins, hit() still reads Tactic.Screen directly.
+        frame.scene()
+        return frame.hit("Tactic.Screen")
+    return True
 
 
-def _grid(frame, reader, window=None):
+def _grid(frame, reader, window=None, *, reading=False):
     """Match exact names and keep the screen indices, including claimed cards."""
     from harness.screen.read import CARD_FIELDS, clean
 
-    if not _turn(frame):
+    if not _turn(frame, reading=reading):
         return
     cards, boxes = [], []
     # Only name pixels can be reused. Ownership and turn are dynamic even
@@ -175,7 +183,7 @@ class _Check:
         self.live.guard.check()
         if self.confirmed or (step == PICK and self.picked) or (step == CONFIRM and not self.picked):
             return
-        grid = _grid(frame, self.live.reader, self.window)
+        grid = _grid(frame, self.live.reader, self.window, reading=step == READ and self.expected is None)
         if not grid:
             return
         cards, boxes = grid

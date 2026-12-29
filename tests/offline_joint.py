@@ -61,7 +61,11 @@ SUITES = {
         "test_one_use_only_and_original_timestamp",
         "test_changed_context_or_visible_round_cannot_change_timer",
     ],
-    "draft.DraftTests": ["test_invalidated_origin_blocks_pick_and_confirmation"],
+    "draft.DraftTests": ["test_invalidated_origin_blocks_pick_and_confirmation",
+        "test_initial_read_rejects_wrong_turn_before_scene",
+        "test_initial_read_requires_real_tactic_even_after_scene",
+        "test_scene_prefetch_only_on_passive_initial_read",
+        "test_submission_checks_tactic_before_turn_and_never_primes_scene"],
     "supply_clock": ["SupplyClock"],
     "supply_rack": ["Guard"],
     "supply_native": ["NativeTests"],
@@ -173,7 +177,7 @@ def main():
               "test_ark_standard_fit.StandardFit"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 587)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 600)
 
 
 if __name__ == "__main__":

@@ -20,6 +20,33 @@ import test_desktop_joint_audit as support
 
 
 class Clock(unittest.TestCase):
+    def test_anchor_cannot_move_between_clicks_or_before_receipt(self):
+        for field in ("first", "deadline", "checked_at"):
+            with self.subTest(field=field):
+                w=clock.Window()
+                w.check(draft.READ,10,10,10.25)
+                w.check(draft.PICK,9,11,11.25)
+                setattr(w,field,getattr(w,field)+.125)
+                with self.assertRaisesRegex(RuntimeError,"起点"):
+                    w.check(draft.CONFIRM,8,12,12.25)
+                self.assertEqual(len(w.checks),2)
+        w=clock.Window()
+        for step,t in zip(clock.STEPS,(10,11,12)):
+            w.check(step,20-t,t,t+.25)
+        w.first+=1
+        with self.assertRaisesRegex(RuntimeError,"起点"):
+            w.receipt(support.MULTI,9)
+
+    def test_lost_checks_cannot_restart_a_consumed_window(self):
+        w=clock.Window()
+        w.check(draft.READ,8,10,10.25)
+        w.check(draft.PICK,7,11,11.25)
+        w.checks.clear()
+        with self.assertRaisesRegex(RuntimeError,"起点"):
+            w.check(draft.READ,30,20,20.25)
+        self.assertEqual(w.first,10)
+        self.assertEqual(w.deadline,18)
+
     def test_frozen_display_does_not_validate_a_later_gesture(self):
         w=clock.Window()
         w.check(draft.READ,30,100,100.1)

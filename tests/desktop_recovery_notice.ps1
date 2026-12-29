@@ -98,6 +98,30 @@ $members.Add(@'
     }
 '@)
 $members.Add(@'
+    public static string[] RunTacticTests(){
+        var cases=new List<string>();
+        foreach(var device in new[]{"pc","adb"})
+        foreach(var issue in new[]{"战术读秒疑似停滞，未继续点击，请检查当前画面",
+            "战术选择未确认，停止重试","战术提交缺少同任务的限时点击回执",
+            "战术原生任务或点击已失败，禁止继续确认","战术整备余时不足，停止点击"}){
+            var row=SupplyRow("error",issue,false,device);
+            var r=RecoveryNotice(row,false,sessionId,device,"joint",Program.Version,Program.BuildId(packageRoot));
+            if(r.Label!="战术待核对" || r.Settle || !r.Advice.StartsWith(issue) ||
+               !r.Advice.Contains("勿重复提交") || r.Advice.Contains("重新接管"))throw new Exception(r.Advice);
+            foreach(var variant in new[]{"stopping","active","wrong","uncertain","stop","suffix"}){
+                var x=(JsonObject)row.DeepClone();
+                if(variant=="active")x["active"]=true;
+                if(variant=="wrong")x["session"]="older";
+                if(variant=="uncertain")x["exitUnconfirmed"]=true;
+                if(variant=="stop")x["stopReason"]="停止请求";
+                if(variant=="suffix")x["message"]=issue+"？";
+                if(RecoveryNotice(x,variant=="stopping",sessionId,device,"joint",Program.Version,
+                     Program.BuildId(packageRoot)).Label==r.Label)throw new Exception(variant);
+            }
+            cases.Add(device+" "+issue);
+        }
+        return cases.ToArray();
+    }
     public static string[] RunPreparationTests(){
         var checks=new List<string>();
         void Check(string key,bool ok){
@@ -186,6 +210,7 @@ try {
     $cases = $type.GetMethod('RunTests').Invoke($null,$null)
     $cases += $type.GetMethod('RunAttachTests').Invoke($null,$null)
     $cases += $type.GetMethod('RunPreparationTests').Invoke($null,$null)
+    $cases += $type.GetMethod('RunTacticTests').Invoke($null,$null)
 } finally {
     $buffer.Dispose()
 }

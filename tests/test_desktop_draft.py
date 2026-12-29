@@ -180,14 +180,19 @@ def _recorded(first, second, temp, *, scenario="normal"):
     from desktop_joint_audit import native_events, _tactic_chain
     import desktop_tactic_dispatch
     strict = hasattr(desktop_tactic_dispatch, "TacticReceipts")
-    errors, events = set(), []
+    errors, events, bounds = set(), [], {}
+    current = hasattr(desktop_tactic_dispatch, "_unambiguous")
     native_events(Path(temp),os.getpid(),datetime.now().astimezone().tzinfo,"adb",errors,tactics=events,
-                  check_tactic_origin=True, **({"check_tactic_receipts": True} if strict else {}))
+                  check_tactic_origin=True, **({"check_tactic_receipts": True} if strict else {}),
+                  **({"tactic_bounds":bounds,"strict_tactics":True} if current else {}))
     assert not errors and len(events)==4,(errors,events)
     rows=[dict(t=events[0][0]-1,decision="starting battle",round=8),sample["decision"],sample["handoff"],
           dict(t=sample["handoff"]["t"]+1,decision="starting battle",round=9)]
     assert _tactic_chain(rows,events,live.state.mode_id,live.state.band_id,{live.state.stage_id},
-                         require_dispatch=True), (proof, events[2:])
+                         require_dispatch=True, **({"strict":True,"bounds":bounds} if current else {})), (proof, events[2:])
+    if current:
+        from desktop_joint_audit import _tactic_times
+        sample.update(tacticTimes=_tactic_times(rows), tacticBounds=bounds)
     sample.update(native=events,verifiedTacticChain=True,verifiedNativeReceipts=strict,syntheticRoundBoundaries=True)
     return sample
 
@@ -220,6 +225,52 @@ class DraftTests(unittest.TestCase):
         with patch.object(draft, "_grid", return_value=None):
             self.assertIsNone(self.check.inspect(frame, draft.PICK))
             self.assertIsNone(self.check.inspect(frame, draft.CONFIRM))
+
+    def test_initial_read_rejects_wrong_turn_before_scene(self):
+        own = _text("当前轮到你决策", [0, 0, 2, 2])
+        weak = NS(text=own.text, box=own.box, score=.899)
+        for rows in ([], [weak], [own, own], [_text("队友正在决策", own.box)]):
+            with self.subTest(rows=rows):
+                frame = Mock()
+                frame.rows.return_value = rows
+                self.assertFalse(draft._turn(frame, reading=True))
+                frame.rows.assert_called_once_with("Bounty.MultiTurn")
+                frame.scene.assert_not_called()
+                frame.hit.assert_not_called()
+
+    def test_initial_read_requires_real_tactic_even_after_scene(self):
+        for scene, hit in (("tacticSelection", True), ("tacticSelection", False), ("bountySelection", False)):
+            with self.subTest(scene=scene, hit=hit):
+                frame = Mock()
+                frame.scene.return_value = scene
+                frame.hit.return_value = hit
+                frame.rows.return_value = [_text("当前轮到你决策", [0, 0, 2, 2])]
+                self.assertIs(draft._turn(frame, reading=True), hit)
+                self.assertEqual([m[0] for m in frame.mock_calls], ["rows", "scene", "hit"])
+                frame.hit.assert_called_once_with("Tactic.Screen")
+
+    def test_scene_prefetch_only_on_passive_initial_read(self):
+        with patch.object(draft, "_grid", return_value=None) as grid:
+            for check, step, allowed in ((draft._Check(self.live), draft.READ, True),
+                                         (self.check, draft.PICK, False),
+                                         (self.check, draft.READ, False),
+                                         (draft._Check(self.live), draft.PICK, False)):
+                frame = object()
+                self.assertIsNone(check.inspect(frame, step))
+                grid.assert_called_with(frame, self.live.reader, check.window, reading=allowed)
+            self.check.picked = True
+            self.assertIsNone(self.check.inspect(frame, draft.CONFIRM))
+            grid.assert_called_with(frame, self.live.reader, self.check.window, reading=False)
+        draft.tactic_clock.seconds.assert_not_called()
+
+    def test_submission_checks_tactic_before_turn_and_never_primes_scene(self):
+        frame = Mock()
+        frame.hit.side_effect = [True, False]
+        frame.rows.return_value = [_text("当前轮到你决策", [0, 0, 2, 2])]
+        self.assertTrue(draft._turn(frame))
+        self.assertFalse(draft._turn(frame))
+        self.assertEqual([m[0] for m in frame.mock_calls], ["hit", "rows", "hit"])
+        frame.scene.assert_not_called()
 
     def test_claimed_or_changed_card_and_round(self):
         with self.grid, patch.object(draft, "_confirmations", return_value=[]):

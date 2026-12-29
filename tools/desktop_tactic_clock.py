@@ -57,10 +57,15 @@ def seconds(frame):
 class Window:
     def __init__(self):
         self.first = self.deadline = self.checked_at = None
+        self._anchor = None
         self.checks = []
         self.names = {}
         self.reused = 0
         self.reuse_now = 0
+
+    def verify_anchor(self):
+        if self._anchor is None or self._anchor != (self.first, self.deadline, self.checked_at, len(self.checks)):
+            raise RuntimeError("战术倒计时起点或时限已变化，停止点击")
 
     def check(self, step, value, started, now=None):
         now = perf_counter() if now is None else now
@@ -68,27 +73,29 @@ class Window:
         if (i >= 3 or step != STEPS[i] or type(value) is not int or not 0 <= value <= 30
                 or not all(type(n) in (int,float) and isfinite(n) for n in (started, now)) or started>now):
             raise RuntimeError("战术倒计时或操作顺序未核实，已停止选牌")
-        if not i:
-            self.first = started
-            self.deadline = started + value
-        else:
+        if self._anchor is not None or i:
+            self.verify_anchor()
             last = self.checks[-1]
             if value > last["seconds"] or started < self.checked_at:
                 raise RuntimeError("战术倒计时回退，已停止选牌")
-        deadline = min(self.deadline, started + value)
+        deadline = min(self.deadline, started + value) if i else started + value
         left = int((deadline-now)*1000)
         if left <= FLOORS[i]:
             raise RuntimeError("战术选择余时不足，未继续点击")
         if (started + value - deadline)*1000 > DISPLAY_DRIFT_MS:
             raise RuntimeError("战术读秒疑似停滞，未继续点击，请检查当前画面")
+        if not i:
+            self.first = started
         self.deadline = deadline
         self.checked_at = now
         self.checks.append(dict(seconds=value, observedMs=int((started-self.first)*1000),
                                 checkedMs=int((now-self.first)*1000), leftMs=left))
+        self._anchor = self.first, deadline, now, len(self.checks)
 
     def receipt(self, mode, rnd):
         if len(self.checks) != 3:
             raise RuntimeError("战术选择缺少读秒记录")
+        self.verify_anchor()
         return dict(modeId=mode, round=rnd, checks=[dict(c) for c in self.checks], reusedNames=self.reused)
 
 

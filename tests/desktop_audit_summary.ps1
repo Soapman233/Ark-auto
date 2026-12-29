@@ -48,4 +48,13 @@ if (!$text.Contains('第 15 回合就绪超出计时预算，缺少同轮就绪�
 $doc=@{accepted=$true; rounds=@(@{round=1; readyRequests=1; readyReceipt=$true; flags=@()})}
 $text = Get-AuditTestText
 if (!$text.StartsWith('本局稳定性通过') -or $text.Contains('第 1 回合')) { throw $text }
-'PASS 5 audit display checks'
+$doc=@{rounds=@();tacticTimes=@(@{round=9;throughConfirmMs=1381;remainingMs=5618})}
+$text = Get-AuditTestText
+if (!$text.Contains('第 9 回合从读牌到提交确认 1381 毫秒，战术倒计时估算剩余 5618 毫秒')) { throw $text }
+$doc.flags=@('tacticCounts')
+$text = Get-AuditTestText
+if ($text.Contains('1381') -or !$text.Contains('战术选择次数')) { throw $text }
+$doc.flags=@('tacticChain')
+$text = Get-AuditTestText
+if ($text.Contains('1381') -or !$text.Contains('任务回执')) { throw $text }
+'PASS 8 audit display checks'

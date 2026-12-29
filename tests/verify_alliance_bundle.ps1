@@ -1,9 +1,9 @@
 # Validate the exact single-file release using an isolated offline extraction.
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$name='ArkAuto-Joint083-Alliance13-win-x64'
+$name='ArkAuto-Joint084-Alliance13-win-x64'
 $exe="$root/dist/$name.exe"
-$replaysDir="$root/runs/desktop/assessment083"
+$replaysDir="$root/runs/desktop/assessment084"
 $output="$replaysDir/bundle"
 $null=New-Item -ItemType Directory -Path $output -Force
 $check=New-Item -ItemType Directory -Path "$root/.runtime/verify-alliance-$([guid]::NewGuid().ToString('N'))"
@@ -51,7 +51,7 @@ try {
         $modules.Name -notcontains 'desktop_final_guard.py' -or
         $modules.Name -notcontains 'desktop_reverse.py' -or
         $modules.Name -notcontains 'desktop_tactic_clock.py' -or
-        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.8.3') {throw 'Wrong build or missing recovery module'}
+        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.8.4') {throw 'Wrong build or missing recovery module'}
     foreach ($module in 'control','supply_capture','supply_review','supply_scene','shop_gate','shop_window','shop_field','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
                         'ready_dispatch','tactic_dispatch','round_order','obstruction','task_stop','replacement','spectator','policy_receipt','stop_channel','sale_guard',
                         'mumu_supply_view','mumu_supply_policy','phase_watch') {
@@ -361,7 +361,11 @@ try {
     if ($archive.decisions -ne 212 -or $bridge.rows.Count -ne 26 -or @($bridge.rows|Where-Object {$_.modeRemapped -or $_.trades -ne 3 -or $_.profit -ne 3 -or $_.actions -ne 27}).Count -or
         $scan.samples.Count -ne 12 -or $reward.duplicates -ne 0 -or $reward.rows.Count -ne 19 -or $reward.stopped -ne 8 -or
         !$tactics.normal.verifiedTacticChain -or $tactics.normal.taps.Count -ne 2 -or $tactics.delayed.taps.Count -ne 0 -or
-        $tactics.normal.decision.result.tacticTiming.inputChecks.Count -ne 2) {
+        $tactics.normal.decision.result.tacticTiming.inputChecks.Count -ne 2 -or
+        $tactics.normal.tacticTimes.Count -ne 1 -or $tactics.normal.tacticTimes[0].round -ne 9 -or
+        $tactics.normal.tacticTimes[0].throughConfirmMs -le 300 -or
+        $tactics.normal.tacticTimes[0].remainingMs -le 2000 -or
+        @($tactics.normal.tacticBounds.PSObject.Properties).Count -ne 2) {
         throw 'Missing solo model, OCR, reward or tactic replay'
     }
     $summary=[ordered]@{offline=$true;verifiedLive=$false;deviceInputs=0;version=(Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion

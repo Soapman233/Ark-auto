@@ -22,8 +22,10 @@ import test_desktop_tactic_clock as clock
 
 class TacticInputs(unittest.TestCase):
     def setUp(self):
-        self.live = live = NS(a=NS(multi=True), guard=Mock(), state=NS(game=0, mode_id="mode",
-                       stage_id="map", band_id="band", round=8, reconnecting=False),
+        self.live = live = NS(a=NS(multi=True), guard=Mock(pc=False), _prep_timer=((0,9),0.),
+                       state=NS(game=0, mode_id="mode", stage_id="map", band_id="band", round=8,
+                                reconnecting=False, clock_round=9, _deadline=10.,
+                                pending_action=dict(action="tactic", round=8)),
                        _tactic_attempt=(0,9), facts=dict(screen="tacticSelection"), row=dict(commandId="t"),
                        command=dict(name="card", slot=5), offer=dict(id="core", soldOut=False))
         self.win = w = Window()
@@ -46,6 +48,129 @@ class TacticInputs(unittest.TestCase):
     def fire(self, *phases):
         for phase in phases:
             self.d.on_event(self.ctx, phase, self.event)
+
+    def test_target_clock_is_distinct_from_pending_previous_round(self):
+        # Live still owns round 8 until receipt 9 is committed. The clock
+        # belongs to 9. A valid earlier anchor may predate the card read.
+        for name in (PICK, CONFIRM):
+            for delta in (-.001, 0., .001):
+                with self.subTest(name=name,delta=delta):
+                    self.setUp()
+                    if name==CONFIRM:
+                        self.fire(_RECO,_ACTION)
+                        self.arm(CONFIRM)
+                    self.live.state._deadline=self.now+3+delta
+                    self.fire(_RECO,_ACTION)
+                    self.assertEqual(len(self.d.records),int(name==CONFIRM)+int(delta>0))
+                    self.assertEqual(self.d.error is None,delta>0)
+                    self.assertEqual(self.ctx.override_pipeline.called,delta<=0)
+
+    def test_prep_deadline_rechecked_after_guard_and_before_pc_press(self):
+        self.live.state._deadline=self.now+3.0625
+        self.fire(_RECO)
+        self.live.guard.check.side_effect=lambda:setattr(self,"now",self.now+.0625)
+        self.fire(_ACTION)
+        self.assertFalse(self.d.records)
+        self.ctx.tasker.post_stop.assert_called_once()
+        self.ctx.tasker.post_stop.return_value.wait.assert_not_called()
+        self.setUp()
+        ctl=Mock(held=False)
+        down,up=ctl.touch_down,ctl.touch_up
+        self.live.state._deadline=self.now+3.0625
+        with window_checks(ctl,self.d):
+            self.fire(_RECO,_ACTION)
+            self.now+=.0625
+            self.assertFalse(ctl.touch_down(0,966,440,1))
+            self.assertFalse(ctl.touch_up(0))
+        down.assert_not_called()
+        up.assert_not_called()
+        self.assertEqual(self.d.presses,0)
+
+    def test_prep_anchor_identity_and_transaction_cannot_be_replaced(self):
+        for change in (lambda:setattr(self.live.state,"clock_round",8),
+                       lambda:setattr(self.live,"_prep_timer",((0,9),.1)),
+                       lambda:setattr(self.live.state,"_deadline",10.1),
+                       lambda:setattr(self.live.state,"_deadline",float("nan")),
+                       lambda:setattr(self.live.state,"_deadline",None),
+                       lambda:setattr(self.live.state,"pending_action",dict(action="tactic",round=8)),
+                       lambda:self.live.state.pending_action.update(action="bounty"),
+                       lambda:self.live.state.pending_action.update(round=9),
+                       lambda:setattr(self.win,"first",.1),
+                       lambda:setattr(self.d.check,"window",deepcopy(self.win))):
+            self.setUp()
+            self.fire(_RECO,_ACTION)
+            self.arm(CONFIRM)
+            change()
+            self.fire(_RECO,_ACTION)
+            self.assertEqual(len(self.d.records),1)
+            self.assertIsNotNone(self.d.error)
+            self.ctx.override_pipeline.assert_called_once()
+
+    def test_failed_pick_is_terminal_and_cannot_be_replayed(self):
+        for event,fields in (("Node.Action.Failed",{}),
+                             ("Node.Action.Failed",dict(name=CONFIRM)),
+                             ("Node.Action.Failed",dict(name="Scene.Navigate")),
+                             ("Node.Action.Succeeded",dict(action_details=dict(success=False))),
+                             ("Tasker.Task.Failed",dict(entry="Desktop.TacticSubmit")),
+                             ("Tasker.Task.Succeeded",dict(entry="Desktop.TacticSubmit",status=4000))):
+            self.setUp()
+            self.fire(_RECO,_ACTION)
+            self.d.on_event(self.ctx,event,{**self.event,**fields})
+            self.fire("Node.Action.Succeeded")
+            self.assertIsNotNone(self.d.check.rejected)
+            with self.assertRaises(RuntimeError):
+                self.arm(CONFIRM)
+            with self.assertRaises(RuntimeError):
+                self.d.arm(PICK,7,(965,434,48,27))
+            self.assertEqual(len(self.d.records),1)
+            self.ctx.tasker.post_stop.assert_not_called()
+
+    def test_pick_failure_arrives_after_confirm_armed(self):
+        for recognized in (True,False):
+            self.setUp()
+            self.fire(_RECO,_ACTION)
+            first=self.event
+            self.arm(CONFIRM)
+            if recognized:self.fire(_RECO)
+            self.d.on_event(self.ctx,"Node.Action.Failed",first)
+            if not recognized:self.fire(_RECO)
+            self.fire(_ACTION)
+            self.assertEqual(len(self.d.records),1)
+            self.assertIsNotNone(self.d.error)
+            self.assertEqual(self.ctx.tasker.post_stop.called,recognized)
+            self.assertEqual(self.ctx.override_pipeline.called,not recognized)
+            self.ctx.tasker.post_stop.return_value.wait.assert_not_called()
+
+    def test_unrelated_native_failure_does_not_veto_confirm(self):
+        self.fire(_RECO,_ACTION)
+        for fields in (dict(task_id=8),dict(action_id=41)):
+            self.d.on_event(self.ctx,"Node.Action.Failed",{**self.event,**fields})
+        self.d.on_event(self.ctx,"Tasker.Task.Failed",dict(task_id=7,entry="Desktop.TacticWait"))
+        self.arm(CONFIRM)
+        self.fire(_RECO,_ACTION)
+        self.assertIsNone(self.d.error)
+        self.assertEqual(len(self.d.records),2)
+
+    def test_pc_confirm_requires_our_own_pick_press(self):
+        for delivered in (True,False):
+            self.setUp()
+            self.live.guard.pc=True
+            self.win=Window()
+            self.win.check(READ,5,0.,.125)
+            self.d.check.window=self.win
+            self.d=TacticDispatch(self.d.check,lambda:self.now,False)
+            self.arm(PICK)
+            self.fire(_RECO,_ACTION)
+            if delivered:
+                self.d.before_press("touch",(0,966,440,1))
+                self.arm(CONFIRM)
+                self.fire(_RECO,_ACTION)
+                self.d.before_press("touch",(0,966,440,1))
+                self.assertEqual(self.d.presses,2)
+            else:
+                with self.assertRaises(RuntimeError):
+                    self.arm(CONFIRM)
+                self.assertEqual(len(self.d.records),1)
 
     def test_125ms_delay_vetoes_pick_before_copy(self):
         self.now += .125

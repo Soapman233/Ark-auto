@@ -7,14 +7,24 @@ from desktop_ready_dispatch import Dispatch, _id
 from desktop_tactic_clock import FLOORS, STEPS
 
 
+def _unambiguous(pairs):
+    row = dict(pairs)
+    if len(row) != len(pairs):
+        raise ValueError("Repeated tactic evidence field")
+    return row
+
+
 class TacticReceipts:
     """Bind the two actual clicks to same-process Maa recognition, start and completion."""
 
-    def __init__(self, zone, *, reject_failed_task=False, window=None):
+    def __init__(self, zone, *, reject_failed_task=False, window=None, strict=False):
         self.zone = zone
         self.rows = {}
         self.failed = False
-        self.reject_failed_task = reject_failed_task
+        self.strict = strict
+        self.reject_failed_task = reject_failed_task or strict
+        self.successful_actions = set()
+        self.successful_tasks = set()
         self.window = window
         self.failed_tasks = set()
         self.failed_actions = set()
@@ -33,7 +43,7 @@ class TacticReceipts:
         raw = line.rstrip().split(b"[cb_detail=" if end else b"[details=", 1)[1]
         if not raw.endswith(b"]"):
             raise ValueError("Incomplete tactic terminal")
-        node = json.loads(raw[:-1])
+        node = json.loads(raw[:-1], object_pairs_hook=_unambiguous if self.strict else None)
         if (task and node.get("entry") != "Desktop.TacticSubmit"
                 or not task and node.get("name") not in STEPS[1:]):
             return
@@ -46,12 +56,16 @@ class TacticReceipts:
         if task:
             if task_failed or failed or node.get("status") == 4000:
                 self.failed_tasks.add(owner)
+            elif self.strict:
+                self.successful_tasks.add(owner)
         else:
             aid = node["action_id"]
             if not _id(aid):
                 raise ValueError("Bad tactic callback identity")
             if action_failed or failed or (node.get("action_details") or {}).get("success") is False:
                 self.failed_actions.add((owner, aid, node["name"]))
+            elif self.strict:
+                self.successful_actions.add((owner, aid, node["name"]))
 
     def observe(self, line, path):
         # Caller has already checked the PID. Keep file-local order even when
@@ -85,7 +99,7 @@ class TacticReceipts:
                 if not raw.endswith(b"]"):
                     raise ValueError("Incomplete tactic record")
                 raw = raw[:-1]
-            node = json.loads(raw)
+            node = json.loads(raw, object_pairs_hook=_unambiguous if self.strict else None)
             if node["name"] not in STEPS[1:]:
                 return
             if phase == "click" and (re.findall(rb"\[data\.repeat=([^\]]*)\]", prefix) != [b"1"]
@@ -108,6 +122,15 @@ class TacticReceipts:
                             key=lambda pair: (pair[0], pair[1]["action_id"]))
             if len(clicks) % 2 or len(self.rows) != 4 * len(clicks):
                 return False
+            if self.strict:
+                # A success for a different action cannot replace a missing click.
+                # A conflicting step name cannot hide a failed input of this task.
+                linked = {(e["task_id"],e["action_id"],e["name"]) for _,e in clicks}
+                owners = {owner for owner,_,_ in linked}
+                if (len(owners)*2 != len(clicks) or self.failed_tasks or self.failed_actions
+                        or not self.successful_tasks <= owners
+                        or not self.successful_actions <= linked):
+                    return False
             remaining = self.rows.copy()
             last, order, node_ids = None, {}, set()
             for i, (at, event) in enumerate(clicks):
@@ -147,7 +170,7 @@ class TacticReceipts:
                             or detail["box"] != action["box"]):
                         return False
             return not remaining
-        except (IndexError, KeyError, TypeError, ValueError):
+        except (IndexError, KeyError, TypeError, ValueError, AttributeError):
             return False
 
 
@@ -190,13 +213,44 @@ class TacticDispatch(Dispatch):
         self.origin, self.slot, self.card = e["origin"], e["slot"], e["id"]
         self.attempt = e["game"], e["round"]
         self.command = check.live.row["commandId"]
+        self.window = check.window
+        self.window.verify_anchor()
+        self.prep_timer = getattr(check.live, "_prep_timer", None)
+        self.prep_end = getattr(check.live.state, "_deadline", None)
+        self.intent = getattr(check.live.state, "pending_action", None)
+        self.pc = getattr(check.live.guard, "pc", False) is True
         self.deadline = check.window.deadline
         self.last = check.window.checked_at
+
+    def on_event(self, context, phase, details):
+        # An explicit failure of our own pick invalidates the confirmation,
+        # even if another frame still contains the same confirmation box.
+        if self.error is None and self.task is not None and details.get("task_id") == self.task:
+            failed = (phase in ("Tasker.Task.Failed", "Tasker.Task.Succeeded")
+                      and details.get("entry") == "Desktop.TacticSubmit"
+                      and (phase == "Tasker.Task.Failed" or details.get("reason") == "failed"
+                           or details.get("status") == 4000))
+            if phase in ("Node.Action.Failed", "Node.Action.Succeeded"):
+                action = details.get("action_details")
+                if (phase == "Node.Action.Failed" or details.get("reason") == "failed"
+                        or isinstance(action, dict) and action.get("success") is False):
+                    # A conflicting name cannot make this task's own action
+                    # ID safe to ignore.
+                    failed = any(details.get("action_id") == row["actionId"] for row in self.records)
+            if failed:
+                self.check.rejected = RuntimeError("战术原生任务或点击已失败，禁止继续确认")
+                # If a recognition is already armed, let Dispatch invoke its
+                # normal override / non-blocking stop at the next callback.
+                if not self.pending:
+                    self.error = self.check.rejected
+        super().on_event(context, phase, details)
 
     def arm(self, name, source, box):
         index = len(self.records)
         win = self.check.window
-        if (self.error or self.pending or not _id(source) or index >= 2 or name != self.steps[index]
+        win.verify_anchor()
+        if (self.error or self.check.rejected or self.pending or win is not self.window or not _id(source)
+                or index >= 2 or name != self.steps[index] or self.pc and self.presses != index
                 or self.source is not None and source != self.source or len(win.checks) != index + 2
                 or win.deadline > self.deadline or win.checked_at < self.last):
             raise RuntimeError("战术点击任务、时限或次序不符")
@@ -209,17 +263,34 @@ class TacticDispatch(Dispatch):
         live = self.check.live
         live.guard.check()
         win = self.check.window
+        win.verify_anchor()
         if (self.check.rejected or not live.a.multi or live.state.reconnecting
                 or _origin(live) != self.origin or live._tactic_attempt != self.attempt
                 or live.facts.get("screen") != "tacticSelection"
                 or live.row.get("commandId") != self.command or not self.command
                 or live.command != {"name":"card", "slot":self.slot}
                 or live.offer.get("id") != self.card or live.offer.get("soldOut") is not False
-                or win.checked_at != armed or win.deadline != self.deadline):
+                or win is not self.window or win.checked_at != armed or win.deadline != self.deadline):
             raise RuntimeError("战术选项或对局已变化，停止点击")
+        # Live starts the target round's preparation clock *before* decision
+        # and checkpoint writes. state.round still denotes the prior round
+        # until io_draft_submit commits. Neither clock grants extra time.
+        state = live.state
+        end = getattr(state, "_deadline", None)
+        if (not isinstance(self.prep_timer, tuple) or len(self.prep_timer) != 2
+                or self.prep_timer[0] != self.attempt or getattr(live, "_prep_timer", None) != self.prep_timer
+                or getattr(state, "clock_round", None) != self.attempt[1]
+                or not all(type(x) in (int, float) and isfinite(x) for x in (self.prep_timer[1], self.prep_end, end))
+                or end > self.prep_end or not isinstance(self.intent, dict)
+                or getattr(state, "pending_action", None) is not self.intent
+                or self.intent.get("action") != "tactic" or self.intent.get("round") != state.round):
+            raise RuntimeError("战术整备起点、回合或待提交操作已变化，停止点击")
         now = self.clock()
-        if not isfinite(now) or not isfinite(self.deadline) or now < max(armed, self.last):
+        if not isfinite(now) or not isfinite(self.deadline) or now < max(armed, self.last, self.prep_timer[1]):
             raise RuntimeError("战术点击时钟异常")
+        if end - now <= 3:
+            raise RuntimeError("战术整备余时不足，停止点击")
+        self.prep_end = end
         self.last = now
         left = int((self.deadline - now) * 1000)
         if left <= FLOORS[STEPS.index(name)]:
@@ -241,6 +312,6 @@ class TacticDispatch(Dispatch):
         actual = [(n.name, n.action.action_id, n.recognition.reco_id)
                   for n in job.nodes if n.completed and n.name in self.steps]
         receipt["inputChecks"] = self.records
-        if (self.error or self.pending or not valid_inputs(receipt)
+        if (self.error or self.check.rejected or self.pending or not valid_inputs(receipt)
                 or actual != [(key, r["actionId"], r["recognitionId"]) for key,r in zip(self.steps,self.records)]):
             raise RuntimeError("战术提交缺少同任务的限时点击回执")

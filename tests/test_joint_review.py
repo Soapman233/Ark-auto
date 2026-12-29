@@ -172,6 +172,58 @@ class JointReview(unittest.TestCase):
                 patch.object(sys.modules[__name__], "NAMES", names):
             self.check_current_review("v0.8.3")
 
+    def test_084_current_series(self):
+        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
+        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
+                patch.object(sys.modules[__name__], "NAMES", names):
+            self.check_current_review("v0.8.4")
+
+    def test_084_tactic_receipts_and_timing(self):
+        from copy import deepcopy
+        from datetime import timezone
+        import desktop_joint_audit as audit
+        import test_desktop_tactic_dispatch as dispatch
+        sample = dispatch.NativeTacticReceipts()
+        sample.setUp()
+        rows = sample.rows
+        def observed(lines):
+            errors, events, bounds = set(), [], {}
+            with TemporaryDirectory() as temp:
+                folder = Path(temp)
+                (folder/"maafw.log").write_bytes(b"".join(lines))
+                audit.native_events(folder,42,timezone.utc,"adb",errors,tactics=events,
+                                    window=(rows[0]["t"],rows[-1]["t"]),check_tactic_origin=True,
+                                    check_tactic_receipts=True,strict_tactics=True,tactic_bounds=bounds)
+            return errors,events,bounds
+        errors,events,bounds = observed(sample.lines)
+        self.assertFalse(errors)
+        def accepted(data):
+            return audit._tactic_chain(data,events,fixture.MULTI,"band_bonus",{"map"},
+                                       require_dispatch=True,bounds=bounds,strict=True)
+        self.assertTrue(accepted(rows))
+        self.assertEqual(audit._tactic_times(rows),[dict(round=9,readMs=99,pickMs=99,confirmMs=99,
+                         dispatchWaitMs=10,throughConfirmMs=854,remainingMs=6145)])
+        for change in (
+                lambda r:r[1]["state"]["match"]["sp"]["cards"][0].update(idx=False),
+                lambda r:r[1]["result"]["card"].update(soldOut=0),
+                lambda r:r[2]["result"].update(slot=5.0),
+                lambda r:r[1].update(inferMs=2000),
+                lambda r:r[1].update(t=r[1]["t"]-.23),
+                lambda r:r[1]["result"]["tacticTiming"]["checks"][2].update(observedMs=354),
+                lambda r:r[2].update(commandId="different"),
+                lambda r:r.insert(1,dict(r[1],decision="card",result={})),
+        ):
+            altered = deepcopy(rows)
+            change(altered)
+            self.assertFalse(accepted(altered))
+        done = [s.replace(b'"completed":true',b'"completed":false,"completed":true') for s in sample.lines]
+        self.assertNotEqual(done,sample.lines)
+        for bad in (done,[sample.terminal()], [sample.terminal("Node.Action.Succeeded")],
+                    [*sample.lines,sample.terminal("Node.Action.Failed",name=dispatch.PICK)],
+                    [*sample.lines,sample.terminal("Node.Action.Succeeded",action_id=904)]):
+            self.assertIn("tacticChain",observed(bad)[0])
+        self.assertFalse(observed([*sample.lines,sample.terminal(),sample.terminal("Node.Action.Succeeded")])[0])
+
     def check_083_launches(self, root, version, build):
         first = json.loads((root/NAMES[0]/"request.json").read_bytes())["runId"]
         middle = root/NAMES[1]

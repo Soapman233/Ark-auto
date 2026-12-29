@@ -61,6 +61,16 @@ public partial class Shell
         ReportText(row,"mode")=="joint"&&row["shopInterruptions"] is JsonValue n&&n.TryGetValue<int>(out var count)&&count>0
             ?StoppedAdvice+"\n本局有选卡未确认记录。请核对余额、手牌和确认框，勿重复购买。"
             :StoppedAdvice;
+    static bool TacticError(string message)=>message is
+        "战术读秒疑似停滞，未继续点击，请检查当前画面" or "战术选择余时不足，未继续点击" or
+        "战术选择余时不足，停止点击" or "战术整备余时不足，停止点击" or
+        "战术选择未确认，停止重试" or "战术提交缺少同任务的限时点击回执" or
+        "战术倒计时或操作顺序未核实，已停止选牌" or "战术倒计时回退，已停止选牌" or
+        "未确认本人决策轮次或六张战术牌，未点击" or "本轮已尝试选战术，不重复提交" or
+        "战术选择读秒记录不一致，停止重试" or "多人战术回执与提交记录不符，已停止整备" or
+        "战术原生任务或点击已失败，禁止继续确认" or "战术倒计时起点或时限已变化，停止点击" or
+        "战术整备起点、回合或待提交操作已变化，停止点击" or "战术点击任务、时限或次序不符" or
+        "战术选项或对局已变化，停止点击" or "战术点击时钟异常" or "战术输入与已选目标不符";
     static string PreparationError(string message)=>message switch {
         "已阻止重复点选未确认的商店卡牌"=>"已阻止重复选卡。请核对余额、手牌和确认框，勿重复购买。",
         "已发送手势，未核实同回合手牌移出、目标干员及场上人数"=>
@@ -187,6 +197,9 @@ public partial class Shell
                 _=>("待核对","结算结果无法确认。"+review,false)
             };
         }
+        if(!stopping&&state=="error"&&mode=="joint"&&MatchesRun(s,session,device,mode,version,buildId)&&
+           TacticError(reason))
+            return ("战术待核对",reason+"。请核对本局选牌和确认结果，勿重复提交。",false);
         if(state=="error"&&mode=="joint"&&MatchesRun(s,session,device,mode,version,buildId)&&
            PreparationError(reason) is {Length:>0} warning)
             return ("请接手",warning,false);

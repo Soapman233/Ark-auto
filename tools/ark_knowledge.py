@@ -306,6 +306,29 @@ def build():
         fact('多人 道具补给 机密商店 本人 录像 识别 复训',
              '含本人提示或确认按钮的机密商店画面也可能与道具补给相似。37 张拒识负例复训后，'
              '独立作者负例从 33/61 提至 61/61，但原有战术页新增一次拒识。缺少独立标准补给本人正例，仍需人工处理。',negatives)
+    bond=ROOT/'runs/desktop/assessment084/bond-audit/verified.json'
+    if bond.is_file():
+        assert checksum(bond)=='530e1c98b952ca91be9428a5c170c7db0aa7bd934f6b9e21d3f66b9cb6584e32'
+        review=get(bond)
+        assert review['strict'] and review['compared']==108 and not review['sourceDrift']
+        acts=[e for e in review['events'] if e['kind']=='field' and e['immediate']]
+        assert len(acts)==42 and sum(e['activeAtEnd'] for e in acts)==14
+        assert [(e['round'],e['name']) for e in acts if e['index']==49 and not e['activeAtEnd']]==[(6,'角峰'),(8,'复奏')]
+        fact('多人 终极模拟 二本谢叙 谢拉格 叙拉古 第三人 保留 卖出',
+             '108 对模拟中，补上第三名异名干员后立即激活 42 次，整备结束仅 14 次仍有效。'
+             '同一开局曾在第 6 回合卖角峰、第 8 回合卖复奏，两次均拆掉刚激活的羁绊。'
+             '训练时分别记录上场、即时激活、整备结束仍生效和最终双羁绊成型。',bond)
+    routed=ROOT/'runs/desktop/assessment084/router/evaluation.json'
+    if routed.is_file():
+        assert checksum(routed)=='690c0ea9f317f159fb8db59b81a5d041642e82cb5d3bc87c7187bdfaa91b8934'
+        comparison=get(routed)
+        assert comparison['offline'] and not comparison['deployable'] and not comparison['deviceInputs']
+        assert [[comparison['totals'][arm][k] for k in ('win','hidden','alive','formed')]
+                for arm in ('baseline','candidate','router')]==[[36,5,48,0],[31,6,44,0],[36,4,51,0]]
+        fact('多人 终极模拟 二本谢叙 抓牌 谢拉格 叙拉古 保留 隐藏战',
+             '64 对新开局中，一律优先购买和部署时主线从 36 胜降至 31 胜。'
+             '用 44 对旧开局训练的选择器保住 36 胜，本席存活 48→51，隐藏战 5→4，双羁绊成型均为 0。'
+             '不要据此切换默认模型。下一轮单独对照整备期保留刚激活的羁绊。',routed)
     lessons=[]
     skills={s['id'] for s in ops['skills']}
     for s in ops['skills']:

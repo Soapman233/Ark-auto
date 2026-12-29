@@ -58,6 +58,15 @@ public partial class Shell
         else if(issues.Contains("workerMismatch"))details.Add("控制进程与本局决策记录不一致");
         else if(issues.Contains("noDeviceEvidence"))details.Add("缺少设备操作记录");
         if(issues.Contains("tacticChain"))details.Add("战术选择或确认的任务回执不完整或相互矛盾");
+        if(issues.Contains("tacticCounts"))details.Add("战术选择次数或返回整备的次数与记录不符");
+        if(!issues.Overlaps(["tacticChain","tacticCounts"]) && audit["tacticTimes"] is JsonArray times){
+            foreach(var row in times.OfType<JsonObject>()){
+                if(Count(row,"round") is int n && n is >=1 and <=15 &&
+                   Count(row,"throughConfirmMs") is int elapsed && elapsed>0 &&
+                   Count(row,"remainingMs") is int left && left>0)
+                    details.Add($"第 {n} 回合从读牌到提交确认 {elapsed} 毫秒，战术倒计时估算剩余 {left} 毫秒");
+            }
+        }
         if(issues.Contains("readySequence"))details.Add("就绪点击、二次确认或结束时间与原生任务记录不符");
         var supplyTitle=Val(audit,"device") switch {
             "adb"=>"道具补给","pc"=>"机密商店",_=>"装备选择"
