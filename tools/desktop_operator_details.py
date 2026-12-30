@@ -69,7 +69,11 @@ def _evidence(live, frame, expected, *, closed):
 
     def text(node):
         rows = frame.rows(node)
-        return clean(rows[0].text) if len(rows) == 1 and rows[0].score >= .95 else ""
+        if len(rows) != 1 or not rows[0].score >= .95:
+            return ""
+        if node == "Round.Number" and live.guard.pc:
+            return clean(frame.text(node, min_score=.95))
+        return clean(rows[0].text)
 
     def number(node):
         value = text(node)

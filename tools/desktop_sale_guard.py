@@ -1,6 +1,8 @@
-"""Protect the final board sale or direct withdrawal click of one joint command."""
+"""Protect joint board removals and recheck the PC hand sale round."""
+from contextlib import contextmanager
 from copy import deepcopy
 from functools import wraps
+import json
 from math import isfinite
 from time import perf_counter
 
@@ -11,6 +13,55 @@ def _number(value):
 
 def _positive(value):
     return type(value) is int and value > 0
+
+
+@contextmanager
+def pc_hand_rounds(guard):
+    """HandSale.Open can fill a missing observation from expected_round.
+
+    Treat that field as a prediction only. Require fresh evidence on both
+    the opening screenshot and the final named sell button screenshot.
+    """
+    from harness.screen.hand_sale import HandSaleRecognition
+    from harness.screen.native import Frame
+    from harness.screen.read import screen_integer
+    from desktop_spectator import require_own
+    original = HandSaleRecognition.analyze
+
+    @wraps(original)
+    def checked(recognition, ctx, args):
+        if getattr(recognition, "_desktop_round_blocked", False):
+            return None
+        result = original(recognition, ctx, args)
+        if result is None or recognition.inspect:
+            return result
+        try:
+            kind = json.loads(args.custom_recognition_param)
+            if kind == "dismiss":
+                return result
+            if kind not in ("open", "sell"):
+                raise RuntimeError("手牌出售操作未识别，已停止输入")
+            frame = Frame(ctx, args.image)
+            require_own(frame)
+            rnd = screen_integer(frame, "Round.Number", r"回合([0-9]+)")
+            if (not _positive(rnd) or rnd > 15 or not _positive(recognition.expected_round)
+                    or rnd != recognition.expected_round
+                    or kind == "open" and result.detail.get("round") != rnd):
+                raise RuntimeError("手牌出售回合无法核实，未点击出售")
+            guard.check()
+        except (AttributeError, KeyError, RuntimeError, TypeError, ValueError) as error:
+            # The callback can be polled again during the same task.
+            recognition._desktop_round_blocked = True
+            recognition.reason = str(error)
+            return None
+        return result
+
+    HandSaleRecognition.analyze = checked
+    try:
+        yield
+    finally:
+        if HandSaleRecognition.analyze is checked:
+            HandSaleRecognition.analyze = original
 
 
 class _Removal:

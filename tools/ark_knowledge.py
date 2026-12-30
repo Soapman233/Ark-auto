@@ -583,6 +583,33 @@ def build():
              '就绪后即使只出现一帧观战横条，也应先切回本人视角核对，避免重复点击。'
              'PC 和模拟器的 4 条离线切帧用例中，原先都会把随后的同回合等待画面当作成功回执。'
              '现在均在首帧保留已发记录并停止确认。这组构造序列不能用来估计实机误判率。',brief)
+    clipped=ROOT/'runs/desktop/assessment096/receiptB/096-finalB-report.json'
+    if clipped.is_file():
+        for prior,now,wrong in [('095-baseline','096-finalB',16),('095-shortA','096-shortB',8)]:
+            pair=[]
+            for name in (prior,now):
+                meta=get(clipped.with_name(name+'-report.json'))
+                path=clipped.with_name(name+'.json')
+                assert meta['file']==path.name and meta['sha']==checksum(path)
+                sample=get(path)
+                assert sample['offline'] and not sample['verifiedLive'] and not sample['deviceInputs']
+                assert sample['complete'] and set(sample['cases'])==set(meta['cases'])
+                pair.append((meta,sample['cases']))
+            (first,a),(last,b)=pair
+            assert set(a)==set(b) and all((a[k]['before'],a[k]['after'])==(b[k]['before'],b[k]['after']) for k in a)
+            failures=[k for k,v in first['cases'].items() if v['status']=='false']
+            assert len(failures)==wrong and not last['labels'].get('false')
+            assert all(a[k]['result']['submitted'] and not b[k].get('result') for k in failures)
+            if now=='096-finalB':
+                assert not last['deviations'] and last['count']==60
+                assert b['standard1-direct']['result']['readyProof']['round']==1
+                assert b['correct11-nested']['result']['readyProof']['round']==11
+            else:
+                assert len(b)==12 and last['labels']['conservativeTrue2']==2
+        fact('多人 终极模拟 就绪 回合 观战 误读',
+             '同一界面可能在按键前和等待画面都把第 11 回合读成 1。重复读到同一个数字仍需检查完整数字区域。'
+             '两组共 72 条 PC 内存回放中，复核挡住了原有的 24 次错误确认，也拒绝了两条高度压缩的真第 2 回合。'
+             '多条回放共用终态图，不能按独立对局统计。未确认时核对本人棋盘，不要再次提交。',clipped)
     lessons=[]
     skills={s['id'] for s in ops['skills']}
     for s in ops['skills']:

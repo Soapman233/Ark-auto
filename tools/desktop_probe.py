@@ -193,7 +193,7 @@ def pc_clock_reading(frame, mode, rnd):
     return dict(clockSeconds=seconds)
 
 
-def inspect_frame(frame, reader, *, pc_clock=False):
+def inspect_frame(frame, reader, *, pc=False, pc_clock=False):
     import desktop_spectator
     from desktop_training import read_frame, TRAINING
     from harness.screen.state import screen_snapshot
@@ -230,13 +230,25 @@ def inspect_frame(frame, reader, *, pc_clock=False):
                     round=None, stageId=None, commander=None, static=[], disabled=[], scope="none",
                     known=False, owned=[], message="训练标识未核实，请等画面稳定后再读取。")
     rnd = snapshot.get("round")
+    from desktop_round_read import SHORT_ROUNDS, pc_joint
+    check_label = ((pc or pc_clock) and rnd in SHORT_ROUNDS
+                   and (mode.get("modeId") or "").startswith("mode_multi_"))
+    if check_label:
+        # Probe runs in a separate process and learns the mode only after
+        # the first snapshot. Check that very frame under the worker policy.
+        from harness.screen.read import integer
+        with pc_joint(enabled=True):
+            rnd = integer(frame.text("Round.Number"), r"回合([0-9]+)")
+            if scene == "preparation" and rnd != screen_integer(frame, "Round.Number", r"回合([0-9]+)"):
+                rnd = None
     stage, scope, disabled, owned = None, "none", [], []
     if scene in ("briefing", "matchInfo"):
         mode, scope, disabled = read_pool(frame, reader, scene, mode)
     elif scene == "preparation":
         # Use the same round score and stage constraints as the live attach reader.
-        checked = screen_integer(frame, "Round.Number", r"回合([0-9]+)")
-        rnd = checked if checked == rnd else None
+        if not check_label:
+            checked = screen_integer(frame, "Round.Number", r"回合([0-9]+)")
+            rnd = checked if checked == rnd else None
         stage = reader.resolve_stage(frame, mode)
         if rnd and stage in mode.get("stages", []):
             boss = rnd in (mode.get("bossRound"), mode.get("hiddenRound"))
@@ -307,7 +319,7 @@ def recognize(image, pc, *, check_clock=False):
 
         def analyze(self, context, argv):
             try:
-                self.result = inspect_frame(Frame(context, argv.image), reader, pc_clock=pc and check_clock)
+                self.result = inspect_frame(Frame(context, argv.image), reader, pc=pc, pc_clock=pc and check_clock)
             except Exception as exc:
                 self.error = exc
             return self.AnalyzeResult((0, 0, 1, 1), {})

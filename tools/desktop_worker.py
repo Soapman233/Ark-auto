@@ -1423,6 +1423,7 @@ def launch(req, report, guard):
     from desktop_move_guard import MoveGuard
     from desktop_shop_recovery import ShopRecovery
     from desktop_joint import JointTiming
+    from desktop_round_read import pc_joint
     from desktop_draft import JointDraftMixin
     from desktop_supply import JointSupply
     from desktop_solo_perf import SoloPerf, install as install_perf
@@ -1466,6 +1467,9 @@ def launch(req, report, guard):
             from desktop_text import joint_observations
             samples=joint_observations()
         with desktop_alpha.bind(live, KIT, model, report), samples, \
+                pc_joint(enabled=req["mode"]=="joint" and guard.pc), \
+                (desktop_sale_guard.pc_hand_rounds(guard) if req["mode"]=="joint" and guard.pc
+                 else contextlib.nullcontext()), \
                 joint_facing_scan(req["mode"]=="joint" and guard.pc) as fast_facing, \
                 joint_hand_scan(req["mode"]=="joint" and not guard.pc) as fast_hand:
             report.doc["fastFacingScan"] = fast_facing
