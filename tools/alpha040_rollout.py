@@ -38,7 +38,7 @@ def read_verified(path):
     return data
 
 
-def collect(directory, games, seed):
+def collect(directory, games, seed, *, bonus_net=None):
     """Create fresh offline data with the local engine. Never replace a previous run."""
     require(1 <= games <= 128 and seed is not None and 0 <= seed <= 2**32-games, "Invalid count or seed")
     runtime = ROOT/".runtime"
@@ -52,6 +52,10 @@ def collect(directory, games, seed):
         settings[key] = str(path)
     for name in EXPECTED:
         read_verified((SOURCE if name.endswith(".py") else WEIGHTS.parent)/name)
+    if bonus_net is not None:
+        require(bonus_net.is_absolute() and bonus_net.is_file() and "," not in str(bonus_net),
+                "Invalid local bonus model")
+        settings["ECON_COOP_NETS"] = "band_bonus=" + str(bonus_net)
     require(engine.is_file(), "Build v0.4.0 sh_env first")
     env = {k:v for k,v in os.environ.items() if not k.upper().startswith(("SH_","ECON_","SP_","UPEVAL_"))}
     jobs = 1 if games <= 2 else 2
@@ -115,9 +119,7 @@ def batch(run, index, device, np, torch):
     return data, ci, cm
 
 
-def audit(directory, device):
-    import numpy as np
-    import torch
+def reference_model(device, torch, np):
     torch.set_num_threads(1)
     torch.set_float32_matmul_precision("highest")
     if device == "cuda":
@@ -127,12 +129,17 @@ def audit(directory, device):
         torch.backends.cuda.enable_mem_efficient_sdp(False)
         torch.backends.cuda.enable_cudnn_sdp(False)
         torch.backends.cuda.enable_math_sdp(True)
-    net = restore(torch, np).to(device)
+    return restore(torch, np).to(device)
+
+
+def load_run(directory, np):
+    """Validate a complete four-seat trajectory after loading the reference model."""
     from tokens import Run
     run = Run(str(directory), obs=False)
     require(run.meta.get("lay") == 144 and run.tp is not None and run.tmu is not None
             and run.tmf is not None and run.ly is not None, "Missing 0.4.0 inputs")
-    require(run.raw["DYN"] == 92 and run.koff[-1] == run.K and len(run.lg) == run.K,
+    require(run.raw["DYN"] == 92 and run.koff[-1] == run.K and len(run.lg) == run.K
+            and all(len(v) == run.N for v in (run.kc, run.a, run.logp, run.value)) and (run.kc > 0).all(),
             "Inconsistent dimensions")
     require((directory/"cd.f16").stat().st_size == run.K*92*2, "Missing dynamics. Disable SH_LITE.")
     run.cd = np.fromfile(directory/"cd.f16","<f2").reshape(run.K,92)
@@ -152,6 +159,14 @@ def audit(directory, device):
     ids = np.flatnonzero(run.kc > 1)
     require(len(ids) and bonus[ids].any() and np.all((run.a[ids] >= 0) & (run.a[ids] < run.kc[ids])),
             "No bonus decisions or invalid actions")
+    return run, ids, bonus
+
+
+def audit(directory, device):
+    import numpy as np
+    import torch
+    net = reference_model(device, torch, np)
+    run, ids, bonus = load_run(directory, np)
     variants = {"full":(), "noTeam":("tmu","tmf"), "noPool":("tp",),
                 "noLayoutOrSwap":("ly","lyk"), "noPoolLayoutSwap":("tp","ly","lyk")}
     diffs = {k:dict(all=0,bonus=0) for k in variants}
@@ -196,7 +211,7 @@ def audit(directory, device):
     loss.backward()
     norm = float(torch.nn.utils.clip_grad_norm_(head, float("inf"), error_if_nonfinite=True))
     passed = bool(np.isfinite(errors).all() and max(errors) < .002 and diffs["full"]["all"] == 0 and norm > 0)
-    return dict(passed=passed, matches=len(seeds), seats=len(run.games), steps=run.N, candidates=run.K,
+    return dict(passed=passed, matches=len(run.games)//4, seats=len(run.games), steps=run.N, candidates=run.K,
                 decisions=len(ids), bonusDecisions=int(bonus[ids].sum()), scored=int(run.kc[ids].sum()),
                 layoutSteps=int((run.ct[run.koff[ids]] == 14).sum()), swapSteps=int((run.ct[run.koff[ids]] == 15).sum()),
                 maxAbs=dict(zip(("score","logp","value"),errors.tolist())), top1Changes=diffs, mismatches=examples,

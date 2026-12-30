@@ -265,7 +265,8 @@ def inspect_frame(frame, reader, *, pc=False, pc_clock=False):
                 commander=None, disabled=sorted(set(disabled)), static=mode.get("inactiveBondIds") or [],
                 scope=scope, known=scope == "full", owned=owned, message=message)
     if pc_clock and ready and kind=="joint" and scene=="preparation":
-        result.update(pc_clock_reading(frame,mode,rnd))
+        with pc_joint(enabled=True):
+            result.update(pc_clock_reading(frame,mode,rnd))
     return result
 
 

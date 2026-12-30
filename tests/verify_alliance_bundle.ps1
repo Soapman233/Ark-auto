@@ -1,9 +1,9 @@
 # Validate the exact single-file release using an isolated offline extraction.
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$name='ArkAuto-Joint098-Alliance13-win-x64'
+$name='ArkAuto-Joint099-Alliance13-win-x64'
 $exe="$root/dist/$name.exe"
-$replaysDir="$root/runs/desktop/assessment098"
+$replaysDir="$root/runs/desktop/assessment099"
 $output="$replaysDir/bundle"
 $null=New-Item -ItemType Directory -Path $output -Force
 $check=New-Item -ItemType Directory -Path "$root/.runtime/verify-alliance-$([guid]::NewGuid().ToString('N'))"
@@ -44,6 +44,7 @@ try {
         $model -ne '660098d2e99ea7e6b8d47e2542a8cdfe8fbdad0ea7a40651d03bfeb6406b6e17') {throw "Model mismatch"}
     $weights=(Get-FileHash -LiteralPath "$dir/client/data/alliance-13.json").Hash
     if ($weights -ne (Get-FileHash -LiteralPath "$root/client/data/alliance-13.json").Hash) {throw 'Alliance model mismatch'}
+    if ((Get-FileHash -LiteralPath "$dir/.runtime/pc-clock-v1.bin").Hash -ne '2042BB8F5FDE6D997EDC81C9995F82C0A8FF6F6104DCD9C845E981ACE265908F') {throw 'PC timer digest mismatch'}
     $modules=Get-ChildItem -LiteralPath "$dir/tools" -File
     if ($modules.Name -notcontains 'desktop_alpha040.py' -or
         $modules.Name -notcontains 'desktop_alpha040.mjs' -or
@@ -54,9 +55,9 @@ try {
         $modules.Name -notcontains 'desktop_final_guard.py' -or
         $modules.Name -notcontains 'desktop_reverse.py' -or
         $modules.Name -notcontains 'desktop_tactic_clock.py' -or
-        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.9.8') {throw 'Wrong build or missing recovery module'}
+        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.9.9') {throw 'Wrong build or missing recovery module'}
     foreach ($module in 'control','supply_capture','supply_review','supply_scene','shop_gate','shop_window','shop_field','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
-                        'pc_settle','pc_timer','round_read','ready_dispatch','ready_failure','tactic_dispatch','round_order','obstruction','task_stop','replacement','spectator','policy_receipt','stop_channel','sale_guard',
+                        'pc_settle','pc_timer','pc_clock','round_read','ready_dispatch','ready_failure','tactic_dispatch','round_order','obstruction','task_stop','replacement','spectator','policy_receipt','stop_channel','sale_guard',
                         'mumu_supply_view','mumu_supply_policy','phase_watch') {
         if ($modules.Name -notcontains "desktop_$module.py") {throw "Missing desktop_$module.py"}
     }
@@ -107,7 +108,7 @@ try {
         'deployment_recovery','deployment_recovery --frames','move_unsent','move_unsent --frames',
         'joint_audit','move_audit','shop_audit','first_field','first_field --policy',
         'drag_geometry','move_integrity','move_clock','move_guard','move_guard --frames',
-        'joint_warm','pc_settle','pc_settle --native','pc_timer','pc_timer --frames','round_read','round_read --frames','ready_dispatch','ready_dispatch --native','nested_ready --dispatch','task_stop','round_order',
+        'joint_warm','pc_settle','pc_settle --native','pc_timer','pc_timer --frames','pc_clock','pc_clock --frames','round_read','round_read --frames','ready_dispatch','ready_dispatch --native','nested_ready --dispatch','task_stop','round_order',
         'ready_collisions','move_parent','obstruction','ready_identity --frames','ready --frames',
         'source_review','source_review --frames',
         'ready_stall','ready_stall --frames','wait_clock','prep_cache','prep_cache --replay','ready_identity','empty_ready','recovery','recovery --frames','hud',

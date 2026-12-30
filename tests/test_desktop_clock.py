@@ -146,6 +146,59 @@ def replay():
 class PcAttachTests(unittest.TestCase):
     """The first PC shop must belong to the HUD that authorized attachment."""
 
+    def test_pc_deadline_before_roster_navigation_with_fresh_game_state(self):
+        from desktop_worker import DesktopLive
+
+        class Native:
+            def io_snapshot(self):
+                self._snapshot_at = 100
+                self.facts = dict(start="attach", screen="preparation")
+
+            def io_attach_roster(self, entry):
+                self.navigation(entry)
+
+        class Offline(DesktopLive, Native):
+            pass
+
+        for seconds, deadline in ((0, None), (5, None), (8, None), (9, 109), (True, None),
+                                  (66, None), (60, 120), (None, 112)):
+            app = Offline()
+            app.guard, app.navigation = Mock(), Mock()
+            app.req = dict(device="pc", mode="joint", round=1, commander="a",
+                           clientVersion="0.9.9", pcProbeTick=100000, pcProbeSeconds=20)
+            app.multi_modes = {"mode_multi_abyss"}
+            app.reader = SimpleNamespace(mode_records={"mode_multi_abyss":{"rounds":{"1":{"prepTime":65}}}})
+            app.command_band = Mock(return_value="a")
+            app.read_observation = Mock(return_value=dict(config=dict(modeId="mode_multi_abyss"),
+                                                          match=dict(round=1)))
+            app._observation = dict(screen="preparation", round=1, canReady=True, prepSeconds=seconds)
+
+            def reread():
+                app._observation["prepSeconds"] = 12
+                return "preparation"
+
+            app.observe = Mock(side_effect=reread)
+            with self.subTest(seconds=seconds), patch("desktop_phase_watch.verify_waiting"), \
+                    patch("desktop_worker._pc_ticks", return_value=103000), \
+                    patch("desktop_worker.time.perf_counter", return_value=103) as now:
+                if deadline is None:
+                    with self.assertRaises(ValueError):
+                        app.io_snapshot()
+                    app.navigation.assert_not_called()
+                    app.observe.assert_not_called()
+                    continue
+                app.io_snapshot()
+                self.assertEqual(app.observe.call_count, int(seconds is None))
+                self.assertEqual(app._pc_probe_deadline, deadline)
+                app.state = SimpleNamespace()
+                now.return_value = deadline - 5
+                with self.assertRaisesRegex(ValueError, "阵容读取"):
+                    app.io_attach_roster("Screen.ReadRoster")
+                app.navigation.assert_not_called()
+                now.return_value = deadline - 5.001
+                app.io_attach_roster("Screen.ReadRoster")
+                app.navigation.assert_called_once_with("Screen.ReadRoster")
+
     def attached(self, device="pc", *, probe=None, expected=110):
         from desktop_worker import DesktopLive
 

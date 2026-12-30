@@ -638,7 +638,21 @@ def build():
         fact('AlphaArk 0.4.0 联合模拟 复奏 队友 训练 PPO',
              '四席终极模拟 2+8 局。移除队友快照后复奏席 2896 个多选局面的首选变了 233 次。'
              '这是同局面动作变化，未验证胜率差。续训须保留卡池、布局、换人输入，并在桌面可见信息下另做配对盲测。'
-             '只验证了反向传播，没有更新参数。',ROOT/'docs/AlphaArk训练与追赶实验.md')
+             '这一步只验证了反向传播。',ROOT/'docs/AlphaArk训练与追赶实验.md')
+    trial=ROOT/'runs/desktop/assessment099/training'
+    scores=[trial/'screen.json',trial/'teacher.json']
+    if all(p.is_file() for p in scores):
+        masked,full=map(get,scores)
+        assert masked['matches']==full['matches']==128 and full['reference']=='full'
+        assert masked['student']==full['student']=='b08ddc2c81de02870d12d7337bfd9360059d858738180d5a9b45cd6019b2adb0'
+        for result,base in ((masked,118),(full,123)):
+            assert result['scores']['hcl']['base']==base and result['scores']['hcl']['candidate']==124
+            assert result['scores']['hcl']['exactTwoSided']>.05
+        assert masked['scores']['hcl']['losses']==[990060052]
+        fact('AlphaArk 0.4.0 复奏 蒸馏 队友快照 终极模拟 隐藏核心',
+             '128 个同种子开局，复奏缺少显式队友快照时原版隐藏通过 118 次，动作头微调版 124 次。'
+             '完整原版 123 次。不能确认领先。复盘 990060052 的进隐藏退步，下一批需校验仅考虑自己持牌的卡池估计。'
+             '模拟仍保留共享卡池信息，未部署，未测实机时限和倒转净收益。',ROOT/'docs/AlphaArk训练与追赶实验.md')
     lessons=[]
     skills={s['id'] for s in ops['skills']}
     for s in ops['skills']:

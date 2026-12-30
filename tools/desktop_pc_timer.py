@@ -14,6 +14,10 @@ GUARD = "ArkAuto.PcMatchInfo"
 CHECK = "ArkAuto.PcTimerConflict"
 _VETO = ("Multi.Spectating", "Screen.DragIcon", "Battle.ReadyPrompt",
          "Screen.EnemyPanel", "Scene.ActionBoundary")
+_ORDER = ("Battle.MultiReadyWaiting", "Battle.LeaderActive", "Battle.Settlement")
+_ORDER_PROFILE = _ORDER + ("Battle.LeaderHud", "Battle.BadgeColor", "Round.Number",
+                           "Rest.Text", "Battle.CancelReadyText", *_VETO)
+_ORDER_HASH = "c5bd0553eb8f28acd1e1e7230d886252ae5cc735a6a3ceba87bec9b95801b486"
 _PROFILE = (OBSTRUCTION, CROSS, TITLE, "Screen.PrepHud", "Rest.Text", "Prep.ReadyText",
             "Screen.Mode", "Round.Number", "Screen.PrepSeconds", *_VETO)
 _PC = "882128e7e7dbac08d6cd2359e9848a4482f074c94fff1db79fc44402a9566b6d"
@@ -87,6 +91,36 @@ def _label(frame, node, expected):
     return len(rows) == 1 and rows[0].text.strip() == expected and .90 <= rows[0].score <= 1
 
 
+def _clear(frame):
+    """Require all five native misses on this image. Never modify the caller's pipeline."""
+    from maa.pipeline import JOr, JRecognitionType
+    profile, digest = _profile(frame.context, _ORDER_PROFILE)
+    if digest != _ORDER_HASH:
+        return all(frame.node(name).hit is False for name in _VETO)
+
+    # On the known PC resource these three Ands use only fixed ROIs.
+    # Test cancel, the leader marker and the settlement HUD before the
+    # corresponding text. Keep each original box source when both match.
+    local = frame.context.clone()
+    options = {}
+    for name in _ORDER:
+        p = profile[name]["recognition"]["param"]
+        options[name] = dict(all_of=p["all_of"][::-1], box_index=1)
+        p.update(options[name])
+    if not local.override_pipeline(options) or _profile(local, _ORDER_PROFILE)[0] != profile:
+        return False
+    detail = local.run_recognition_direct(JRecognitionType.Or, JOr(any_of=list(_VETO)), frame.image)
+    if detail is None or detail.hit is not False or str(detail.algorithm) != "Or":
+        return False
+    children, raw = detail.best_result.sub_results, detail.raw_detail
+    return (len(children) == len(raw) == len(_VETO)
+            and all(child.hit is False and child.box is None and row["box"] is None
+                    and child.name == row["name"] == name
+                    and str(child.algorithm) == row["algorithm"] == profile[name]["recognition"]["type"]
+                    and child.reco_id == row["reco_id"] > 0
+                    for name, child, row in zip(_VETO, children, raw)))
+
+
 def _conflict(context, image):
     # This callback is the final alternative after the native X surround
     # and title. Insufficient evidence must preserve the original obstruction.
@@ -97,7 +131,7 @@ def _conflict(context, image):
             frame = Frame(context, image)
             if (not is_spectator(frame) and _label(frame, "Rest.Text", "休息一下")
                     and _label(frame, "Prep.ReadyText", "准备就绪")
-                    and all(frame.node(name).hit is False for name in _VETO)):
+                    and _clear(frame)):
                 return None
     except Exception:
         # Maa treats an uncaught callback error as a miss, which would

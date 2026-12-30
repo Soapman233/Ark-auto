@@ -45,6 +45,78 @@ class TimerTests(unittest.TestCase):
             resource.override_pipeline.assert_not_called()
 
 
+class TimerOrderTests(unittest.TestCase):
+    def setUp(self):
+        from copy import deepcopy
+        fake = NS(JOr=lambda **kw: kw, JRecognitionType=NS(Or="Or"))
+        modules = patch.dict(sys.modules, {"maa.pipeline": fake})
+        modules.start()
+        self.addCleanup(modules.stop)
+        context, self.local = Mock(), Mock()
+        self.frame = NS(context=context, image=object(), node=Mock())
+        context.clone.return_value = self.local
+        algs = ("And", "TemplateMatch", "And", "Or", "Or")
+        self.nodes = {name: dict(recognition=dict(type=alg)) for name, alg in zip(timer._VETO, algs)}
+        for name in timer._ORDER:
+            self.nodes[name] = dict(recognition=dict(type="And", param=dict(all_of=["A", "B"], box_index=0)))
+        clone = deepcopy(self.nodes)
+
+        def override(options):
+            for key, changes in options.items():
+                clone[key]["recognition"]["param"].update(changes)
+            return True
+
+        self.local.override_pipeline.side_effect = override
+        profile = patch.object(timer, "_profile", side_effect=lambda source, keys:
+                               (deepcopy(self.nodes if source is context else clone), timer._ORDER_HASH))
+        profile.start()
+        self.addCleanup(profile.stop)
+        children = [NS(name=n, algorithm=a, hit=False, box=None, reco_id=i)
+                    for i, (n, a) in enumerate(zip(timer._VETO, algs), 1)]
+        self.detail = NS(algorithm="Or", hit=False, best_result=NS(sub_results=children),
+                         raw_detail=[vars(x).copy() for x in children])
+        self.local.run_recognition_direct.return_value = self.detail
+
+    def test_five_misses_on_the_same_image_and_only_local_overrides(self):
+        self.assertTrue(timer._clear(self.frame))
+        self.local.override_pipeline.assert_called_once_with(
+            {name: dict(all_of=["B", "A"], box_index=1) for name in timer._ORDER})
+        self.local.run_recognition_direct.assert_called_once_with("Or", dict(any_of=list(timer._VETO)),
+                                                                  self.frame.image)
+        self.frame.context.override_pipeline.assert_not_called()
+        self.frame.node.assert_not_called()
+
+    def test_any_veto_incomplete_or_conflicting_receipt_blocks(self):
+        for child in self.detail.best_result.sub_results:
+            for override in (dict(hit=True), dict(hit=None), dict(box=[1,2,3,4]),
+                             dict(name="other"), dict(algorithm="OCR"), dict(reco_id=0)):
+                with patch.multiple(child, **override):
+                    self.assertFalse(timer._clear(self.frame))
+        with patch.object(self.detail, "raw_detail", self.detail.raw_detail[:-1]):
+            self.assertFalse(timer._clear(self.frame))
+        with patch.object(self.detail, "hit", True):
+            self.assertFalse(timer._clear(self.frame))
+        self.local.run_recognition_direct.return_value = None
+        self.assertFalse(timer._clear(self.frame))
+        self.frame.node.assert_not_called()
+
+    def test_failed_or_unapplied_clone_cannot_authorize(self):
+        self.local.override_pipeline.side_effect = None
+        for result in (True, False):
+            self.local.override_pipeline.return_value = result
+            self.assertFalse(timer._clear(self.frame))
+        self.local.run_recognition_direct.assert_not_called()
+
+    def test_other_profile_keeps_the_original_five_vetoes(self):
+        with patch.object(timer, "_profile", return_value=({}, "other")):
+            self.frame.node.return_value = NS(hit=False)
+            self.assertTrue(timer._clear(self.frame))
+            self.assertEqual([c.args[0] for c in self.frame.node.call_args_list], list(timer._VETO))
+            self.frame.node.return_value = NS(hit=True)
+            self.assertFalse(timer._clear(self.frame))
+        self.frame.context.clone.assert_not_called()
+
+
 def replay():
     kit = APP / ".runtime/ark-full/ArkHarness"
     sys.path[:0] = [str(kit), str(ROOT / "tests")]
@@ -184,6 +256,14 @@ def replay():
             expect("spectator", ready, True, timer.GUARD)
         with patch.object(timer, "_label", side_effect=RuntimeError("OCR error")):
             expect("failure", ready, True, timer.GUARD)
+        # A callback exception must never turn a failed grouped recognition into permission.
+        before_order = timer._profile(tasks.context, timer._ORDER_PROFILE)
+        assert before_order[1] == timer._ORDER_HASH
+        with patch.object(type(tasks.context), "run_recognition_direct",
+                          side_effect=RuntimeError("native Or failed")) as fail:
+            expect("veto-failure", ready, True, timer.GUARD)
+            assert fail.called
+        assert timer._profile(tasks.context, timer._ORDER_PROFILE) == before_order
 
     vision = ladder_vision.install()
     try:

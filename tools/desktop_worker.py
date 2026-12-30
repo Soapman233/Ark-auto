@@ -732,6 +732,11 @@ class DesktopLive(PrepLink):
             before = self.read_observation(entry="ReadScreen")
             self._verified_band = self.command_band()
             check_match(self.req, before, self._verified_band, self.multi_modes)
+            if self._pc_probe_deadline is not None:
+                # The engine has not selected its mode yet. Use the mode just
+                # verified from the read-only screen, not a requested hint.
+                mode = self.reader.mode_records.get(before["config"]["modeId"]) or {}
+                self._pc_probe_deadline, _ = self._attach_budget(before["match"]["round"], mode)
             self.guard.check()
         if scene in {"privateRoom", "briefing", "entrance", "multiEntrance", "lobby",
                      "gameHome", "title", "difficultySelection", "squadSelection", "strategySelection"}:
@@ -746,38 +751,53 @@ class DesktopLive(PrepLink):
         self.guard.check()
         super().io_attach_state()
 
+    def _attach_budget(self, rnd, mode):
+        # A passive reread can fill a gap. It never restarts the clock.
+        self.guard.check()
+        snap = self._observation
+        seconds = snap.get("prepSeconds")
+        if (seconds is None and snap.get("screen") == "preparation"
+                and snap.get("canReady") is True and type(snap.get("round")) is int and snap["round"] == rnd):
+            # One passive re-read for missing digits. Keep the original
+            # timestamp so another capture cannot extend this round.
+            if self.observe() != "preparation":
+                raise ValueError("复核倒计时期间画面已变化，未打开对局信息")
+            self.guard.check()
+            snap = self._observation
+            seconds = snap.get("prepSeconds")
+        limit = mode.get("rounds", {}).get(str(rnd), {}).get("prepTime")
+        if (snap.get("screen") != "preparation" or snap.get("canReady") is not True
+                or type(snap.get("round")) is not int or snap["round"] != rnd
+                or type(limit) is not int or not 0 < limit <= 215
+                or type(seconds) is not int or not 0 <= seconds <= limit):
+            raise ValueError("无法核实接管时的多人整备倒计时，未打开对局信息")
+        deadline = self._snapshot_at + seconds
+        probe = _pc_probe_ceiling(self.req, rnd)
+        if probe is not None:
+            deadline = min(deadline, probe, self._pc_probe_deadline or probe)
+        panel = getattr(self, "_operator_deadline", None)
+        if panel is not None:
+            deadline = min(deadline, panel)
+        now = time.perf_counter()
+        if not self._snapshot_at <= now < deadline - 5:
+            raise ValueError("接管时整备余量不足，未打开对局信息，请手动就绪")
+        return deadline, seconds
+
+    def io_attach_roster(self, entry):
+        if self._pc_probe_deadline is not None:
+            # Screen.ReadRoster can enter Scene.Navigate before Attach.Info.
+            # Recheck after the native attach has allocated a new GameState.
+            self.guard.check()
+            now = time.perf_counter()
+            if not self._snapshot_at <= now < self._pc_probe_deadline - 5:
+                raise ValueError("接管时整备余量不足，未进入阵容读取，请手动就绪")
+        return super().io_attach_roster(entry)
+
     def io_attach_info(self):
         if self.clock is not None:
-            # Attach.Info opens a panel before the native Attach.Finish
-            # arms the clock. Roster OCR may already have spent the budget.
-            self.guard.check()
-            snap, rnd = self._observation, self.state.round
-            seconds = snap.get("prepSeconds")
-            if (seconds is None and snap.get("screen") == "preparation"
-                    and snap.get("canReady") is True and type(snap.get("round")) is int and snap["round"] == rnd):
-                # One passive re-read for missing digits. Keep the original
-                # timestamp so another capture cannot extend this round.
-                if self.observe() != "preparation":
-                    raise ValueError("复核倒计时期间画面已变化，未打开对局信息")
-                self.guard.check()
-                snap = self._observation
-                seconds = snap.get("prepSeconds")
-            limit = self.gd.mode["rounds"].get(str(rnd), {}).get("prepTime")
-            if (snap.get("screen") != "preparation" or snap.get("canReady") is not True
-                    or type(snap.get("round")) is not int or snap["round"] != rnd
-                    or type(limit) is not int or not 0 < limit <= 215
-                    or type(seconds) is not int or not 0 <= seconds <= limit):
-                raise ValueError("无法核实接管时的多人整备倒计时，未打开对局信息")
-            deadline = self._snapshot_at + seconds
-            probe = _pc_probe_ceiling(self.req, rnd)
-            if probe is not None:
-                deadline = min(deadline, probe, self._pc_probe_deadline or probe)
-            panel = getattr(self, "_operator_deadline", None)
-            if panel is not None:
-                deadline = min(deadline, panel)
-            now = time.perf_counter()
-            if not self._snapshot_at <= now < deadline - 5:
-                raise ValueError("接管时整备余量不足，未打开对局信息，请手动就绪")
+            # Roster OCR may already have spent the budget.
+            rnd = self.state.round
+            deadline, seconds = self._attach_budget(rnd, self.gd.mode)
             self.start_prep_timer(rnd, self._snapshot_at, min(seconds, deadline - self._snapshot_at))
             self.guard.check()
             remaining = self.prep_deadline()

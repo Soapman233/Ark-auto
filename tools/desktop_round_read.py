@@ -1,4 +1,4 @@
-"""Disambiguate clipped PC joint round labels on the current frame only."""
+"""Verify PC joint round and timer labels on the current frame only."""
 from contextlib import contextmanager
 from functools import wraps
 
@@ -128,6 +128,9 @@ def pc_joint(*, enabled):
         raw = original(frame, name, **options)
         if name == _ROUND and raw:
             return _check(frame, raw, options)
+        if name == _TIMER and raw == "" and options == {"min_score": .95}:
+            from desktop_pc_clock import supplement
+            return supplement(frame)
         return raw
 
     text._pc_joint_round = True
