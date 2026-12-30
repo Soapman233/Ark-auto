@@ -34,11 +34,24 @@ Set-Location Ark-auto
 
 Keep the executable inside the checkout. You can reopen it without rebuilding. The library needs no model weights, Python environment, or web server.
 
-**Try it** — Search for `Mon3tr` and select `复奏四合院`. The guide recommends holding cheap pairs early. If you're still missing two or more core operators, forcing the full lineup can cost you fights. Look under **转阵** for alternatives and **攻略来源** for the original guides.
+**Try it** — Search for `Mon3tr` and select `复奏四合院`. The guide recommends keeping low-cost pairs to defend your lanes early. If you're still missing two or more core operators by midgame, consider switching lineups.
 
 <p align="center">
   <img src="docs/assets/library-source.png" alt="The desktop library with a searchable lineup list on the left and core operators, stage-by-stage advice, risks and sources on the right" width="848">
 </p>
+
+<details>
+<summary>Reading the Chinese interface</summary>
+
+| On screen | What to look for |
+| --- | --- |
+| 流派、干员或别名 | Search by lineup, operator, or alias. Try `Mon3tr`. |
+| 核心 · 替补 | The operators to build around and who can stand in for them. |
+| 开局 · 中期 · 关底 | Advice for the opening, midgame, and final fight. |
+| 转阵 | When to switch lineups and which operators to keep. |
+| 攻略来源 | Links to the original video guides. |
+
+</details>
 
 ## Strategy notes
 
@@ -82,9 +95,14 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 ## Multiplayer status
 
 > [!WARNING]
-> **Multiplayer validation is pending.** Avoid public matchmaking. Automation can put your account at risk and affect teammates. Handle supply picks manually. Runs that require this step do not count toward validation. A release requires three consecutive multiplayer runs on the same build, device type, and mode. Each run must finish without intervention from round one through the results screen and pass human review. [Release criteria](RELEASING.md)
+> **Avoid public matchmaking.** Automation can put your account at risk and affect teammates. Supply picks still require manual input.
 
-The [PC replay report](docs/多人就绪等待与中断提示-v0.9.3.md) tracks a delay before the **Ready** button is checked. Four of 36 scenarios timed out under load. All 36 passed on a second run with the same build. Both runs used saved images and simulated input. If a log says a click was sent but the result is unknown, check the game before clicking again.
+| Check | Status for the 0.9.4 test build |
+| --- | --- |
+| [Offline replay](docs/多人数字识别与观战回执-v0.9.4.md) | The client now rejects a teammate's battle screen as proof that you're ready. All 27 PC test cases behaved as expected, but one simulated keypress took 5.11 seconds on two cores. |
+| [Live multiplayer](RELEASING.md) | **0 of 3** consecutive runs verified. Each run must go from round one to results without intervention and pass human review. All three must use the same build, device type, and mode. |
+
+If a log says a click was sent but the result is unknown, return to your own board and check your status before clicking again.
 
 ## Contribute
 
