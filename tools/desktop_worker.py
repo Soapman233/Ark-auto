@@ -649,6 +649,8 @@ class DesktopLive(PrepLink):
             if self.guard.pc:
                 self.tasker.screen_recognizers.desktop_pc_controller = self.controller
                 import desktop_pc_settle
+                import desktop_pc_timer
+                self.report.doc["pcTimerGuard"] = desktop_pc_timer.install(self.tasker.screen_recognizers.resource)
                 desktop_pc_settle.install(self)
             import desktop_joint
             import desktop_read_timing

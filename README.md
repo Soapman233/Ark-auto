@@ -97,11 +97,12 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 > [!WARNING]
 > **Avoid public matchmaking.** Automation can put your account at risk and affect teammates. Supply picks still require manual input.
 
-| Check | Status for the 0.9.7 test build |
+| Check | Status for the 0.9.8 test build |
 | --- | --- |
 | [AlphaArk 0.4.0](docs/AlphaArk-0.4.0-v0.9.7.md) | Across 100 multiplayer positions, warm decision latency at P95 fell from 48 to 12 ms. Median working set grew by 180 MiB. With three fixed model teammates, both versions cleared 32/32 simulated hidden bosses. |
 | [PC replay tests](docs/多人回合识别与手牌出售-v0.9.6.md) | In 72 offline cases, the new round check blocked all 24 false Ready confirmations seen in the previous build. It also rejected two valid round 2 cases with heavy compression. |
-| Known issue | A tilted countdown display on the blue interface can look like a close button. The client may stop before reading the lineup. |
+| [PC timer checks](docs/多人计时牌与等待复核-v0.9.8.md) | Cleared 30 of 31 false blocks on blue timers. All 83 full match panels stayed blocked. The extra checks take longer, and the countdown may still be unreadable. |
+| [Training study](docs/AlphaArk训练与追赶实验.md) | Removing teammate snapshots changed 233 of 2,896 first choices for one seat in ten simulated matches. Win rates need separate evaluation. |
 | [Live multiplayer](RELEASING.md) | **0 of 3** consecutive runs verified. Each run must go from round one to results without intervention and pass human review. All three must use the same build, device type, and mode. |
 
 If a log says a click was sent but the result is unknown, return to your own board and check your status before clicking again.

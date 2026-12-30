@@ -16,7 +16,7 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 APP = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", ROOT)).resolve()
 KIT = APP / ".runtime/ark-full/ArkHarness"
-OUT = Path(os.environ.get("ARK_REPLAY_OUTPUT", ROOT / "runs/desktop/assessment097/integration")).resolve()
+OUT = Path(os.environ.get("ARK_REPLAY_OUTPUT", ROOT / "runs/desktop/assessment098/integration")).resolve()
 sys.path[:0] = [str(APP / "tools"), str(KIT)]
 import desktop_alpha as alpha
 import desktop_worker as worker
@@ -43,7 +43,7 @@ def configurations(inputs):
     engines = {}
     observed = set()
     for row in inputs:
-        req = dict(row, token="offline", clientVersion="v0.9.7")
+        req = dict(row, token="offline", clientVersion="v0.9.8")
         assert req["mode"] in ("solo", "joint") and req["device"] in ("adb", "pc")
         assert req["start"] in ("attach", "jointBriefing")
         model = alpha.select(req)

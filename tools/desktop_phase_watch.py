@@ -151,6 +151,9 @@ def _bind_probe(frame, rnd, *, unsent=False):
 def _witnesses(frame, binding, snap):
     if binding and snap.get("screen") == "preparation" and snap.get("canReady") is True:
         return tuple(frame.results.get(name) for name in _NODES)
+    if (binding and not binding[-1] and snap.get("screen") == "readyWaiting"
+            and snap.get("canReady") is False and getattr(frame.results.get(_SCENE), "hit", None) is False):
+        return tuple(frame.results.get(name) for name in _NODES)
 
 
 def _no_picker(icon, profile):
@@ -169,6 +172,19 @@ def _no_picker(icon, profile):
                     for row, match in zip(matches, icon.all_results)))
 
 
+def _scene_trace(scene, names):
+    """Require the expected ordered native children and their actual receipts."""
+    import desktop_shop_gate as gate
+    children = gate.children(scene)
+    raw = scene.raw_detail
+    return (str(scene.algorithm) == "Or" and names and len(raw) == len(children) == len(names)
+            and all(row["name"] == child.name == name and row["reco_id"] == child.reco_id
+                    and row["algorithm"] == str(child.algorithm)
+                    and row["box"] == (list(child.box) if child.box is not None else None)
+                    and child.hit is (scene.hit if index == len(names)-1 else False)
+                    for index, (child, row, name) in enumerate(zip(children, raw, names))))
+
+
 def _probe_obstruction(frame, binding, witnesses):
     """Skip only complete misses inside the clone. Leave the original Frame intact."""
     import desktop_shop_gate as gate
@@ -185,23 +201,41 @@ def _probe_obstruction(frame, binding, witnesses):
                 or any(results.get(k) is not x for k,x in zip(_NODES,witnesses))):
             raise RuntimeError(UNKNOWN)
 
-    def reduced():
-        if (gate.O in results or not ladder_vision._prep_labels(scene, _SCENE)
-                or detail.hit is not False or not gate.complete(detail, _DETAIL, profile)
-                or not _no_picker(icon, profile)):
+    def misses():
+        if gate.O in results or not _no_picker(icon, profile):
+            return None
+        if not unsent and scene.name == _SCENE and scene.hit is False and detail is None:
+            # A blank HUD still made screen_snapshot check the facing icon.
+            # No operator-detail read was made. Keep it and every other branch.
+            names = frame.data(_SCENE)["recognition"]["param"]["any_of"]
+            return {_DIRECTION} if _scene_trace(scene, names) else None
+        if (not ladder_vision._prep_labels(scene, _SCENE) or detail.hit is not False
+                or not gate.complete(detail, _DETAIL, profile)):
             return None
         skip = {_DIRECTION, _DETAIL}
-        # Unsent recovery may have a dynamically assembled scene. In that
-        # path rely only on the two direct reads and recheck the bond panel.
-        if not unsent:
-            if (scene.name != _SCENE or gate.children(scene)[0] is not bond
-                    or bond.hit is not False or not gate.complete(bond, _BOND, profile)):
-                return None
-            first = scene.raw_detail[0]
-            if (first["name"] != _BOND or first["reco_id"] != bond.reco_id
-                    or first["algorithm"] != str(bond.algorithm) or first["box"] is not None):
-                return None
+        if unsent:
+            return skip
+        if (gate.children(scene)[0] is not bond or bond.hit is not False
+                or not gate.complete(bond, _BOND, profile)):
+            return None
+        first = scene.raw_detail[0]
+        if (first["name"] != _BOND or first["reco_id"] != bond.reco_id
+                or first["algorithm"] != str(bond.algorithm) or first["box"] is not None):
+            return None
+        if scene.name == _SCENE:
             skip.add(_BOND)
+        else:
+            # Ladder's one-off Or still ran the two direct snapshot checks.
+            # Never reuse its nested bond result. Only accept the known shape.
+            names = [_BOND, "Screen.Drag", "Screen.PrepHud"]
+            if not _scene_trace(scene, names):
+                return None
+        return skip
+
+    def reduced():
+        skip = misses()
+        if not skip:
+            return None
         # active() pins all 22 native definitions, including the whole Or.
         heads = profile[gate.O]["recognition"]["param"]["any_of"]
         if heads[:-1] != gate.PREFIX:
@@ -216,8 +250,7 @@ def _probe_obstruction(frame, binding, witnesses):
             return True
         proof = {**profile, gate.O: {"recognition": {"type": "Or", "param": {"any_of": [*tail, heads[-1]]}}}}
         if (result is not None and result.hit is False and gate.complete(result, gate.O, proof)
-                and gate.O not in results and _task(clone) == task and gate.active(ctx) == profile
-                and detail.hit is False and gate.complete(detail, _DETAIL, profile) and _no_picker(icon, profile)):
+                and _task(clone) == task and gate.active(ctx) == profile and misses() == skip):
             return False
         return None
 

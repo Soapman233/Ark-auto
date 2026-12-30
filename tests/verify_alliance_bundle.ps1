@@ -1,9 +1,9 @@
 # Validate the exact single-file release using an isolated offline extraction.
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$name='ArkAuto-Joint097-Alliance13-win-x64'
+$name='ArkAuto-Joint098-Alliance13-win-x64'
 $exe="$root/dist/$name.exe"
-$replaysDir="$root/runs/desktop/assessment097"
+$replaysDir="$root/runs/desktop/assessment098"
 $output="$replaysDir/bundle"
 $null=New-Item -ItemType Directory -Path $output -Force
 $check=New-Item -ItemType Directory -Path "$root/.runtime/verify-alliance-$([guid]::NewGuid().ToString('N'))"
@@ -54,9 +54,9 @@ try {
         $modules.Name -notcontains 'desktop_final_guard.py' -or
         $modules.Name -notcontains 'desktop_reverse.py' -or
         $modules.Name -notcontains 'desktop_tactic_clock.py' -or
-        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.9.7') {throw 'Wrong build or missing recovery module'}
+        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.9.8') {throw 'Wrong build or missing recovery module'}
     foreach ($module in 'control','supply_capture','supply_review','supply_scene','shop_gate','shop_window','shop_field','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
-                        'pc_settle','round_read','ready_dispatch','ready_failure','tactic_dispatch','round_order','obstruction','task_stop','replacement','spectator','policy_receipt','stop_channel','sale_guard',
+                        'pc_settle','pc_timer','round_read','ready_dispatch','ready_failure','tactic_dispatch','round_order','obstruction','task_stop','replacement','spectator','policy_receipt','stop_channel','sale_guard',
                         'mumu_supply_view','mumu_supply_policy','phase_watch') {
         if ($modules.Name -notcontains "desktop_$module.py") {throw "Missing desktop_$module.py"}
     }
@@ -107,7 +107,7 @@ try {
         'deployment_recovery','deployment_recovery --frames','move_unsent','move_unsent --frames',
         'joint_audit','move_audit','shop_audit','first_field','first_field --policy',
         'drag_geometry','move_integrity','move_clock','move_guard','move_guard --frames',
-        'joint_warm','pc_settle','pc_settle --native','round_read','round_read --frames','ready_dispatch','ready_dispatch --native','nested_ready --dispatch','task_stop','round_order',
+        'joint_warm','pc_settle','pc_settle --native','pc_timer','pc_timer --frames','round_read','round_read --frames','ready_dispatch','ready_dispatch --native','nested_ready --dispatch','task_stop','round_order',
         'ready_collisions','move_parent','obstruction','ready_identity --frames','ready --frames',
         'source_review','source_review --frames',
         'ready_stall','ready_stall --frames','wait_clock','prep_cache','prep_cache --replay','ready_identity','empty_ready','recovery','recovery --frames','hud',

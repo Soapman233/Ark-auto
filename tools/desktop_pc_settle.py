@@ -23,6 +23,7 @@ _PROFILE = ("Screen.Scene", "Screen.CommandDetails", "Screen.PrepHud", "Rest.Tex
             "Command.Title", "Scene.Obstruction", "Shop.Expanded", "Shop.RefreshText",
             "Shop.CollapseText", "Shop.ConfirmLevelText")
 _PC_HASH = "a38f52fb1ab981861c8c0c1f19cbb0f39158fbe2a9cd8586d040ae8258f4e781"
+_TIMER_HASH = "eb1a0b34f63c0f90cee8dc4df99199cbb87be3fe08f458fcd3e3722384558d6d"
 
 
 def order_checks(session, options):
@@ -42,10 +43,13 @@ def order_checks(session, options):
             raw = session.resource.get_node_data(name)
             profile[name] = {key: raw[key] for key in ("enabled", "inverse", "recognition")}
         data = json.dumps(profile, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
-        if sha256(data).hexdigest() != _PC_HASH:
-            return False
         branches = profile["Scene.Obstruction"]["recognition"]["param"]["any_of"]
-    except (AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+        if sha256(data).hexdigest() != _PC_HASH:
+            import desktop_pc_timer as timer
+            if (branches[2] != timer.GUARD or any(name in options for name in timer.TIMER_PROFILE)
+                    or timer._profile(session.resource, _PROFILE + timer.TIMER_PROFILE)[1] != _TIMER_HASH):
+                return False
+    except (AttributeError, IndexError, KeyError, RuntimeError, TypeError, ValueError):
         return False
     # With no command panel, Screen.Scene still reads the adjacent PrepHud.
     # Keep both native Ands' original box sources and all eight obstructions.

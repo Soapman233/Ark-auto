@@ -213,6 +213,7 @@ class SameFrameObstruction(unittest.TestCase):
         def node(kind="OCR", **kw):
             return {"recognition": {"type":kind, "param":kw}}
 
+        self.leaf, self.branch = leaf, branch
         self.tail = [n for n in gate.PREFIX if n not in (watch._BOND, watch._DETAIL, watch._DIRECTION)]
         panel = ["Screen.OperatorDetails", "HandSale.Button", "Withdraw.Icon"]
         self.profile = {k:node() for k in self.tail + panel + [gate.E, gate.C]}
@@ -268,6 +269,71 @@ class SameFrameObstruction(unittest.TestCase):
         self.frame.hit.return_value = False
         self.assertTrue(self.read())
         self.frame.hit.assert_not_called()
+
+    def variant(self, *, blank):
+        self.bind()
+        gate = self.gate
+        drag = self.leaf("Screen.Drag")
+        hud = self.leaf("Screen.PrepHud") if blank else gate.children(self.scene)[1]
+        self.scene = self.branch(watch._SCENE if blank else "recognition/Or/full",
+                                 "Or", not blank, self.bond, drag, hud)
+        self.frame.results[watch._SCENE] = self.scene
+        if blank:
+            self.frame.results.pop(watch._DETAIL)
+            names = [watch._BOND, "Screen.Drag", "Screen.PrepHud"]
+            self.frame.data = Mock(return_value={"recognition":{"param":{"any_of":names}}})
+        self.witnesses = watch._witnesses(self.frame, self.binding, waiting(4) if blank else prep())
+        self.assertIsNotNone(self.witnesses)
+        keep = [name for name in gate.PREFIX if name != watch._DIRECTION and (blank or name != watch._DETAIL)]
+        misses = {watch._BOND: self.bond, watch._DETAIL: self.detail}
+        rest = [misses[name] if name in misses else self.leaf(name) for name in keep]
+        tail = self.branch("And", "And", False, self.leaf(gate.E))
+        self.result = self.branch(gate.O, "Or", False, *rest, tail)
+        self.recognize.return_value = self.result
+        return [*keep, dict(recognition="And", all_of=[gate.E,gate.C])]
+
+    def test_blank_wait_skips_only_proven_picker_miss(self):
+        plan = self.variant(blank=True)
+        self.assertFalse(self.read())
+        self.recognize.assert_called_once_with(self.gate.O, self.frame.image, {self.gate.O:dict(any_of=plan)})
+        self.assertIn(watch._DETAIL, plan)
+        self.assertIn(watch._BOND, plan)
+        self.assertIsNone(watch._witnesses(self.frame, self.binding, {**waiting(4), "canReady":0}))
+        self.assertIsNone(watch._witnesses(self.frame, (*self.binding[:-1], True), waiting(4)))
+        self.frame.hit.assert_not_called()
+
+    def test_compact_scene_rechecks_bond_and_blocks_on_positive(self):
+        plan = self.variant(blank=False)
+        self.assertFalse(self.read())
+        self.recognize.assert_called_once_with(self.gate.O, self.frame.image, {self.gate.O:dict(any_of=plan)})
+        self.assertIn(watch._BOND, plan)
+        self.result.hit = True
+        self.assertTrue(self.read())
+        self.frame.hit.assert_not_called()
+
+    def test_blank_partial_scene_or_icon_uses_native(self):
+        self.variant(blank=True)
+        for change in (patch.object(self.scene, "raw_detail", self.scene.raw_detail[:-1]),
+                       patch.dict(self.scene.raw_detail[1], {"reco_id":19}),
+                       patch.object(self.icon, "all_results", self.icon.all_results[:1])):
+            with change:
+                self.assertTrue(self.read())
+                self.frame.hit.assert_called_once_with(self.gate.O)
+                self.frame.hit.reset_mock()
+                self.recognize.assert_not_called()
+
+    def test_compact_scene_inconsistent_or_changed_during_clone_uses_native(self):
+        self.variant(blank=False)
+        with patch.dict(self.scene.raw_detail[1], {"name":"Other"}):
+            self.assertTrue(self.read())
+            self.recognize.assert_not_called()
+        self.frame.hit.reset_mock()
+        def mutate(*args):
+            self.detail.hit = True
+            return self.result
+        self.recognize.side_effect = mutate
+        self.assertTrue(self.read())
+        self.frame.hit.assert_called_once_with(self.gate.O)
 
     def test_nonfresh_or_unverified_frame_uses_native(self):
         for rnd in (True, 1, 4.0, 15):
@@ -415,7 +481,7 @@ def compare_reads(tasker, ctl, hook, output):
         path = Path("tools") / (name + ".py")
         hashes[name] = digest(APP/path)
         assert hashes[name] == digest(ROOT/path)
-    samples = {"r4c": 4, "clear": 10, "r9late": 10, "mid3": 3, "r4mid": 5, "game5": 6, "9go": 9}
+    samples = {"r4c": 4, "clear": 10, "r9late": 10, "mid3": 3, "r4mid": 5, "r4b": 4, "game5": 6, "9go": 9}
     images = {k: digest(ROOT/".runtime/trial10"/f"joint034-{k}.png") for k in samples}
     live = NS(tasker=tasker)
     rows = []
@@ -486,7 +552,7 @@ def compare_reads(tasker, ctl, hook, output):
                     pair[label].append(one(label, tag, rnd, step))
             for idx, (a, b) in enumerate(zip(pair["A"], pair["B"])):
                 assert a["trace"] == b["trace"], (a, b)
-                expected = tag in ("r4c", "clear", "r9late", "mid3") and idx == 0
+                expected = tag in ("r4c", "clear", "r9late", "mid3", "r4mid", "r4b", "9go")
                 assert bool(b.get("reduced")) == expected, b
     data = dict(offline=True, verifiedLive=False, deviceInputs=0, virtualInputs=ctl.inputs,
                 package=APP.name, sourceSha256=hashes, frameSha256=images, rows=rows)

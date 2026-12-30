@@ -26,6 +26,7 @@ SUITES = {
         "test_unverified_or_interrupted_input_never_retried",
     ],
     "shop_preview": ["ShopPreviewTests"],
+    "pc_timer": ["TimerTests"],
     "pc_settle": ["SettleTests"],
     "round_read": ["RoundReadTests", "HandRoundTests"],
     "joint_warm": ["JointWarmTests"],

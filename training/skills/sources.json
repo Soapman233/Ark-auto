@@ -19,13 +19,13 @@
     "limit": "坚雷四合院"
   },
   "counts": {
-    "total": 154,
+    "total": 160,
     "videos": 68,
     "episodes": 86,
-    "references": 253,
+    "references": 261,
     "review": {
       "已审阅": 38,
-      "仅索引": 104,
+      "仅索引": 110,
       "旧季隔离": 12
     }
   },
@@ -3985,6 +3985,144 @@
       "canDriveActions": false
     },
     {
+      "title": "Rust 引擎",
+      "url": "https://github.com/Archettto/alpha-ark/blob/v0.4.0/engine/src/coop.rs",
+      "bvid": null,
+      "part": null,
+      "styleIds": [],
+      "review": "仅索引",
+      "evidence": [
+        "标题、目录或未核实的引用"
+      ],
+      "references": [
+        {
+          "file": "docs/AlphaArk训练与追赶实验.md",
+          "line": 7,
+          "title": "Rust 引擎",
+          "url": "https://github.com/Archettto/alpha-ark/blob/v0.4.0/engine/src/coop.rs",
+          "styleIds": [],
+          "review": "仅索引",
+          "evidence": "标题、目录或未核实的引用"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
+      "title": "经济模型",
+      "url": "https://github.com/Archettto/alpha-ark/blob/v0.4.0/training/econ/full/attn/model.py",
+      "bvid": null,
+      "part": null,
+      "styleIds": [],
+      "review": "仅索引",
+      "evidence": [
+        "标题、目录或未核实的引用"
+      ],
+      "references": [
+        {
+          "file": "docs/AlphaArk训练与追赶实验.md",
+          "line": 8,
+          "title": "经济模型",
+          "url": "https://github.com/Archettto/alpha-ark/blob/v0.4.0/training/econ/full/attn/model.py",
+          "styleIds": [],
+          "review": "仅索引",
+          "evidence": "标题、目录或未核实的引用"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
+      "title": "PPO 训练器",
+      "url": "https://github.com/Archettto/alpha-ark/blob/v0.4.0/training/econ/full/attn/ppo_attn.py",
+      "bvid": null,
+      "part": null,
+      "styleIds": [],
+      "review": "仅索引",
+      "evidence": [
+        "标题、目录或未核实的引用"
+      ],
+      "references": [
+        {
+          "file": "docs/AlphaArk训练与追赶实验.md",
+          "line": 9,
+          "title": "PPO 训练器",
+          "url": "https://github.com/Archettto/alpha-ark/blob/v0.4.0/training/econ/full/attn/ppo_attn.py",
+          "styleIds": [],
+          "review": "仅索引",
+          "evidence": "标题、目录或未核实的引用"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
+      "title": "Token 读取器",
+      "url": "https://github.com/Archettto/alpha-ark/blob/v0.4.0/training/econ/full/attn/tokens.py",
+      "bvid": null,
+      "part": null,
+      "styleIds": [],
+      "review": "仅索引",
+      "evidence": [
+        "标题、目录或未核实的引用"
+      ],
+      "references": [
+        {
+          "file": "docs/AlphaArk训练与追赶实验.md",
+          "line": 32,
+          "title": "Token 读取器",
+          "url": "https://github.com/Archettto/alpha-ark/blob/v0.4.0/training/econ/full/attn/tokens.py",
+          "styleIds": [],
+          "review": "仅索引",
+          "evidence": "标题、目录或未核实的引用"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
+      "title": "多人奖励函数",
+      "url": "https://github.com/Archettto/alpha-ark/blob/v0.4.0/training/econ/full/real_reward.py",
+      "bvid": null,
+      "part": null,
+      "styleIds": [],
+      "review": "仅索引",
+      "evidence": [
+        "标题、目录或未核实的引用"
+      ],
+      "references": [
+        {
+          "file": "docs/AlphaArk训练与追赶实验.md",
+          "line": 10,
+          "title": "多人奖励函数",
+          "url": "https://github.com/Archettto/alpha-ark/blob/v0.4.0/training/econ/full/real_reward.py",
+          "styleIds": [],
+          "review": "仅索引",
+          "evidence": "标题、目录或未核实的引用"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
+      "title": "站位生成器",
+      "url": "https://github.com/Archettto/alpha-ark/blob/v0.4.0/training/train/gen/rl_gen.py",
+      "bvid": null,
+      "part": null,
+      "styleIds": [],
+      "review": "仅索引",
+      "evidence": [
+        "标题、目录或未核实的引用"
+      ],
+      "references": [
+        {
+          "file": "docs/AlphaArk训练与追赶实验.md",
+          "line": 11,
+          "title": "站位生成器",
+          "url": "https://github.com/Archettto/alpha-ark/blob/v0.4.0/training/train/gen/rl_gen.py",
+          "styleIds": [],
+          "review": "仅索引",
+          "evidence": "标题、目录或未核实的引用"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
       "title": "Archettto/alpha-ark v0.3.1",
       "url": "https://github.com/Archettto/alpha-ark/releases/tag/v0.3.1",
       "bvid": null,
@@ -4076,6 +4214,15 @@
           "styleIds": [],
           "review": "仅索引",
           "evidence": "标题、目录或未核实的引用"
+        },
+        {
+          "file": "docs/AlphaArk训练与追赶实验.md",
+          "line": 13,
+          "title": "上游对照",
+          "url": "https://github.com/Archettto/alpha-ark/releases/tag/v0.4.0",
+          "styleIds": [],
+          "review": "仅索引",
+          "evidence": "标题、目录或未核实的引用"
         }
       ],
       "canDriveActions": false
@@ -4119,6 +4266,15 @@
           "line": 9,
           "title": "上游说明",
           "url": "https://github.com/Archettto/alpha-ark/tree/v0.4.0",
+          "styleIds": [],
+          "review": "仅索引",
+          "evidence": "标题、目录或未核实的引用"
+        },
+        {
+          "file": "docs/AlphaArk训练与追赶实验.md",
+          "line": 11,
+          "title": "示例",
+          "url": "https://github.com/Archettto/alpha-ark/tree/v0.4.0#联合模拟终极模拟",
           "styleIds": [],
           "review": "仅索引",
           "evidence": "标题、目录或未核实的引用"

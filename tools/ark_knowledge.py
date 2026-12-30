@@ -626,6 +626,19 @@ def build():
              '每组 32 个开局，同一新版引擎和站位。单人主线均通过，六隐藏全清 31→30。'
              '固定三名新版模型队友，只换复奏席，两版隐藏均 32/32。四席连同配套开关一起切换时隐藏 30→32。'
              '后两组共用新版样本。多人可先选 0.4.0，单人保留 0.3.2 对照。没有桌面整局胜率或倒转净收益证据。',alpha040)
+    audit=ROOT/'runs/desktop/assessment098/training'
+    samples=[audit/name for name in ('gpu-precise.json','gpu-8.json')]
+    if all(p.is_file() for p in samples):
+        for p,expected in zip(samples,[(2,2042,546,48),(8,8368,2350,185)]):
+            row=get(p)
+            assert row['passed'] and row['deviceInputs']==row['optimizerSteps']==0
+            assert row['top1Changes']['full']['all']==0 and row['parameters']==1779204
+            assert (row['matches'],row['decisions'],row['bonusDecisions'],
+                    row['top1Changes']['noTeam']['bonus'])==expected
+        fact('AlphaArk 0.4.0 联合模拟 复奏 队友 训练 PPO',
+             '四席终极模拟 2+8 局。移除队友快照后复奏席 2896 个多选局面的首选变了 233 次。'
+             '这是同局面动作变化，未验证胜率差。续训须保留卡池、布局、换人输入，并在桌面可见信息下另做配对盲测。'
+             '只验证了反向传播，没有更新参数。',ROOT/'docs/AlphaArk训练与追赶实验.md')
     lessons=[]
     skills={s['id'] for s in ops['skills']}
     for s in ops['skills']:
