@@ -97,9 +97,10 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 > [!WARNING]
 > **Avoid public matchmaking.** Automation can put your account at risk and affect teammates. Supply picks still require manual input.
 
-| Check | Status for the 0.9.4 test build |
+| Check | Status for the 0.9.5 test build |
 | --- | --- |
-| [Offline replay](docs/多人数字识别与观战回执-v0.9.4.md) | The client now rejects a teammate's battle screen as proof that you're ready. All 27 PC test cases behaved as expected, but one simulated keypress took 5.11 seconds on two cores. |
+| [Offline replay](docs/多人瞬时观战与就绪识别-v0.9.5.md) | All 46 PC and emulator cases behaved as expected. Even a single frame in spectator mode now stops the client from confirming that you're ready. |
+| Round detection | On two PC recordings with the same blue interface, the client read round 11 as round 1. Check the round on your own board before acting. |
 | [Live multiplayer](RELEASING.md) | **0 of 3** consecutive runs verified. Each run must go from round one to results without intervention and pass human review. All three must use the same build, device type, and mode. |
 
 If a log says a click was sent but the result is unknown, return to your own board and check your status before clicking again.

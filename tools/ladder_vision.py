@@ -218,8 +218,11 @@ class _SceneMisses:
                     # and missed. The HUD may change and must run every time.
                     node = frame.data(name)
                     rec = node['recognition']
+                    parts = rec['param']['all_of']
                     if (node.get('inverse') or not node.get('enabled', True) or rec['type'] != 'And'
-                            or rec['param']['all_of'] != ['Screen.PrepHud', 'Command.Panel']):
+                            or not (parts == ['Screen.PrepHud', 'Command.Panel']
+                                    or (parts == ['Command.Panel', 'Screen.PrepHud']
+                                        and rec['param'].get('box_index') == 1))):
                         continue
                     target = 'Command.Panel'
                 keys[name] = _branch_key(frame, target, resource)

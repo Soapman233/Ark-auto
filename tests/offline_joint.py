@@ -12,6 +12,19 @@ SUITES = {
     "move_integrity": ["MoveIntegrity"],
     "drag_geometry": ["DragGeometry"],
     "ready_failure": ["ReadyFailureTests"],
+    "ready.ReadyTests": [
+        "test_blurred_dialog_requires_current_click_and_all_vetoes",
+        "test_native_battle_round_reuses_only_current_child",
+        "test_untrusted_battle_falls_back_to_round_read",
+        "test_leader_only_when_recent_and_active",
+        "test_timing_and_failure_are_reported_separately",
+        "test_attach_respects_static_exclusions_even_for_secondary_bonds",
+        "test_strict_boundary",
+        "test_spectator_banner_vetoes_same_round_and_leader_transition",
+        "test_joint_ready_screens_missed_boundaries_and_confirmation_before_input",
+        "test_only_this_successful_click",
+        "test_unverified_or_interrupted_input_never_retried",
+    ],
     "shop_preview": ["ShopPreviewTests"],
     "pc_settle": ["SettleTests"],
     "joint_warm": ["JointWarmTests"],
@@ -193,7 +206,7 @@ def main():
               "test_ark_spectator_review"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 714)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 729)
 
 
 if __name__ == "__main__":

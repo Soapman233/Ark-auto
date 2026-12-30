@@ -213,6 +213,94 @@ class SettleTests(unittest.TestCase):
                        dict(extra=0), dict(postDelayMs=0), dict(firstCaptureMs=215001)):
             self.assertFalse(settle.valid(dict(record, **change)))
 
+    def test_ordering_keeps_unknown_or_overridden_resources(self):
+        for supplied in ({}, {"Shop.RefreshText": dict(roi=[1, 2, 3, 4])}):
+            options = supplied.copy()
+            self.assertFalse(settle.order_checks(self.s, options))
+            self.assertEqual(options, supplied)
+        self.s.resource.get_node_data = lambda name: dict(enabled=True, inverse=False, recognition={})
+        self.assertFalse(settle.order_checks(self.s, {}))
+
+    def test_no_reordering_for_unbound_sessions(self):
+        def unexpected(name):
+            self.fail("must not read resources")
+        self.s.resource.get_node_data = unexpected
+        for owner, field, bad in ((self.live.guard, "pc", False), (self.s, "desktop_dispatch_required", False),
+                                  (self.s, "desktop_wait_owner", NS()), (self.s, "desktop_pc_controller", NS()),
+                                  (self.s, "desktop_pc_inputs", None)):
+            with patch.object(owner, field, bad):
+                self.assertFalse(settle.order_checks(self.s, {}))
+        for key, value in (("device", "adb"), ("mode", "solo")):
+            with patch.dict(self.live.req, {key: value}):
+                self.assertFalse(settle.order_checks(self.s, {}))
+        for name in settle._PROFILE:
+            self.assertFalse(settle.order_checks(self.s, {name: {}}))
+
+
+def native():
+    """Exercise both true and false branches against the packaged PC resources."""
+    kit = APP / ".runtime/ark-full/ArkHarness"
+    os.environ["PATH"] = str(kit / "runtime") + os.pathsep + os.environ["PATH"]
+    sys.path.insert(0, str(kit))
+    os.chdir(kit)
+    sys.argv = sys.argv[:1]
+    import numpy as np
+    from PIL import Image, ImageDraw, ImageFont
+    from maa.define import LoggingLevelEnum
+    from maa.resource import Resource
+    from maa.tasker import Tasker
+    from harness.screen.native import OfflineController
+    from harness.screen.session import SessionRecognizers, run_sequence
+    from desktop_text import warm_joint
+
+    Tasker.set_stdout_level(LoggingLevelEnum.Off)
+    Tasker.set_log_dir("")
+    Tasker.set_save_draw(False)
+    Tasker.set_save_on_error(False)
+    resource = Resource()
+    for layer in ("resource", "resource_pc", "resource_pc_keys"):
+        assert resource.post_bundle(kit/layer).wait().succeeded
+    ctrl = OfflineController(np.zeros((720, 1280, 3), np.uint8))
+    assert ctrl.set_screenshot_use_raw_size(True) and ctrl.post_connection().wait().succeeded
+    port = Tasker()
+    assert port.bind(resource, ctrl)
+    port.screen_recognizers = SessionRecognizers(resource)
+    warm_joint(port, pc=True)
+    mock = SettleTests()
+    mock.setUp()
+    try:
+        mock.s.resource = resource
+        options = {}
+        assert settle.order_checks(mock.s, options)
+    finally:
+        mock.doCleanups()
+
+    def draw(labels):
+        canvas = Image.new("RGB", (1280, 720), "#14212d")
+        painter = ImageDraw.Draw(canvas)
+        for name, text, size in labels:
+            x, y, w, h = resource.get_node_data(name)["recognition"]["param"]["roi"]
+            font = ImageFont.truetype("msyh.ttc", size)
+            painter.text((x+w//2, y+h//2), text, fill="white", font=font, anchor="mm")
+        return np.asarray(canvas)[:, :, ::-1].copy()
+
+    def check(tasks):
+        hud = [("Rest.Text", "休息一下", 18), ("Prep.ReadyText", "准备就绪", 23)]
+        panel = [("Command.View", "查看", 19), ("Command.Title", "【指挥官】", 19)]
+        shop = [("Shop.RefreshText", "刷新", 22)]
+        confirm = [("Shop.ConfirmLevelText", "确认升级", 27)]
+        for node, left, right in (("Screen.CommandDetails", hud, panel), ("Scene.Obstruction", shop, confirm)):
+            for a, b in ((False, False), (True, False), (False, True), (True, True)):
+                frame = draw((left if a else []) + (right if b else []))
+                original = tasks.context.clone().run_recognition(node, frame)
+                updated = tasks.context.clone().run_recognition(node, frame, options)
+                assert original and updated
+                print(node, a, b, original.hit, updated.hit, original.box, updated.box)
+                assert original.hit is updated.hit is (a and b)
+                assert not original.hit or list(original.box) == list(updated.box)
+                assert tasks.context.get_node_data(node)["recognition"] == resource.get_node_data(node)["recognition"]
+    run_sequence(port, [check], name="ArkAuto.PcReadyOrder")
+
 
 if __name__ == "__main__":
-    unittest.main()
+    native() if "--native" in sys.argv else unittest.main()

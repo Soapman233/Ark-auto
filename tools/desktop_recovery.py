@@ -896,6 +896,9 @@ def _install_ready(flow, guard):
                         guard()
                         if joint and click_task is not None:
                             check_terminal()
+                            # Native terminal and prompt both missed. A narrow
+                            # teammate strip must still end this exact poll.
+                            desktop_ready.reject_spectator(getattr(argv, "image", None))
                         elif not verified:
                             _ready_window(deadline, 3)
                             if closed_at is not None and perf_counter()-closed_at > 1.25:
@@ -1014,6 +1017,7 @@ def _install_ready(flow, guard):
                         modal = flow.Frame(context, argv.image)
                         if not modal.hit("Battle.ReadyPrompt"):
                             raise RuntimeError("未核实本次就绪确认框，已停止输入")
+                        desktop_ready.reject_spectator(argv.image)
                         try:
                             _joint_mode(modal, mode)
                         except RuntimeError as error:
@@ -1111,6 +1115,8 @@ def _install_ready(flow, guard):
             if joint:
                 if entry == "Battle.ReadyBattle" and diagnostic is not None:
                     import desktop_pc_settle
+                    if not override and getattr(tasker, "context", None) is None:
+                        desktop_pc_settle.order_checks(session, options)
                     settle = desktop_pc_settle.prepare(session, options, expected, mode)
                     if settle is not None:
                         diagnostic.settle = settle.data

@@ -558,6 +558,31 @@ def build():
              '游戏显示作战且回合一致，仍可能是队友的画面。模拟器第 3 回合的一张观战截图同时带有作战信号。'
              '用它模拟点击之后的画面，旧版误记为已就绪，新版保留已发点击并拒绝确认。'
              '遇到这种情况先回本人视角核对，避免二次提交。此次离线切帧不能说明实际对局发生过这次误判。',spectator)
+    brief=ROOT/'runs/desktop/assessment095/terminal/summary-rebuiltfinal.json'
+    if brief.is_file():
+        report95=get(brief)
+        assert report95['deviceInputs']==0 and set(report95['layouts'])=={'pc','adb'}
+        for platform,layout in report95['layouts'].items():
+            assert layout['oneFrameFalseAcceptance']==dict(old=2,new=0)
+            assert len(layout['rawNarrow'])==4 and all(
+                row['oldFrames']>=16 and row['newFrames']==1 for row in layout['rawNarrow'])
+            pair=[]
+            for build in ('oldb','rebuiltfinal'):
+                name=f'package-{platform}-{build}'
+                source=brief.with_name(name+'.json')
+                assert checksum(source)==report95['files'][name]
+                record=get(source)
+                assert record['offline'] and not record['deviceInputs'] and not record['verifiedLive']
+                pair.append(record['cases'])
+            for route in ('brief-direct','brief-nested'):
+                prev,current=(cases[route] for cases in pair)
+                assert prev['pixelSha']==current['pixelSha'] and prev['result']['submitted']
+                assert 'result' not in current and '观战' in current['reason'] and current['afterCaps']==1
+                assert len(current['memory'])==1 and '不重复' in current['retry']
+        fact('多人 就绪 瞬时观战 回执 重复点击',
+             '就绪后即使只出现一帧观战横条，也应先切回本人视角核对，避免重复点击。'
+             'PC 和模拟器的 4 条离线切帧用例中，原先都会把随后的同回合等待画面当作成功回执。'
+             '现在均在首帧保留已发记录并停止确认。这组构造序列不能用来估计实机误判率。',brief)
     lessons=[]
     skills={s['id'] for s in ops['skills']}
     for s in ops['skills']:

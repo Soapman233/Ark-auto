@@ -147,15 +147,20 @@ def _reuse_round(frame, expected):
         return
 
 
+def reject_spectator(image, *, wide=False):
+    """Negative evidence only, including frames outside the native action boundary."""
+    from desktop_spectator import narrow_banner
+    if wide or narrow_banner(image):
+        raise RuntimeError("就绪后检测到观战画面，未确认本人本轮就绪，勿重复点击")
+
+
 def observe_boundary(flow, context, argv, expected, *, leader=None, elapsed=None):
     frame = flow.Frame(context, argv.image)
     if frame.hit("Recovery.Notice") or frame.hit("Result.EndPanel"):
         raise RuntimeError("就绪后出现重连或结算，未确认本轮就绪")
     # Battle.Active also accepts a teammate's view. Its banner can coexist
     # with CancelReady or combat even when the return tile is not visible.
-    from desktop_spectator import narrow_banner
-    if frame.hit("Multi.Spectating") or narrow_banner(getattr(frame, "image", None)):
-        raise RuntimeError("就绪后检测到观战画面，未确认本人本轮就绪，勿重复点击")
+    reject_spectator(argv.image, wide=frame.hit("Multi.Spectating"))
     seen = next((name for name in SIGNALS if frame.hit(name)), None)
     if not seen:
         raise RuntimeError("未看到本轮等待队友或作战画面")

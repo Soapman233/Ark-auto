@@ -1,9 +1,11 @@
-"""Account for time already spent settling the last PC input before joint Ready.
+"""PC joint Ready timing and native checks.
 
-Only the initial no-op of Battle.ReadyBattle can use this time. It never changes
-the action deadline, HUD checks, panel logic, or post-click confirmation.
+Only the initial no-op of Battle.ReadyBattle can use elapsed input time.
+The independent check ordering never changes an action, timeout or target.
 """
 from functools import wraps
+from hashlib import sha256
+import json
 from time import perf_counter_ns
 
 ENTRY = "Battle.ReadyBattle"
@@ -12,6 +14,45 @@ _NS = 1_000_000
 _EDGES = {"touch_down", "touch_move", "touch_up", "key_down", "key_up"}
 _OTHER = {"click", "swipe", "click_key", "input_text", "scroll",
           "relative_move", "inactive", "connect", "start_app", "stop_app"}
+
+# Native PC keyboard resource. Include the parent Ors, the two Ands and all
+# their children, including both alternatives under Screen.PrepHud. A dynamic
+# ROI, changed template/regex or different branch order requires a new replay.
+_PROFILE = ("Screen.Scene", "Screen.CommandDetails", "Screen.PrepHud", "Rest.Text",
+            "Prep.ReadyText", "Screen.ShopFundsNotice", "Command.Panel", "Command.View",
+            "Command.Title", "Scene.Obstruction", "Shop.Expanded", "Shop.RefreshText",
+            "Shop.CollapseText", "Shop.ConfirmLevelText")
+_PC_HASH = "a38f52fb1ab981861c8c0c1f19cbb0f39158fbe2a9cd8586d040ae8258f4e781"
+
+
+def order_checks(session, options):
+    """For this top-level Ready task only, test the rare popup before its background."""
+    tracker = getattr(session, "desktop_pc_inputs", None)
+    if type(tracker) is not _Inputs or any(name in options for name in _PROFILE):
+        return False
+    try:
+        live = tracker.live
+        if (session is not live.tasker.screen_recognizers or session.desktop_wait_owner is not live
+                or session.desktop_dispatch_required is not True or live.guard.pc is not True
+                or live.controller is not tracker.controller or session.desktop_pc_controller is not live.controller
+                or live.req["device"] != "pc" or live.req["mode"] != "joint"):
+            return False
+        profile = {}
+        for name in _PROFILE:
+            raw = session.resource.get_node_data(name)
+            profile[name] = {key: raw[key] for key in ("enabled", "inverse", "recognition")}
+        data = json.dumps(profile, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+        if sha256(data).hexdigest() != _PC_HASH:
+            return False
+        branches = profile["Scene.Obstruction"]["recognition"]["param"]["any_of"]
+    except (AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+        return False
+    # With no command panel, Screen.Scene still reads the adjacent PrepHud.
+    # Keep both native Ands' original box sources and all eight obstructions.
+    options["Screen.CommandDetails"] = dict(all_of=["Command.Panel", "Screen.PrepHud"], box_index=1)
+    confirm = dict(recognition="And", all_of=["Shop.ConfirmLevelText", "Shop.Expanded"], box_index=1)
+    options["Scene.Obstruction"] = dict(any_of=[*branches[:-1], confirm])
+    return True
 
 
 def _segment(live):

@@ -44,6 +44,37 @@ def _rack(items):
     return list(items)
 
 
+def _first_prep_rack(rows, j, draft):
+    """Only the adjacent pre-action snapshot can corroborate the handoff.
+
+    Live.io_plan emits a state-less prep start. The first policy input
+    includes the just-reconciled ledger, before even an equip is applied.
+    Never compare across another event or require fields absent in old logs.
+    """
+    i = j + 1
+    if i < len(rows) and rows[i].get("decision") == "prep start":
+        if "command" in rows[i] or "commandId" in rows[i]:
+            return True
+        i += 1
+    if i >= len(rows) or rows[i].get("decision") != "prep":
+        return True
+    state = _obj(rows[i].get("state"))
+    own, match = _obj(state.get("self")), _obj(state.get("match"))
+    if "temp" not in own:
+        return True
+    original, rnd = draft["state"], draft["round"]
+    mode = original["config"]["modeId"]
+    stage, band = original["match"]["stageId"], original["self"]["bandId"]
+    items = own["temp"]
+    return (type(rows[i].get("round")) is int and rows[i]["round"] == rnd
+            and type(match.get("round", rnd)) is int and match.get("round", rnd) == rnd
+            and rows[i].get("stageId", stage) == stage and match.get("stageId", stage) == stage
+            and _obj(state.get("config")).get("modeId", mode) == mode and own.get("bandId", band) == band
+            and isinstance(items, list)
+            and all(p is None or p.get("kind", "item") == "item" for p in items)
+            and _rack([p["id"] if p is not None else None for p in items]) == rows[j]["result"]["observedRack"])
+
+
 def _pair(draft, handoff, mode, rnd):
     state, command, result = draft["state"], draft["command"], draft["result"]
     match, slot = state["match"], command["slot"]
@@ -127,7 +158,8 @@ def supply_errors(rows, device, mode) -> set[str]:
                 stage = draft["state"]["match"]["stageId"]
                 match = _obj(_obj(prep.get("state")).get("match"))
                 if (type(prep["round"]) is not int or prep["round"] != rnd
-                        or prep.get("stageId", stage) != stage or match.get("stageId", stage) != stage):
+                        or prep.get("stageId", stage) != stage or match.get("stageId", stage) != stage
+                        or not _first_prep_rack(rows, j, draft)):
                     return {"supplyChain"}
             previous = rnd
         return set()

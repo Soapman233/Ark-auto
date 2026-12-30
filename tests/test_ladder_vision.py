@@ -224,6 +224,31 @@ class ExactScene(unittest.TestCase):
         self.read()
         self.assertEqual(self.direct.call_args.args[-1],[self.names[0], *self.names[2:]])
 
+    def test_panel_first_still_checks_hud_and_rechecks_changed_panel_pixels(self):
+        params = self.nodes['Screen.CommandDetails']['recognition']['param']
+        params.update(all_of=['Command.Panel', 'Screen.PrepHud'], box_index=1)
+        self.command.best_result.sub_results = [self.panel]
+        self.read()
+        self.read()
+        self.assertEqual(self.direct.call_args.args[-1], self.names[2:])
+        self.image[29,24,0] = 1
+        self.read()
+        self.assertEqual(self.direct.call_args.args[-1], self.names[1:])
+
+    def test_panel_first_does_not_trust_unknown_box_or_incomplete_panel(self):
+        params = self.nodes['Screen.CommandDetails']['recognition']['param']
+        params.update(all_of=['Command.Panel', 'Screen.PrepHud'], box_index=0)
+        self.command.best_result.sub_results = [self.panel]
+        self.read()
+        self.read()
+        self.assertEqual(self.direct.call_args.args[-1], self.names[1:])
+        params['box_index'] = 1
+        self.panel.best_result.sub_results = []
+        self.cache.misses.clear()
+        self.read()
+        self.read()
+        self.assertEqual(self.direct.call_args.args[-1], self.names[1:])
+
     def test_cache_expires_and_only_explicit_misses_are_eligible(self):
         with patch.object(ladder_vision, 'monotonic',return_value=1):
             for _ in range(5):

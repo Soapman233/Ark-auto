@@ -138,6 +138,34 @@ class SupplyAudit(unittest.TestCase):
         rows[0]["state"]["self"]["temp"][0]["id"] = "different"
         self.reject(rows)
 
+    def test_adjacent_first_prep_state_precedes_its_command(self):
+        draft, handoff, start = sample()
+        rack = [dict(id=x, kind="item") if x else None for x in handoff["result"]["observedRack"]]
+        first = dict(round=11, decision="prep", command=dict(name="equip"),
+                     state=dict(config=dict(modeId=MODE), match=dict(round=11, stageId="m06"),
+                                self=dict(bandId="band_bonus", temp=rack)))
+        for prefix in ([draft, handoff], [draft, handoff, start]):
+            self.assertEqual(audit.supply_errors(prefix + [first], "pc", MODE), set())
+            # Later commands may have consumed or combined the item.
+            later = deepcopy(first)
+            later["state"]["self"]["temp"][4] = None
+            self.assertEqual(audit.supply_errors(prefix + [first, later], "pc", MODE), set())
+            self.reject(prefix + [later])
+            swapped = [rack[1], rack[0], *rack[2:]]
+            for items in (swapped, rack[:4], rack + [None], [dict(id="item2", kind="chess"), *rack[1:]]):
+                bad = deepcopy(first)
+                bad["state"]["self"]["temp"] = items
+                self.reject(prefix + [bad])
+            for field, change in (("self", dict(bandId="other")), ("config", dict(modeId="mode_multi_hard")),
+                                  ("match", dict(stageId="other")), ("match", dict(round=12))):
+                bad = deepcopy(first)
+                bad["state"][field].update(change)
+                self.reject(prefix + [bad])
+        legacy = deepcopy(first)
+        del legacy["state"]["self"]["temp"]
+        for extra in ([legacy], [dict(decision="equipment reward", round=11), later]):
+            self.assertEqual(audit.supply_errors([draft, handoff, start, *extra], "pc", MODE), set())
+
     def test_only_the_rightmost_gap_may_change(self):
         for free in range(5):
             prior = [None if i <= free else f"old{i}" for i in range(5)]

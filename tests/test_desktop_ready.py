@@ -212,7 +212,7 @@ class ReadyTests(unittest.TestCase):
 
     def test_spectator_banner_vetoes_same_round_and_leader_transition(self):
         leader = NS(data=dict(round=14, bossId="boss_3"), timer=Mock(return_value=54))
-        for signal in (*ready.SIGNALS, None):
+        for signal in (*ready.SIGNALS, "Battle.ReadyPrompt", None):
             with self.subTest(signal=signal):
                 hits = {"Multi.Spectating", signal}
                 frame = NS(hit=hits.__contains__, text=Mock(return_value="回合14"))
@@ -229,6 +229,73 @@ class ReadyTests(unittest.TestCase):
                         ready.observe_boundary(flow, None, NS(image=None), 14)
                     hits.remove(terminal)
         leader.timer.assert_not_called()
+
+    def test_joint_ready_screens_missed_boundaries_and_confirmation_before_input(self):
+        import json
+        import desktop_recovery as recovery
+
+        def trial(scenario):
+            now = [100.]
+            guard = Mock()
+            nav = NS(expected_round=3, analyze=lambda *_: NS(detail=dict(readyRound=3)))
+            session = NS(desktop_expected_ready=3, desktop_ready_mode="mode_multi_funny",
+                         desktop_ready_deadline=140., resource=NS(get_node_data=lambda _: dict(next=[])),
+                         _recognizers={"ArkNavigation": NS(active=nav)})
+            strip, clear = object(), object()
+            prompt = NS(hit=lambda name: name == "Battle.ReadyPrompt")
+
+            def task(port, entry, options):
+                def read(kind, image, task_id=17):
+                    return nav.analyze(None, NS(custom_recognition_param=json.dumps(kind),
+                                                image=image, task_detail=NS(task_id=task_id, nodes=[])))
+                # A miss before this task's Ready click isn't a post-click receipt.
+                self.assertIsNone(read(recovery._READY_ABORT, strip))
+                for i in range(2):
+                    now[0] += .25
+                    read("preparation", clear)
+                    self.assertIsNotNone(read("rememberRound", clear))
+                    if not i:
+                        self.assertIsNone(read(recovery._READY_ABORT, strip))
+                if scenario == "expired":
+                    now[0] += 6
+                if scenario == "stop":
+                    guard.side_effect = RuntimeError("manual stop")
+                if scenario in ("dialog", "changed", "own-dialog"):
+                    result = read("rememberRound", clear if scenario == "own-dialog" else strip,
+                                  18 if scenario == "changed" else 17)
+                    if scenario == "own-dialog":
+                        self.assertEqual(result.detail, dict(readyRound=3))
+                        return result
+                    self.assertIsNone(result)
+                if scenario == "transition":
+                    self.assertIsNone(read(recovery._READY_ABORT, clear))
+                    return None
+                self.assertTrue(read(recovery._READY_ABORT, strip))
+                # A later clean frame or prompt cannot revive a rejected task.
+                self.assertIsNone(read(ready.PROOF, clear))
+                self.assertIsNone(read("rememberRound", clear))
+                self.assertTrue(read(recovery._READY_ABORT, clear))
+
+            flow = NS(run_task=task, Frame=lambda *_: prompt)
+            recovery._install_ready(flow, guard)
+            with patch.object(recovery, "perf_counter", side_effect=lambda: now[0]), \
+                    patch.object(recovery, "_joint_ready_clock", return_value=(18, 140.)), \
+                    patch.object(recovery, "_joint_mode"), \
+                    patch("desktop_spectator.narrow_banner", side_effect=lambda im: im is strip) as checked, \
+                    patch.object(ready, "receipt", wraps=ready.receipt) as receipt:
+                reason = {"stop":"manual stop", "expired":"回执超时", "changed":"任务已变化",
+                          "transition":"缺少当前回合", "own-dialog":"缺少当前回合"}.get(scenario, "观战.*未确认")
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    flow.run_task(NS(screen_recognizers=session), "Battle.ReadyBattle")
+                if scenario in ("stop", "expired", "changed"):
+                    checked.assert_not_called()
+                else:
+                    checked.assert_called_once_with(clear if scenario in ("transition", "own-dialog") else strip)
+                self.assertEqual(receipt.called, scenario in ("transition", "own-dialog"))
+
+        for scenario in ("poll", "dialog", "expired", "stop", "changed", "own-dialog", "transition"):
+            with self.subTest(scenario=scenario):
+                trial(scenario)
 
     def test_only_this_successful_click(self):
         def step(name):
