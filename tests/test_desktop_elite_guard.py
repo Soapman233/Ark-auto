@@ -517,7 +517,31 @@ class JointRecoveryTests(unittest.TestCase):
 
 
 class JointCopyTests(unittest.TestCase):
-    def copies(self, count, *, unrelated=False, deployed=4):
+    def test_reassigned_pair_during_a_second_mismatch_across_styles(self):
+        self.assertEqual(len(RULES), 13)
+        for style in RULES:
+            core = STYLES_BY_ID[style]["core"][0]
+            for count, outcome in ((2, "pair"), (4, "pair"), (6, "pair"), (4, "single"), (4, "elite")):
+                for target in ((3, 4) if outcome == "pair" else (3,)):
+                    with self.subTest(style=style, purchases=count, outcome=outcome, slot=target):
+                        live = self.copies(count, unrelated=True, style=style)
+                        old = _before_scan(live)
+                        self.assertEqual(sum(live.gd.is_golden(p["id"]) for p in old["track"]["hand"] if p),
+                                         count // 3)
+                        observed = live.track.to_screen()["self"]
+                        hand = observed["hand"] = [None]*10
+                        hand[7], hand[3] = card("霜叶", 0), card(core, 0)
+                        if outcome != "single":
+                            hand[4] = card(core, 0, outcome == "elite")
+                        JointRecoveryTests().scan(live, old, observed)
+                        uid = live.track.hand[target].uid
+                        if count > 2 and outcome == "pair":
+                            with self.assertRaisesRegex(ValueError, "身份冲突"):
+                                live.choose("sell", uid)
+                        else:
+                            self.assertEqual(live.choose("sell", uid), dict(name="sell", uid=uid))
+
+    def copies(self, count, *, unrelated=False, deployed=4, style=None):
         live = roster(MODES[1], "leithanien", False, [], fixture=JointSelection)
         prepare_joint(live)
         live.multi_modes = MULTI_MODES
@@ -527,6 +551,11 @@ class JointCopyTests(unittest.TestCase):
         live.state.pending_equipment_reward = live.state.pending_mimic_recruit = None
         own = live.model_state["self"]
         own["board"][0].update(card("霜叶", own["board"][0]["uid"]))
+        if style:
+            live.style = STYLES_BY_ID[style]
+            for i, name in enumerate(("杰克", "折桠", "深靛", "陨星")):
+                own["board"][i].update(card(name, i+1))
+        core = live.style["core"][0] if style else "折光"
         own["board"] = own["board"][:deployed]
         own["deployCount"] = deployed
         own["deployTiles"].update({f'{p["row"]},{p["col"]}': CHESS[p["id"]]["position"].lower()
@@ -534,11 +563,11 @@ class JointCopyTests(unittest.TestCase):
         live.track = Track(live.gd)
         live.track.calibrate(live.model_state)
         # Separate simulated acquisitions. The real ledger consumes three copies per elite.
-        for name in ["折光"] * count + (["蓝毒"] if unrelated else []):
+        for name in [core] * count + (["野鬃" if style else "蓝毒"] if unrelated else []):
             cid = card(name, 0)["id"]
             offer = dict(kind="chess", id=cid, sold=False, price=CHESS[cid]["price"])
             self.assertTrue(live.track.apply(ACT["BUY"], dict(self=dict(shop=dict(slots=[offer])))))
-        ranks = [live.gd.is_golden(p.id) for p in live.track.hand if p and CHESS[p.id]["name"] == "折光"]
+        ranks = [live.gd.is_golden(p.id) for p in live.track.hand if p and CHESS[p.id]["name"] == core]
         self.assertEqual(ranks, {2: [False, False], 3: [True], 4: [False, True], 6: [True, True]}[count])
         return live
 

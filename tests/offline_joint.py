@@ -14,6 +14,7 @@ SUITES = {
     "ready_failure": ["ReadyFailureTests"],
     "shop_preview": ["ShopPreviewTests"],
     "pc_settle": ["SettleTests"],
+    "joint_warm": ["JointWarmTests"],
     "ready_dispatch": ["DispatchTests","NativeReadyStatusTests","ReadyNoticeTests","HudGapTests"],
     "clock": ["PcAttachTests"],
     "facing_scan": ["FacingScope"],
@@ -192,7 +193,7 @@ def main():
               "test_ark_spectator_review"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 708)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 714)
 
 
 if __name__ == "__main__":

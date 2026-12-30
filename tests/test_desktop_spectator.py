@@ -39,6 +39,37 @@ def frame(y=183):
 
 @unittest.skipUnless(np is not None,'Requires numpy for same-frame pixel tests')
 class SpectatorTests(unittest.TestCase):
+    @staticmethod
+    def banner(cx):
+        image=np.zeros((720,1280,3),np.uint8)
+        image[609:645,497:783]=(153,130,31)
+        y,x=np.ogrid[-7:8,-12:13]
+        eye=(abs(x)/14 + (y/8)**2 <= 1) & ((x*x+y*y>=19) | (x*x+y*y<=5))
+        image[619:634,cx-12:cx+13][eye]=(225,200,35)
+        return image
+
+    def test_narrow_banner_blocks_own_receipt_without_ocr(self):
+        from desktop_ready import observe_boundary
+        for cx in (527,533):
+            f=NS(image=self.banner(cx),rows=Mock(),hit=lambda name:name=="Battle.MultiReadyWaiting")
+            self.assertTrue(spectator.is_spectator(f))
+            with self.assertRaisesRegex(RuntimeError,"观战"):
+                observe_boundary(NS(Frame=lambda *args:f),None,NS(image=f.image),12)
+            f.rows.assert_not_called()
+
+    def test_narrow_banner_needs_panels_eye_and_contrast(self):
+        for patch,color in (
+                ((slice(609,645),slice(722,778)),0),
+                ((slice(609,645),slice(501,584)),0),
+                ((slice(619,634),slice(515,540)),(153,130,31)),
+                ((slice(624,629),slice(525,530)),(153,130,31)),
+                ((slice(621,632),slice(522,533)),(225,200,35))):
+            image=self.banner(527)
+            image[patch]=color
+            self.assertFalse(spectator.narrow_banner(image))
+        for image in (None,self.banner(527)[:-1],self.banner(527).astype(np.float32)):
+            self.assertFalse(spectator.narrow_banner(image))
+
     def test_no_ocr_for_plain_frames_and_no_cross_frame_reuse(self):
         f=frame()
         for value in (0,155,255):

@@ -208,6 +208,8 @@ $members.Add(@'
         const string popup="Purchase confirmation did not open for engine slot 2; no confirmation sent";
         const string clock="两次整备倒计时与识别间隔不符，未提交就绪，请核对当前画面";
         const string spectator="检测到正在观战，请手动点「返回战场」回到本人整备页后重新读取。";
+        const string spectatingAfter="就绪后检测到观战画面，未确认本人本轮就绪，勿重复点击";
+        const string slowButton="就绪按钮复核已超时，已停止输入";
         const string timeout="多人就绪回执超时，未能核实本轮就绪，不重复提交";
         const string focus="游戏窗口已失焦或变更，已停止";
         foreach(string device in new[]{"pc","adb"}){
@@ -221,6 +223,7 @@ $members.Add(@'
             foreach(var (key,reason,why) in new[]{
                 ("clock",clock,"识别间隔不符"),("rise","整备倒计时回退，未提交就绪","倒计时回退"),
                 ("spectator",spectator,"观战画面"),("timeout",timeout,"就绪回执超时"),
+                ("spectating-after",spectatingAfter,"观战画面"),("slow-button",slowButton,"按钮复核超时"),
                 ("reconnect","断线重连超时，未识别到对局画面","等待连接恢复"),
                 ("cancel","检测到本轮已就绪，未继续接管，请核对游戏画面","取消准备"),
                 ("waiting","本轮没有已核实的多人就绪回执，未进入战斗等待","未核实本人")}){
@@ -239,6 +242,8 @@ $members.Add(@'
                 ("confirmed",timeout,"sent","confirm","已发出就绪和确认点击，结果未确认"),
                 ("conflict",clock,"sent","click","已发出就绪点击，结果未确认"),
                 ("observer",spectator,"not_sent","aborted","点击前中止"),
+                ("observer-after",spectatingAfter,"sent","click","已发出就绪点击，结果未确认"),
+                ("slow",slowButton,"not_sent","aborted","点击前中止"),
                 ("unknown",timeout,"unknown","action_started","就绪输入和回合结果待核对")}){
                 foreach(var stop in new[]{"error","requested","focus","unconfirmed"}){
                     var row=Failure(reason,input,stage);

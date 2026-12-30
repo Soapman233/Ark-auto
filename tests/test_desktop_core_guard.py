@@ -322,6 +322,55 @@ class GuardTests(unittest.TestCase):
             self.assertEqual(live.command["name"], "ready" if joint else "sell")
             self.assertEqual(live.model_state, live.observed)
 
+    def test_reassigned_reserve_pair_with_an_unrelated_sale_mismatch(self):
+        from desktop_recovery import _before_scan, _record_conflicts
+        from harness.core.actions import ACT
+        from harness.screen.holdings import reconcile_holdings
+
+        for count in (2, 4, 6):
+            for changed in (None, "霜叶"):
+                with self.subTest(purchases=count, changed=changed):
+                    live = Fixture(joint=True)
+                    live.state.mode_id = live.model_state["config"]["modeId"] = "mode_multi_abyss"
+                    live.gd = GD.for_mode(live.state.mode_id)
+                    own = live.model_state["self"]
+                    live.state.band_id = own["bandId"] = "band_bonus"
+                    own["board"][0].update(card("杰克", 1))
+                    live.track = Track(live.gd)
+                    live.track.calibrate(live.model_state)
+                    for name in ["折光"] * count + ["蓝毒"]:
+                        cid = card(name, 0)["id"]
+                        offer = dict(kind="chess", id=cid, sold=False, price=CHESS[cid]["price"])
+                        self.assertTrue(live.track.apply(ACT["BUY"], dict(self=dict(shop=dict(slots=[offer])))))
+                    before = _before_scan(live)
+                    prior = before["track"]["hand"]
+                    self.assertEqual(sum(live.gd.is_golden(p["id"]) for p in prior if p), count // 3)
+                    hand = [dict(screenSlot=i, status="empty") for i in range(10)]
+                    for idx, name in ((3, "折光"), (4, "折光"), (7, changed)):
+                        if name:
+                            cid = card(name, 0)["id"]
+                            hand[idx].update(status="occupied", id=cid, candidateIds=[cid])
+                    scan = dict(round=live.state.round, hand=hand, remaining=0, unreadTiles=[],
+                                temp=[dict(screenSlot=i, status="empty") for i in range(5)],
+                                board=[dict(p, facing=p["dir"], candidateIds=[p["id"]]) for p in own["board"]])
+                    report = reconcile_holdings(live.track, scan, deploy_cap=own["deployCap"])
+                    self.assertTrue(report["applied"])
+                    own.update(live.track.to_screen(include_overflow=True)["self"])
+                    live.observed = deepcopy(live.model_state)
+                    _record_conflicts(live, before, live.observed, report)
+                    uids = [live.track.hand[i].uid for i in (3, 4)]
+                    self.assertEqual(report.get("coreConflicts", {}), {u: "折光" for u in uids} if count >= 3 else {})
+                    for uid in uids:
+                        action = dict(kind="sell", uid=uid)
+                        live.action, live.command = decode(action, own)
+                        live.row["alphaArk"]["action"] = action
+                        live.row.update(actionId=live.action, command=live.command, action=action_name(live.action))
+                        if count >= 3:
+                            with self.assertRaisesRegex(ValueError, "身份冲突.*折光"):
+                                protect_core(live)
+                        else:
+                            self.assertFalse(protect_core(live))
+
     def test_rejected_and_missing_receipts_do_not_confirm(self):
         for change in (lambda r: r.update(round=9), lambda r: r.update(decisionSource="clock"),
                        lambda r: r.update(command={"name":"sell"}),

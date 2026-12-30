@@ -184,6 +184,12 @@ class JointReview(unittest.TestCase):
                 patch.object(sys.modules[__name__], "NAMES", names):
             self.check_current_review("v0.8.5")
 
+    def test_094_current_series(self):
+        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
+        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
+                patch.object(sys.modules[__name__], "NAMES", names):
+            self.check_current_review("v0.9.4")
+
     def test_093_current_series(self):
         names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
         with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \

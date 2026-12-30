@@ -5,6 +5,44 @@ PANELS = frozenset(("preparation", "readyWaiting", "operatorDetails", "matchInfo
                     "enemyPreview", "bondDetail", "directionPicker", "decisionCollapsed"))
 
 
+def narrow_banner(image):
+    """PC teammate strip. Require both cyan panels and the eye around its pupil."""
+    if (getattr(image, "shape", None) != (720, 1280, 3)
+            or getattr(getattr(image, "dtype", None), "name", None) != "uint8"):
+        return False
+    import numpy as np
+    # The icon shifts horizontally with the arrow at the left of the name.
+    blue, green, red = image[612:641, 506:550].astype(np.int16).transpose(2, 0, 1)
+    eye = (blue > 170) & (green > 160) & (red <= 110) & (blue > green - 15)
+    if not 155 <= np.count_nonzero(eye) <= 285:
+        return False
+    for left, right in ((501, 583), (722, 777)):
+        b, g, r = image[612:642:2, left:right:2].astype(np.int16).transpose(2, 0, 1)
+        panel = (b >= 105) & (g >= 90) & (g - r >= 40) & (b >= g - 10)
+        if np.count_nonzero(panel) < .70 * panel.size:
+            return False
+    y, x = np.nonzero(eye)
+    cx = int(round(x.mean()))
+    cy = int(round(y.mean()))
+    if not (18 <= cx <= 30 and 12 <= cy <= 16):
+        return False
+    # A bright dot between two darker gaps and two broad sides. The upper
+    # and lower eyelids meet over the dot, leaving the outer corners dark.
+    mid = eye[cy-2:cy+3, cx-11:cx+12].sum(axis=0)
+    # Compression can partially fill one gap. The opposite outline and
+    # the dark bands above and below the pupil must still separate it.
+    gaps = min(mid[6:9]), min(mid[14:17])
+    if (min(mid[:5].sum(), mid[-5:].sum()) < 16 or mid[10:13].sum() < 9
+            or min(gaps) > 2 or sum(gaps) > 5
+            or eye[cy-4:cy-2, cx-2:cx+3].sum() + eye[cy+3:cy+5, cx-2:cx+3].sum() > 15):
+        return False
+    for edge in (eye[cy-7:cy-4], eye[cy+5:cy+8]):
+        if (edge[:, cx-3:cx+4].sum() < 10 or edge[:, cx-11:cx-7].sum() > 4
+                or edge[:, cx+8:cx+12].sum() > 4):
+            return False
+    return True
+
+
 def _tile_rows(image):
     """Cheap scan down the avatar column for a pale return tile, at any seat."""
     if getattr(image, "shape", None) != (720, 1280, 3):
@@ -44,6 +82,8 @@ def _confirm_label(frame, row, tiles):
 
 
 def is_spectator(frame):
+    if narrow_banner(getattr(frame, "image", None)):
+        return True
     tiles = _tile_rows(getattr(frame, "image", None))
     if tiles is None or not tiles.any():
         return False

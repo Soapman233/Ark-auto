@@ -210,6 +210,26 @@ class ReadyTests(unittest.TestCase):
                         with self.assertRaises(RuntimeError):
                             ready.observe_boundary(flow, None, NS(image=None), 3)
 
+    def test_spectator_banner_vetoes_same_round_and_leader_transition(self):
+        leader = NS(data=dict(round=14, bossId="boss_3"), timer=Mock(return_value=54))
+        for signal in (*ready.SIGNALS, None):
+            with self.subTest(signal=signal):
+                hits = {"Multi.Spectating", signal}
+                frame = NS(hit=hits.__contains__, text=Mock(return_value="回合14"))
+                flow = NS(Frame=lambda *a: frame, integer=lambda *a: 14)
+                with self.assertRaisesRegex(RuntimeError, "观战.*未确认.*勿重复点击"):
+                    ready.observe_boundary(flow, None, NS(image=None), 14)
+                flow.integer = lambda *a: None
+                with self.assertRaisesRegex(RuntimeError, "观战"):
+                    ready.observe_boundary(flow, None, NS(image=None), 14, leader=leader, elapsed=.71)
+                frame.text.assert_not_called()
+                for terminal in ("Recovery.Notice", "Result.EndPanel"):
+                    hits.add(terminal)
+                    with self.assertRaisesRegex(RuntimeError, "重连或结算"):
+                        ready.observe_boundary(flow, None, NS(image=None), 14)
+                    hits.remove(terminal)
+        leader.timer.assert_not_called()
+
     def test_only_this_successful_click(self):
         def step(name):
             return NS(name="Battle."+name, completed=True, recognition=[dict(readyRound=3)],
@@ -312,7 +332,9 @@ def replay():
     assert tasker.bind(resource, ctrl)
     tasker.screen_recognizers = SessionRecognizers(resource)
     _install_ready(flow, lambda:None)
-    for after, valid in (("r3end", True), ("r4mid", False), ("r1b", False), ("9check", False)):
+    # Despite the archive name, r4a shows a teammate fighting in round 3.
+    # Both images have the same native combat signal and round number.
+    for after, valid in (("r3end", True), ("r4a", False), ("r4mid", False), ("r1b", False), ("9check", False)):
         # Baseline is the 0.3.6 round guard without the new terminal.
         ctrl.image, ctrl.after, ctrl.taps = frame("mid3"), frame(after), []
         baseline = flow.execute(tasker, {"buttons":{}}, "ready-battle", None, None, 3000, expected_round=3)
@@ -326,6 +348,8 @@ def replay():
             result = c.flow("ready-battle", expected_round=3)
         except RuntimeError as exc:
             assert not valid, (after, str(exc), ctrl.taps)
+            if after == "r4a":
+                assert "观战" in str(exc), str(exc)
             print(after, str(exc), ctrl.taps, round(perf_counter()-start,3))
         else:
             print(after, result, ctrl.taps, round(perf_counter()-start,3))

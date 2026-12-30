@@ -531,6 +531,33 @@ def build():
              '另外 3 张后来上场。两次卖伊桑还拿到另一张牌。先查奖励和实际补位，不能只按余钱拦买。'
              '五个未成型开局改为遇此条件直接结束整备，主线通关从 3 次降到 2 次，隐藏胜从 0 次增至 1 次。'
              '样本重复使用，暂不改线上策略。',low_cash)
+    reassigned=ROOT/'runs/desktop/assessment094/core/styles-after.json'
+    if reassigned.is_file():
+        assert checksum(reassigned)=='57e8489962db1b47ac6a0672b18d776e9a5a591a7da27174574fbf45ebaaab3a'
+        rows=get(reassigned)['rows']
+        assert len(rows)==104 and len({r['style'] for r in rows})==13
+        assert sum(r['blocked'] for r in rows)==52
+        assert all(r['blocked']==(r['outcome']=='pair' and r['purchases'] in (4,6)) for r in rows)
+        fact('多人 四人终极 同名 精英 核心卡 手牌 换位 卖出 身份冲突',
+             '异常重读后，同名核心从手牌两格消失，新位置的两张普通牌都可能是误读的精英。'
+             '即使第三张无关手牌也发生变化，仍须核对原阶级、装备和新旧身份。'
+             '按 13 个流派各取首张核心卡，合成状态中 52 个疑似降级的出售候选被拦下，52 个对照保留原判。'
+             '这项实验只测身份保护，不能推断实际误卖率或阵容胜率。',reassigned)
+    spectator=ROOT/'runs/desktop/assessment094/terminal/package-adb-realb.json'
+    if spectator.is_file():
+        reference=spectator.with_name('package-adb-real093.json')
+        old,new=get(reference),get(spectator)
+        assert all(r['offline'] and not r['deviceInputs'] and not r['verifiedLive'] for r in (old,new))
+        a,b=old['cases']['r4a'],new['cases']['r4a']
+        assert a['pixelSha']==b['pixelSha'] and a['terminalCheck']==b['terminalCheck']==dict(
+            expected=3,observed=3,mobileBanner=True,signals=['Battle.InProgress'],samePixels=True)
+        assert a['result']['submitted'] and 'result' not in b and '观战' in b['reason']
+        assert b['failure']['input']=='sent' and len(b['memory'])==1 and b['memory'][0]['kind']=='touch'
+        assert '不重复' in b['retry'] and new['cases']['normal']['result']['submitted']
+        fact('多人 标准模拟 回执 观战 作战 同回合 就绪',
+             '游戏显示作战且回合一致，仍可能是队友的画面。模拟器第 3 回合的一张观战截图同时带有作战信号。'
+             '用它模拟点击之后的画面，旧版误记为已就绪，新版保留已发点击并拒绝确认。'
+             '遇到这种情况先回本人视角核对，避免二次提交。此次离线切帧不能说明实际对局发生过这次误判。',spectator)
     lessons=[]
     skills={s['id'] for s in ops['skills']}
     for s in ops['skills']:

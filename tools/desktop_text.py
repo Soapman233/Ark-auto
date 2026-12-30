@@ -164,6 +164,21 @@ def _ocr_config(threads):
     return dict(ORT_LOAD_CONFIG_FROM_MODEL="1",ORT_INTRA_OP_NUM_THREADS=str(threads),ORT_INTER_OP_NUM_THREADS="1")
 
 
+def _warm_blank(tasker, kind, params, config):
+    import numpy as np
+    if "ORT_LOAD_CONFIG_FROM_MODEL" in os.environ or any(k in os.environ for k in config):
+        return False
+    blank = np.zeros((96, 96, 3), dtype=np.uint8)
+    try:
+        os.environ.update(config)
+        detail = tasker.post_recognition(kind, params, blank).wait().get()
+    finally:
+        for key, value in config.items():
+            if os.environ.get(key) == value:
+                os.environ.pop(key)
+    return bool(detail and len(detail.nodes) == 1 and detail.nodes[0].recognition)
+
+
 def warm(tasker,*,tutorial=False,ocr_threads=3):
     """Initialize just the intended native model on the single-game worker.
 
@@ -171,15 +186,12 @@ def warm(tasker,*,tutorial=False,ocr_threads=3):
     before starting the loop. Never change settings for another model or use
     a controller capture as a warm-up. Respect inherited custom settings.
     """
-    import numpy as np
     from maa.pipeline import JOCR,JNeuralNetworkClassify
     config={"ORT_INTRA_OP_NUM_THREADS":"1"}
     if tutorial:
         if type(ocr_threads) is not int or ocr_threads not in (3,4):
             return False
         config=_ocr_config(ocr_threads)
-    if any(k in os.environ for k in config) or "ORT_LOAD_CONFIG_FROM_MODEL" in os.environ:
-        return False
     try:
         if tutorial:
             kind="OCR"
@@ -192,23 +204,34 @@ def warm(tasker,*,tutorial=False,ocr_threads=3):
                     or p["labels"][0]!="background"):
                 return False
             params=JNeuralNetworkClassify(model=p["model"],labels=p["labels"],expected=[0],roi=[0,0,64,64])
-        blank=np.zeros((96,96,3),dtype=np.uint8)
-        try:
-            os.environ.update(config)
-            detail=tasker.post_recognition(kind,params,blank).wait().get()
-        finally:
-            for key,value in config.items():
-                if os.environ.get(key)==value:
-                    os.environ.pop(key)
-        return bool(detail and len(detail.nodes)==1 and detail.nodes[0].recognition)
+        return _warm_blank(tasker, kind, params, config)
     except Exception:
         # Optional optimization. The ordinary scene reader remains authoritative.
         return False
 
 
-def warm_joint(tasker):
-    """Keep both native Maa sessions. No parallel OCR session in the joint worker."""
-    return dict(shopWarm=warm(tasker),nativeTextWarm=warm(tasker,tutorial=True,ocr_threads=4))
+def _warm_pc_digits(tasker):
+    # The PC provider initializes another native OCR pool on the first
+    # countdown read. Load it on blank pixels with its own thread limit.
+    try:
+        from maa.pipeline import JOCR
+        node = tasker.screen_recognizers.resource.get_node_data("Screen.PrepSeconds")
+        rec = node["recognition"]
+        if (rec["type"] != "OCR" or rec["param"]["model"] != "digits"
+                or rec["param"]["only_rec"] is not True):
+            return False
+        params = JOCR(roi=[0, 0, 64, 48], only_rec=True, model="digits")
+        return _warm_blank(tasker, "OCR", params, _ocr_config(1))
+    except Exception:
+        return False
+
+
+def warm_joint(tasker, *, pc=False):
+    """Warm the worker's native models without retaining any OCR evidence."""
+    result = dict(shopWarm=warm(tasker), nativeTextWarm=warm(tasker, tutorial=True, ocr_threads=4))
+    if pc is True:
+        result["nativeDigitsWarm"] = result["nativeTextWarm"] and _warm_pc_digits(tasker)
+    return result
 
 
 @contextmanager

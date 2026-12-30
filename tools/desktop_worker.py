@@ -655,7 +655,7 @@ class DesktopLive(PrepLink):
             self.report.doc["scanBudget"] = desktop_joint.install(self.tasker.screen_recognizers.resource)
             desktop_read_timing.install(self)
             import desktop_text
-            self.report.doc.update(desktop_text.warm_joint(self.tasker))
+            self.report.doc.update(desktop_text.warm_joint(self.tasker, pc=self.guard.pc))
             self.guard.check()
         self.report.write("starting", "正在复核本局和指挥官", capture=capture)
 

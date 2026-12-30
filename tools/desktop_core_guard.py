@@ -188,7 +188,8 @@ def _slot_conflicts(changed, old, board, hand, chess, style):
 
     _record_conflicts brackets reconcile_holdings without an intervening
     transaction. Track._new allocates increasing UIDs. Only consider a
-    newly allocated occupant of the same slot or a single lost elite.
+    newly allocated occupant of the same slot, a single lost elite or
+    a balanced pair of reassigned reserve copies.
     """
     changed = _without_summons(changed, old, board, hand, chess)
     if not changed or any(not _variant(chess, p) for pair in changed for p in pair if p):
@@ -216,12 +217,24 @@ def _slot_conflicts(changed, old, board, hand, chess, style):
             # may be the missing elite. Never include a known stationary spare.
             (base, elite), golden = _variant(chess, a)
             candidates = arrivals.get(base, ())
-            if (not golden or name not in style["core"] or lost[elite] != 1
-                    or found[elite] or lost[base] or found[base] != len(candidates)
+            if (not golden or name not in style["core"] or found[elite]
+                    or found[base] != len(candidates)
                     or len(candidates) not in (1, 2)):
                 continue
+            sources = [a]
+            if lost[elite] + lost[base] != 1:
+                # A different card can also disappear or change on a failed
+                # sale scan, preventing a whole-roster match. Keep the same
+                # two-for-two rank check local to vacated reserve slots.
+                if (lost[elite] + lost[base] != 2 or len(candidates) != 2
+                        or any(q not in hand for q in candidates)):
+                    continue
+                sources = [p for p, q in remaining if p and not q
+                           and p["id"] in (base, elite) and p in old["hand"]]
+                if len(sources) != 2:
+                    continue
             if all(_unique_uid(q, board, hand) and q["uid"] > highest
-                   and _downgraded(chess, a, q) and _rescan_items_match(a, q)
+                   and _downgraded(chess, a, q) and all(_rescan_items_match(p, q) for p in sources)
                    for q in candidates):
                 conflicts.update((q["uid"], name) for q in candidates)
             continue

@@ -4,6 +4,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[多人数字识别与观战回执](docs/多人数字识别与观战回执-v0.9.4.md)复查 PC 默认键盘资源、模拟器同回合观战原图与同名精英换位。用[双版本整备对照](tests/measure_joint_pc.py)分别统计首次和后续读取，保留输入图摘要、识别状态与累计 CPU 时间。<!-- runs/desktop/assessment094/README.md -->
+
 [多人就绪等待与中断提示](docs/多人就绪等待与中断提示-v0.9.3.md)记录 PC 操作后的剩余等待、并发负载下的漏按、停止后保留的点击状态和二本谢叙的低金买牌对照。检查回执时应区分点击前停止、点击已发出和游戏已接受。<!-- runs/desktop/assessment093/README.md -->
 
 [多人就绪双读与观战复核](docs/多人就绪双读与观战复核-v0.9.2.md)记录 PC 四种入口的读秒突降、模拟器回执与整局时间核对。五段终极录像抽取的 75 对相邻帧没有可用的时钟双读。水印和布局差异仍会影响读秒。<!-- runs/desktop/assessment092/README.md -->
