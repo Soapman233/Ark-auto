@@ -63,6 +63,34 @@ class SpectatorTests(unittest.TestCase):
         f.rows.return_value=[NS(text='返回战场',score=.85)]
         self.assertTrue(spectator.is_spectator(f))
 
+    def test_weak_label_requires_one_strong_padded_read_at_the_same_arrow(self):
+        label=NS(text='返回战场',score=.84,box=(22,181,69,24))
+        for text,score,blocked in [('返回战场',.90,True),('返回战场',.899,False),('返回战',1,False),
+                                   ('返回战场',float('nan'),False),('返回战场',1.01,False)]:
+            with self.subTest(text=text,score=score):
+                f=frame()
+                f.rows.side_effect=[[label],[NS(text=text,score=score)]]
+                self.assertEqual(spectator.is_spectator(f),blocked)
+                self.assertEqual(f.rows.call_count,2)
+                f.rows.assert_called_with('Screen.Mode',roi=[20,179,73,28],only_rec=True,expected='^返回战场$')
+        for extra in ([],[label,label]):
+            f=frame()
+            f.rows.side_effect=[[label],extra]
+            self.assertFalse(spectator.is_spectator(f))
+
+    def test_do_not_retry_missing_duplicate_or_misplaced_return_text(self):
+        label=NS(text='返回战场',score=.84,box=[22,181,69,24])
+        for change in (dict(text='返回战'),dict(score=.799),dict(box=None),dict(box=[22,350,69,24]),
+                       dict(box=[62,181,41,24]),dict(box=[22,181,69,True]),dict(box=[22,181,69])):
+            f=frame()
+            f.rows.return_value=[NS(**(vars(label)|change))]
+            self.assertFalse(spectator.is_spectator(f))
+            f.rows.assert_called_once()
+        f=frame()
+        f.rows.return_value=[label,label]
+        self.assertFalse(spectator.is_spectator(f))
+        f.rows.assert_called_once()
+
     def test_probe_never_returns_ready_or_foreign_units(self):
         f=frame()
         reader=NS(read_mode=Mock(return_value=dict(modeId=MODE)),resolve_stage=Mock())

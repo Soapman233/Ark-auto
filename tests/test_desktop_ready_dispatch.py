@@ -16,6 +16,29 @@ sys.path.insert(0, str(APP/"tools"))
 import desktop_ready_dispatch as gate
 
 
+class HudGapTests(unittest.TestCase):
+    def test_relative_clock_rate_is_not_a_fixed_drop_limit(self):
+        from desktop_ready import consistent_hud
+        for seconds, ms in (([18,18],150),([19,18],250),([20,18],150),
+                            ([20,17],1000),([83,20],62578)):
+            self.assertTrue(consistent_hud(seconds,ms))
+        for seconds, ms in (([18,18],2001),([19,18],3001),([20,17],999),
+                            ([20,83],62578),([83,20],180),([32,8],250)):
+            self.assertFalse(consistent_hud(seconds,ms))
+
+    def test_missing_or_impossible_interval_cannot_support_a_new_receipt(self):
+        from desktop_joint_audit import _ready_identity
+        mode="mode_multi_abyss"
+        proof=dict(modeId=mode, hudSeconds=[19,19], clickBudgetMs=18700)
+        self.assertTrue(_ready_identity(proof,mode))
+        self.assertFalse(_ready_identity(proof,mode,require_gap=True))
+        for gap in (None, True, "200", 200., 0, -1, 301, 2001):
+            self.assertFalse(_ready_identity(dict(proof,hudGapMs=gap),mode,require_gap=True))
+        self.assertTrue(_ready_identity(dict(proof,hudGapMs=300),mode,require_gap=True))
+        for pair in ([True,1],[18,True],[19.,19],[215,3],[216,215],[],[19],None,"19"):
+            self.assertFalse(_ready_identity(dict(proof,hudGapMs=200,hudSeconds=pair),mode))
+
+
 class ReadyNoticeTests(unittest.TestCase):
     """Optional native input successes cannot add a click or contradict a receipt."""
 

@@ -20,6 +20,7 @@ class Attempt:
         self.game, self.rnd, self.mode = game, rnd, mode
         self.entered = self.started = False
         self.result = self.dispatch = None
+        self.hud = None
         self.invalid = False
 
     def enter(self, rnd, mode):

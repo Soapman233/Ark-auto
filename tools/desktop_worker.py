@@ -893,6 +893,11 @@ class DesktopLive(PrepLink):
             if (failure and self.state.round == row.get("round") and
                     matches(failure, self.state.game, row.get("round"), self.state.mode_id)):
                 row["readyFailure"] = dict(failure)
+                # Keep rejected clock samples out of the five-field failure
+                # contract and out of every successful receipt.
+                sample = getattr(self, "_failed_ready_hud", None)
+                if sample is not None and sample[0] is failure:
+                    row["rejectedHud"] = dict(sample[1])
         if desktop_phase_watch.is_break(row):
             if row.get("decision") != "stop":
                 self._supply_attached = None
@@ -991,6 +996,7 @@ class DesktopLive(PrepLink):
         session.desktop_ready_proof = None
         from desktop_ready_failure import Attempt
         self._ready_failure = None
+        self._failed_ready_hud = None
         trace = session.desktop_ready_trace = Attempt(key[0], expected, mode)
         try:
             result = super().flow(action, screen_tasks=screen_tasks, **kw)
@@ -1036,6 +1042,8 @@ class DesktopLive(PrepLink):
             if (session.desktop_ready_trace is trace and self._ready_attempt == key
                     and (self.state.game, self.state.round) == key and getattr(self.state,"mode_id",None) == mode):
                 self._ready_failure = trace.failure()
+                if trace.hud is not None:
+                    self._failed_ready_hud = self._ready_failure, trace.hud
             raise
         finally:
             session.desktop_ready_trace = None
@@ -1045,6 +1053,7 @@ class DesktopLive(PrepLink):
 
     def ready_battle(self, replay_state, *, screen_tasks=None):
         self._ready_failure = None
+        self._failed_ready_hud = None
         self.guard.check()
         if self.a.multi:
             # Model "end" and a repeated move can reach Ready without the

@@ -501,6 +501,19 @@ def build():
              '标注整备帧时先查观战眼睛的轮廓。去掉颜色限制后，旧留片 9 张眼睛均被标出，'
              '34 张准备和 49 张等待均未触发。在同批录像的去重补样中标出 4 张灰色眼睛，52 张对照未触发。'
              '补样偏向高分画面，无法估计自然召回率。只标记待复核，低分也不能证明可操作。',gray)
+    supply_turn=ROOT/'runs/desktop/assessment092/supply/verified.json'
+    if supply_turn.is_file():
+        assert checksum(supply_turn)=='ec61630bb437a472551c10c4ea908ddd70d2b2fd76e87b384d47cc1eac08d407'
+        result=get(supply_turn)
+        assert result['offline'] and not result['deviceInputs'] and not result['canClick']
+        assert result['frames']==26573 and result['verifiedPersonalReceipts']==0
+        first,last=result['peers']
+        assert all(t['turn']=='peer' and t['names'][2]==t['names'][4]=='伪装服' for t in (first,last))
+        assert not first['soldSlots'] and last['soldSlots']==[1,4]
+        fact('多人 标准模拟 道具补给 队友 同名 选格 确认 入库',
+             '标准模拟同一页的第 3 和第 5 格都能出现伪装服。队友回合里，第 1 和第 4 格被取走，'
+             '不能据此推断本人已选或装备已入库。标注时保留格号和前后状态，另查本人轮次、选中、确认与装备栏变化。'
+             '五段终极录像中加密筛查 26573 帧标题，仍缺标准模拟本人完整回执。',supply_turn)
     lessons=[]
     skills={s['id'] for s in ops['skills']}
     for s in ops['skills']:

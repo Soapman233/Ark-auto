@@ -325,6 +325,7 @@ class ReadyDeadline(unittest.TestCase):
                 result = w.ready_battle(view)
                 budget_ms = min(round(before*1000), hud[0]*1000, 250+hud[1]*1000)
                 self.assertEqual(result["readyProof"]["clickBudgetMs"], budget_ms-500)
+                self.assertEqual(result["readyProof"]["hudGapMs"], 250)
                 self.assertEqual(w._desktop_verified_ready, (7, watch.MODE, 3))
                 self.assertEqual(report["readyRounds"], [3])
                 self.assertEqual(report["timedReady"], 1)
@@ -389,7 +390,7 @@ class ReadyDeadline(unittest.TestCase):
         self.run_case(attached=True, before=4.5, hud=(21, 21), terminal=5200)
         self.run_case(attached=True, before=4.5, hud=(21, 21), terminal=4500)
         self.run_case(attached=True, before=3.5, hud=(21, 21), clicks=0)
-        for before, hud, expected in ((4.5, (21, 21), 4.5), (50, (4, 4), 4), (65, (65, 8), 8.25)):
+        for before, hud, expected in ((4.5, (21, 21), 4.5), (50, (4, 4), 4), (65, (9, 8), 8.25)):
             with self.subTest(before=before, hud=hud):
                 w = self.run_case(attached=True, before=before, hud=hud, accepted=True)
                 timing = w.events[0]["readyTiming"]
@@ -397,6 +398,14 @@ class ReadyDeadline(unittest.TestCase):
                 self.assertEqual(timing.get("initialBeforeSec", expected), before)
                 self.assertEqual(w.report.doc["minReadyMarginSec"], expected-1.25)
                 self.assertEqual(w._uncertain_attach_round, 3)
+
+    def test_large_drop_rejected_even_with_shorter_local_deadline(self):
+        for nested in (False, True):
+            for before,hud in ((65,(65,8)),(8,(32,8)),(9,(21,18)),(18,(8,4)),(12,(12,13))):
+                with self.subTest(before=before, hud=hud, nested=nested):
+                    w=self.run_case(before=before, hud=hud, clicks=0, nested=nested, attached=True)
+                    self.assertEqual(w.events[0]["rejectedHud"], dict(hudSeconds=list(hud), hudGapMs=250))
+                    self.assertNotIn("readyProof",w.events[0])
 
     def test_ready_hud_respects_round_limit(self):
         self.run_case(before=65, hud=(65, 65), accepted=True)
@@ -455,7 +464,7 @@ class ReadyDeadline(unittest.TestCase):
 
     def test_original_and_both_hud_deadlines(self):
         for before, hud, limit in ((4, (21, 21), 4000), (4, (4, 4), 4000),
-                                   (18, (4, 4), 4000), (18, (8, 4), 4250)):
+                                   (18, (4, 4), 4000), (18, (5, 4), 4250)):
             for offset in (-1, -.25, 0, 250, 500):
                 with self.subTest(before=before, hud=hud, offset=offset):
                     w = self.run_case(before=before, hud=hud, terminal=limit+offset, accepted=offset == -1)

@@ -4,6 +4,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[多人就绪双读与观战复核](docs/多人就绪双读与观战复核-v0.9.2.md)记录 PC 四种入口的读秒突降、模拟器回执与整局时间核对。五段终极录像抽取的 75 对相邻帧没有可用的时钟双读。水印和布局差异仍会影响读秒。<!-- runs/desktop/assessment092/README.md -->
+
 [多人观战与场上操作](docs/多人观战与场上操作-v0.9.1.md)记录接管期间的画面切换、卖出和撤回的最后一次核对，以及灰色图标的局部识别。另附[原生离线任务](tests/replay_removal_dispatch.py)和[录像复核工具](tools/ark_spectator_review.py)。<!-- runs/desktop/assessment091/README.md -->
 
 [多人读秒与回执](docs/多人读秒与回执-v0.9.0.md)记录 PC 首次整备的跨进程截止时间、六格战术识别、就绪归属和中断提示。二本谢叙的旧局对照显示，过滤两张拆阵卖牌之后仍会立刻卖回刚买到的伊桑。五段旧录像新增留片中仍有观战误判，候选识别器未部署。<!-- runs/desktop/assessment090/README.md -->

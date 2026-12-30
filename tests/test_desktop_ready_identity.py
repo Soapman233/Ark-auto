@@ -214,10 +214,11 @@ def replay(prior=False):
         run("missingLocal",first="bought",seconds=None)
         run("localFirst",seconds=10)
         run("expiredLocal",seconds=2.8)
-        for name,expected in (("normal",[32,32]),("shorter",[32,8]),("missingLocal",[8,8]),("localFirst",[32,32])):
+        for name,expected in (("normal",[32,32]),("missingLocal",[8,8]),("localFirst",[32,32])):
             row=cases[name]
             proof=row["result"]["readyProof"]
             assert proof["modeId"]==MODE and proof["hudSeconds"]==expected
+            assert 0 < proof["hudGapMs"] <= 2000
             assert 3000<proof["clickBudgetMs"]<=min(expected[-1],row["budgetSec"] or 215)*1000
             assert len(row["inputs"])==1 and proof["clicks"]==1
         for name in ("trainingBefore","trainingAtClick","trainingAfter","wrongMode","unknownMode","wrongPanel"):
@@ -225,6 +226,7 @@ def replay(prior=False):
             assert "多人模式" in case["error"] and "result" not in case
             assert len(case["inputs"])==int(name=="trainingAfter")
         assert "回退" in cases["expiredFrame"]["error"] and not cases["expiredFrame"]["inputs"]
+        assert "识别间隔" in cases["shorter"]["error"] and not cases["shorter"]["inputs"]
         assert "剩余时间" in cases["expiredLocal"]["error"] and not cases["expiredLocal"]["inputs"]
     out=Path(os.environ.get("ARK_REPLAY_OUTPUT",ROOT/"runs/desktop/assessment048"))/"ready-identity"
     out.mkdir(exist_ok=True,parents=True)

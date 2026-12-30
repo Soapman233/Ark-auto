@@ -269,6 +269,11 @@ def _native_ready(actions, done, starts, device, first, last, click, proof, *, d
         # Native lifecycle timestamps share the same millisecond clock. A
         # prompt may restart the node timeout, never the original HUD budget.
         pressed = began_at["Battle.ClickReady"]
+        # Both HUD checks started inside this request, before the native
+        # click. The worker and Maa log clocks have a 50 ms tolerance.
+        if "hudGapMs" in proof and (not positive(proof["hudGapMs"])
+                or proof["hudGapMs"] > round((pressed-first)*1000)+50):
+            return None
         # Both action timestamps are in the native millisecond log. From
         # 0.6.3 a stale second HUD check cannot authorize the Ready input.
         if check_click_window and round((pressed-began_at["Battle.ReadyOnce"])*1000) >= CLICK_TIMEOUT_MS:
@@ -2412,9 +2417,15 @@ def _gameplay(rows, gestures, *, strict_moves=False):
     return matched
 
 
-def _ready_identity(proof, mode):
+def _ready_identity(proof, mode, *, require_gap=False):
     """The two preparation reads and remaining interval belong to one Ready click."""
     seconds, budget = proof.get("hudSeconds"), proof.get("clickBudgetMs")
+    if require_gap or "hudGapMs" in proof:
+        from desktop_ready import consistent_hud
+        gap = proof.get("hudGapMs")
+        if (not consistent_hud(seconds, gap) or type(budget) is not int
+                or gap + budget > seconds[0]*1000):
+            return False
     return (isinstance(mode, str) and mode in MODES and proof.get("modeId") == mode
             and isinstance(seconds, list) and len(seconds) == 2
             and all(type(value) is int for value in seconds)
@@ -2456,7 +2467,7 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
            require_identity=False, style_id=None, native_ready=None, strict_ready=False, strict_shop=False,
            strict_timeline=False, check_click_window=False, check_origin=False, require_verified_at=False,
            strict_move_clock=False, require_dispatch=False, move_deadline=None, withdrawal_times=None,
-           allow_bond_guard=False, strict_core=False, allow_backdrop=False):
+           allow_bond_guard=False, strict_core=False, allow_backdrop=False, require_gap=False):
     errors = set()
     rows = [r for r in records if r.get("round") == rnd]
     if not _facing_evidence(rows):
@@ -2497,7 +2508,7 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
             verified = False
             errors.add("readySequence")
     limit = prep_limit(mode, rnd)
-    if attempts and require_identity and (not _ready_identity(proof, mode)
+    if attempts and require_identity and (not _ready_identity(proof, mode, require_gap=require_gap)
             or strict_ready and (limit is None or proof["hudSeconds"][0] > limit)):
         verified = False
         errors.add("readyIdentity")
@@ -2666,6 +2677,7 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
                    if blurred and success and task is not None else {}),
                 **({k: proof[k] for k in ("modeId", "hudSeconds", "clickBudgetMs")}
                    if require_identity and success else {}),
+                **(dict(hudGapMs=proof["hudGapMs"]) if require_gap and success else {}),
                 readySource=result.get("reason") if recovered else row.get("decisionSource") or cmd,
                 coreProtected=bool(guarded and not errors),
                 candidateChanges=len(changes),
@@ -3141,6 +3153,7 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
                      require_identity=release >= (0, 4, 8), style_id=style_id, native_ready=native_ready,
                      allow_bond_guard=release >= (0, 8, 2), strict_core=release >= (0, 8, 5),
                      allow_backdrop=release >= (0, 8, 8),
+                     require_gap=release >= (0, 9, 2),
                      strict_ready=release >= (0, 6, 1), strict_shop=release >= (0, 6, 2),
                      strict_timeline=strict_timeline, check_click_window=release >= (0, 6, 3),
                      check_origin=strict_origin, require_verified_at=release >= (0, 7, 1),

@@ -7,6 +7,17 @@ PROMPT_MAX_SEC = 2.0
 TERMINAL_TIMEOUT_MS = 5500
 SIGNALS = ("Battle.MultiReadyWaiting", "Battle.InProgress", "Battle.LeaderActive", "Battle.JointDefense")
 
+# The display ticks in whole seconds. Allow one tick of quantisation and
+# another for a delayed repaint. This never extends the action deadline.
+HUD_DRIFT_MS = 2000
+
+
+def consistent_hud(seconds, gap_ms):
+    """Only for the two adjacent Ready observations in the same task."""
+    return (type(gap_ms) is int and gap_ms > 0 and type(seconds) is list and len(seconds) == 2
+            and all(type(n) is int for n in seconds) and 3 < seconds[1] <= seconds[0] <= 215
+            and abs((seconds[0]-seconds[1])*1000 - gap_ms) <= HUD_DRIFT_MS)
+
 
 def backdrop(image):
     """A task-local thumbnail, excluding the central dialog when compared."""

@@ -184,6 +184,12 @@ class JointReview(unittest.TestCase):
                 patch.object(sys.modules[__name__], "NAMES", names):
             self.check_current_review("v0.8.5")
 
+    def test_092_current_series(self):
+        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
+        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
+                patch.object(sys.modules[__name__], "NAMES", names):
+            self.check_current_review("v0.9.2")
+
     def test_091_current_series(self):
         names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
         with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
@@ -559,6 +565,29 @@ class JointReview(unittest.TestCase):
         path.write_text(json.dumps(status), encoding="utf8")
         self.assertTrue(progress.assess(root, version, build, check_entry=True)["reviewCandidate"])
 
+    def check_hud_gap(self, root, version, build):
+        folder = root/NAMES[1]
+        path = folder/"live/alpha-ark/game00/decisions.jsonl"
+        original = path.read_bytes()
+        rows = list(map(json.loads, original.splitlines()))
+        proof = rows[4]["result"]["ready"]["readyProof"]
+        # 1.1 s would fit this pair of HUD values in isolation, but the
+        # actual native click was already started after just 1 second.
+        for first,gap,ok in ((5,200,True),(5,None,False),(5,False,False),(5,1100,False),
+                             (8,200,False),(5,0,False),(6,200,True)):
+            proof["hudSeconds"] = [first,4]
+            if gap is None:
+                proof.pop("hudGapMs",None)
+            else:
+                proof["hudGapMs"] = gap
+            path.write_text("".join(json.dumps(r)+"\n" for r in rows),encoding="utf8")
+            self.write_projection(folder,rows,version)
+            result = progress.assess(root,version,build,check_entry=True)
+            self.assertEqual(result["reviewCandidate"],ok,(first,gap,result))
+            self.assertEqual(result["lastSessions"],NAMES if ok else NAMES[2:])
+        path.write_bytes(original)
+        self.write_projection(folder,list(map(json.loads,original.splitlines())),version)
+
     def check_verified_at(self, root, version, build):
         # In R1 of the middle game the native confirmation starts 1.300 s
         # after the apparent start. Only verification time varies below.
@@ -854,6 +883,8 @@ class JointReview(unittest.TestCase):
                         if not proof:
                             continue
                         count = 2 if proof["confirmedPrompt"] else 1
+                        if release >= (0,9,2):
+                            proof["hudGapMs"] = 200
                         proof["inputChecks"] = [
                             dict(actionId=k+i+1, taskId=row["round"], recognitionId=k+i, waitMs=0,
                                  remainingMs=proof["clickBudgetMs"]-i*300) for i in range(count)]
@@ -863,6 +894,8 @@ class JointReview(unittest.TestCase):
             clean = progress.assess(root, version, build, check_entry=True)
             self.assertTrue(clean["reviewCandidate"], clean)
             self.assertEqual(clean["readySummary"]["leastMargin"]["marginSec"], 2.5)
+            if release >= (0,9,2):
+                self.check_hud_gap(root,version,build)
             if release >= (0,8,9):
                 self.check_supply_handoff(root,version,build)
                 self.check_ready_echo(root,version,build)

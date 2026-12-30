@@ -471,12 +471,14 @@ def _joint_mode(frame, expected):
         raise RuntimeError("未核实本局多人模式，已停止接管")
 
 
-def _joint_ready_clock(flow, frame, mode, started, deadline, previous, *, limit=215):
+def _joint_ready_clock(flow, frame, mode, started, deadline, previous, *, limit=215, observe=None):
     """Each Ready HUD can only shorten the remaining window."""
     _joint_mode(frame, mode)
     seconds = flow.integer(frame.text("Screen.PrepSeconds", min_score=.95))
     if type(limit) is not int or not 0 < limit <= 215 or type(seconds) is not int or not 0 <= seconds <= limit:
         raise RuntimeError("无法核实当前整备倒计时，未提交就绪")
+    if observe is not None:
+        observe(seconds)
     if previous is not None and seconds > previous:
         raise RuntimeError("整备倒计时回退，未提交就绪")
     _ready_window(deadline, 3)
@@ -789,6 +791,7 @@ def _install_ready(flow, guard):
         closed = set()
         closed_at = None
         hud_seconds = []
+        first_prep_at = hud_gap_ms = None
         backdrops = []
         blurred = False
         prompt_gap = None
@@ -824,6 +827,21 @@ def _install_ready(flow, guard):
                 if isinstance(tasker, _NestedTasks):
                     from secrets import token_hex
                     nested_marker = token_hex(16)
+
+        def observe_clock(value):
+            # Rest.Active runs on each input frame. Compare those callback
+            # start times, not OCR completion times or a previous shop scan.
+            nonlocal first_prep_at, hud_gap_ms
+            if not hud_seconds:
+                first_prep_at = prep_started
+                return
+            hud_gap_ms = round((prep_started-first_prep_at)*1000)
+            pair = [hud_seconds[0], value]
+            if diagnostic is not None:
+                diagnostic.hud = dict(hudSeconds=pair, hudGapMs=hud_gap_ms)
+            # Keep the more specific rising and exhausted clock failures.
+            if 3 < value <= pair[0] and not desktop_ready.consistent_hud(pair, hud_gap_ms):
+                raise RuntimeError("两次整备倒计时与识别间隔不符，未提交就绪，请核对当前画面")
 
         def check_terminal():
             if (deadline is None or terminal_deadline is None
@@ -952,7 +970,8 @@ def _install_ready(flow, guard):
                     if len(hud_seconds) != 2 or click_budget is None:
                         raise RuntimeError("多人就绪缺少两次倒计时核对")
                     check_terminal()
-                    proof.update(modeId=mode, hudSeconds=list(hud_seconds), clickBudgetMs=click_budget)
+                    proof.update(modeId=mode, hudSeconds=list(hud_seconds), hudGapMs=hud_gap_ms,
+                                 clickBudgetMs=click_budget)
                 except Exception as exc:
                     # This terminal has no action. Exit the poll immediately,
                     # then propagate the failure before returning to ArkHarness.
@@ -1017,7 +1036,7 @@ def _install_ready(flow, guard):
                             if previous is None:
                                 previous=anchor["seconds"]
                         seconds, deadline = _joint_ready_clock(flow, hud, mode,
-                            prep_started, deadline, previous, limit=limit)
+                            prep_started, deadline, previous, limit=limit, observe=observe_clock)
                         if (mode == "mode_multi_abyss" and nested_marker is None
                                 and getattr(getattr(guard, "__self__", None), "pc", False) is True
                                 and getattr(session, "desktop_pc_controller", None) is not None
