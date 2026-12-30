@@ -7,10 +7,11 @@ import re
 from threading import Lock
 
 
-DEFAULT = "econ-v0.3.2"
+DEFAULT = "econ-v0.4.0"
 _LEGACY = "econ-v0.3.0"
 HASHES = {
-    DEFAULT: "2e51dfd217980aad5158dc97c5221c68218aa0aa0d561cb1267a8db8915aa41c",
+    DEFAULT: "fff9ab4cd64867fc10311d0bebe95e0bcd771b8488c649d2595e3241e853af3f",
+    "econ-v0.3.2": "2e51dfd217980aad5158dc97c5221c68218aa0aa0d561cb1267a8db8915aa41c",
     _LEGACY: "ada427681431824c859ba67b968232b29745b1d8f49114aec7ba2be34098b131",
 }
 _META = "b64b91aad4e715c2234b2abe6691124f7758ac757077980a92ee06dbd1fc7de6"
@@ -34,6 +35,7 @@ def select(req):
         return _LEGACY if legacy else DEFAULT
     model = req.get("alphaModel")
     if (not isinstance(model, str) or model not in HASHES or legacy and model != _LEGACY
+            or model == DEFAULT and version and tuple(map(int, version.removeprefix("v").split("."))) < (0, 9, 7)
             or req.get("alphaModelSha256") != HASHES[model]):
         raise ValueError("AlphaArk 模型版本和摘要不匹配，请重新选择模型")
     return model
@@ -61,11 +63,15 @@ def _assets(stack, kit, model, native):
         for directory in (root, folder.parent, folder):
             pin(stack, directory, True)
         chosen = {model: HASHES[model], model + ".json": _META}
+        if model == DEFAULT:
+            from desktop_alpha040 import FILES, verify
+            chosen.update(FILES)
+            verify(stack, root, pin)
         for name in native.keys() | chosen.keys():
             pin(stack, folder/name, False)
         for name, digest in chosen.items():
             file = folder/name
-            if file.stat().st_size > 8*1024**2 or sha256(file.read_bytes()).hexdigest() != digest:
+            if file.stat().st_size > 10*1024**2 or sha256(file.read_bytes()).hexdigest() != digest:
                 raise ValueError(name)
     except (OSError, ValueError) as error:
         raise ValueError(f"{label(model)} 模型文件缺失、已变化或校验失败") from error
@@ -105,6 +111,12 @@ def bind(live, kit, model, report):
                 raise
 
         class Policy(AlphaPolicy):
+            def __init__(self, path):
+                super().__init__(path)
+                if model == DEFAULT:
+                    from desktop_alpha040 import Preparation
+                    self.preparation = Preparation(report)
+
             def predict(self, sc, st, phase, **kwargs):
                 # The Node bridge caches the first model for its entire life.
                 # A reused sidecar must never attest to a different checkpoint.
@@ -114,10 +126,15 @@ def bind(live, kit, model, report):
                         or owner is None and calls):
                     raise ValueError("AlphaArk 推理进程或模型与本局不一致")
                 sc._desktop_alpha_session = session
+                if model == DEFAULT:
+                    self.preparation.before(st, kwargs)
                 result = super().predict(sc, st, phase, **kwargs)
                 if (not isinstance(result, dict) or result.get("ok") is not True
                         or len(sc.ms.get("alphaArk", ())) != calls + 1):
                     raise ValueError("AlphaArk 推理回执缺失")
+                if model == DEFAULT:
+                    from desktop_alpha040 import receipt
+                    receipt(result, self.preparation.mode)
                 value = result.get("value")
                 if type(value) not in (int, float) or not isfinite(value):
                     raise ValueError("AlphaArk 评分无效")
@@ -139,6 +156,13 @@ def bind(live, kit, model, report):
             # desktop_economy checks exact adapter identity. Wrap only this
             # instance and wait for the native decoder to produce a command.
             backend = AlphaBackend(Policy(path))
+            if model == DEFAULT:
+                def finish(sc, st, **options):
+                    if (not active or write_failed or backend.policy.checkpoint != path
+                            or getattr(sc, "_desktop_alpha_session", None) is not session):
+                        raise ValueError("整备收尾与当前 AlphaArk 会话不一致")
+                    return backend.policy.preparation.finish(backend, sc, st, **options)
+                backend.plan_end = finish
             decide = backend.decide
 
             def checked_decide(*args, **kwargs):

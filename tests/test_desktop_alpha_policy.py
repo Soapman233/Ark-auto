@@ -19,7 +19,9 @@ sys.path[:0] = [str(APP / "tools"), str(KIT), str(ROOT / "tests")]
 import desktop_alpha as alpha
 
 OLD, NEW = "econ-v0.3.0", "econ-v0.3.2"
+LATEST = "econ-v0.4.0"
 HASH = {
+    LATEST: "fff9ab4cd64867fc10311d0bebe95e0bcd771b8488c649d2595e3241e853af3f",
     OLD: "ada427681431824c859ba67b968232b29745b1d8f49114aec7ba2be34098b131",
     NEW: "2e51dfd217980aad5158dc97c5221c68218aa0aa0d561cb1267a8db8915aa41c",
 }
@@ -29,16 +31,16 @@ CASES = ("court-buy-yes", "court-protect-yes", "adapted-leithanien-buy-yes",
 
 
 def fields(model):
-    return dict(clientVersion="0.7.4", alphaModel=model, alphaModelSha256=HASH[model])
+    return dict(clientVersion="0.9.7", alphaModel=model, alphaModelSha256=HASH[model])
 
 
 class AlphaPolicyTests(unittest.TestCase):
     def test_explicit_and_default_versions(self):
-        self.assertEqual(alpha.DEFAULT, NEW)
-        self.assertEqual(alpha.select({"mode": "joint"}), NEW)
+        self.assertEqual(alpha.DEFAULT, LATEST)
+        self.assertEqual(alpha.select({"mode": "joint"}), LATEST)
         self.assertEqual(alpha.select({"mode": "joint", "clientVersion": "v0.7.3"}), OLD)
         self.assertIsNone(alpha.select({"mode": "training"}))
-        for model in (OLD, NEW):
+        for model in (OLD, NEW, LATEST):
             self.assertEqual(alpha.select(fields(model)), model)
             self.assertEqual(alpha.label(model), "AlphaArk " + model[6:])
             self.assertEqual(alpha.HASHES[model], HASH[model])
@@ -136,7 +138,7 @@ def prediction(worker, sc, catalog, name, device, enabled, model, path):
     def trace(op, state, **kwargs):
         if op == "alphaArk":
             assert kwargs["path"] == str(path)
-            captured.append(digest([state, {k:v for k,v in kwargs.items() if k != "path"}]))
+            captured.append(digest([state, {k:v for k,v in kwargs.items() if k not in {"path","alphaMode","econLinks"}}]))
         return request(op, state, **kwargs)
 
     with patch.object(sc, "request", trace):
@@ -159,7 +161,15 @@ def prediction(worker, sc, catalog, name, device, enabled, model, path):
         assert preview and preview["accepted"] is False and preview["original"] == result["action"]
     else:
         assert instance.report.doc["squad10Sha256"] == squad.HASH
-        assert detail and detail["accepted"] == data["expected"]["accept"]
+        no_change = {
+            "court-protect-yes": dict(kind="equip", item=269, target=184),
+            "adapted-court-offer-yes": dict(kind="offer", idx=3),
+            "adapted-court-offer-no": dict(kind="offer", idx=3),
+        }
+        if model == LATEST and name in no_change:
+            assert detail is None and result["action"] == no_change[name]
+        else:
+            assert detail and detail["accepted"] == data["expected"]["accept"]
     return dict(case=name, device=device, enabled=enabled, inputSha256=request_hash,
                 mode=req["modeId"], phase=data["kw"]["phase"], count=result["count"],
                 value=result["value"], probability=result["probability"], action=result["action"],
@@ -171,6 +181,20 @@ def placement(backend, sc, engine, state):
     from desktop_clock import start_layout_worker
     from harness.adapters.alpha import SOURCE
     own = state["self"]
+    if backend.checkpoint_ref().name == LATEST:
+        result = backend.plan_end(sc, state)
+        layout = result["adapterLayout"]
+        # This historical fixture has inconsistent active bond counts. Keep it
+        # as a negative case, then exercise native placement on a valid seat.
+        assert layout["retained"] and layout["check"]["bonds"] and result["board"] == own["board"]
+        from test_desktop_squad import sample
+        state = sample("court-buy-yes")[0]["state"]
+        own = state["self"]
+        result = backend.plan_end(sc, state)
+        layout = result["adapterLayout"]
+        assert layout["native040"]["mode"] == "coop" and not layout["retained"], layout
+        assert len({p["uid"] for p in result["board"]}) == len(own["board"])
+        return dict(units=len(result["board"]), placement=layout["placement"], swaps=layout["swaps"])
     backend.worker = start_layout_worker(engine, SOURCE, backend.checkpoint_ref().parent)
     try:
         result = backend.plan_end(sc, state)
@@ -196,7 +220,8 @@ def evaluate(model, catalog, sessions, stack):
     path = configured_path(model, "adb")
     assert path == configured_path(model, "pc")
     assert sha256(path.read_bytes()).hexdigest() == HASH[model]
-    assert sha256(path.with_name(model + ".json").read_bytes()).hexdigest() == META
+    assert sha256(path.with_name(model + ".json").read_bytes()).hexdigest() == (
+        "38fc2d6619bb91cce96203ab951a26ac0dee55e8ebf788a4f21ebe04c718064a" if model == LATEST else META)
     original = live.checkpoint_backend
     from desktop_worker import Report
     report = Report(Path(stack.enter_context(TemporaryDirectory(dir=OUT))),
@@ -271,7 +296,7 @@ def replay():
     catalog = load()
     with ExitStack() as stack:
         sessions = []
-        versions = {m:evaluate(m, catalog, sessions, stack) for m in (OLD, NEW)}
+        versions = {m:evaluate(m, catalog, sessions, stack) for m in (OLD, NEW, LATEST)}
     pairs = list(zip(versions[OLD]["records"], versions[NEW]["records"], strict=True))
     assert len(pairs) == len(CASES) * 4
     for a, b in pairs:
@@ -279,6 +304,10 @@ def replay():
         assert not math.isclose(a["value"], b["value"], abs_tol=1e-6)
         if a["case"] == "court-protect-yes" and a["enabled"]:
             assert (a["command"]["name"], b["command"]["name"]) == ("sell", "equip")
+    current = list(zip(versions[NEW]["records"], versions[LATEST]["records"], strict=True))
+    for a, b in current:
+        assert all(a[k] == b[k] for k in ("case","device","enabled","inputSha256","count"))
+        assert a["value"] != b["value"]
     for version in versions.values():
         rows = version["records"]
         half = len(rows)//2
@@ -286,9 +315,9 @@ def replay():
             assert a["device"] == "adb" and dict(a, device="pc") == b
     summary = dict(offline=True, verifiedLive=False, deviceInputs=0, default=alpha.DEFAULT,
                    profile="source" if APP == ROOT else "package", previousReady="simulated",
-                   independentSidecars=len(sessions), policyCalls=2*len(pairs), pairedRequests=len(pairs),
-                   changedValues=sum(a["value"] != b["value"] for a,b in pairs),
-                   changedCommands=sum(a["command"] != b["command"] for a,b in pairs),
+                   independentSidecars=len(sessions), policyCalls=3*len(pairs), pairedRequests=len(pairs),
+                   changedValues=sum(a["value"] != b["value"] for a,b in current),
+                   changedCommands=sum(a["command"] != b["command"] for a,b in current),
                    rejectedSessionReuse=True, layouts=[v["layout"]["units"] for v in versions.values()])
     (OUT / "alpha-policy.json").write_text(
         json.dumps(dict(summary, versions=versions), ensure_ascii=False, indent=2, allow_nan=False)+"\n",

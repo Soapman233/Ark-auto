@@ -666,7 +666,8 @@ class DesktopLive(PrepLink):
             raise ValueError("控制器配置与单局请求不一致")
         self.guard.check()
         self.report.write("starting", "正在复核整备界面和规程")
-        if self.clock is not None and self.backend.worker is None:
+        if (self.clock is not None and self.backend.worker is None
+                and not hasattr(self.backend.policy, "preparation")):
             from harness.adapters.alpha import SOURCE
             # AlphaBackend.close owns this one per-session worker as usual.
             self.backend.worker = start_layout_worker(self.newsim_engine, SOURCE, self.backend.policy.checkpoint.parent)
@@ -1270,11 +1271,15 @@ class DesktopLive(PrepLink):
                                             preflight, deadline, boss)
                 receipts["layoutTiming"] = info
                 if layout is None:
+                    if "native040" in receipts.get("adapterLayout", {}):
+                        self.backend.policy.preparation.links = []
                     receipts["layout"] = {"actions": [], "skipped": "clock", "moves": info["fullSteps"]}
                     return
             else:
                 steps = preflight(layout)
                 if steps and deadline - time.perf_counter() < 8 + 3.1 * steps:
+                    if "native040" in receipts.get("adapterLayout", {}):
+                        self.backend.policy.preparation.links = []
                     receipts["layout"] = {"actions": [], "skipped": "clock", "moves": steps}
                     return
         return super().execute_end_layout(st, board, final, state, layout, receipts)
@@ -1433,14 +1438,15 @@ def launch(req, report, guard):
     install_checks(guard)
     install_field_budget(2)
     install_perf(req, KIT)
+    if req["mode"] == "joint" or model == desktop_alpha.DEFAULT:
+        from desktop_candidates import DesktopSidecar
+        live.Sidecar = DesktopSidecar
     if req["mode"] == "joint":
         from harness.screen.withdraw import WithdrawRecognition
         _guard_withdrawal(WithdrawRecognition, guard)
         import desktop_sale_guard
         desktop_sale_guard.install()
         import desktop_rank
-        from desktop_candidates import DesktopSidecar
-        live.Sidecar = DesktopSidecar
         desktop_rank.install()
     vision = ladder_vision.install()
 

@@ -19,13 +19,13 @@
     "limit": "坚雷四合院"
   },
   "counts": {
-    "total": 149,
+    "total": 154,
     "videos": 68,
     "episodes": 86,
-    "references": 248,
+    "references": 253,
     "review": {
       "已审阅": 38,
-      "仅索引": 99,
+      "仅索引": 104,
       "旧季隔离": 12
     }
   },
@@ -3939,6 +3939,52 @@
       "canDriveActions": false
     },
     {
+      "title": "前端适配说明",
+      "url": "https://github.com/Archettto/alpha-ark/blob/v0.4.0/engine/FRONTEND.md",
+      "bvid": null,
+      "part": null,
+      "styleIds": [],
+      "review": "仅索引",
+      "evidence": [
+        "标题、目录或未核实的引用"
+      ],
+      "references": [
+        {
+          "file": "docs/AlphaArk-0.4.0-v0.9.7.md",
+          "line": 42,
+          "title": "前端适配说明",
+          "url": "https://github.com/Archettto/alpha-ark/blob/v0.4.0/engine/FRONTEND.md",
+          "styleIds": [],
+          "review": "仅索引",
+          "evidence": "标题、目录或未核实的引用"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
+      "title": "prepfin",
+      "url": "https://github.com/Archettto/alpha-ark/blob/v0.4.0/engine/PREPFIN.md",
+      "bvid": null,
+      "part": null,
+      "styleIds": [],
+      "review": "仅索引",
+      "evidence": [
+        "标题、目录或未核实的引用"
+      ],
+      "references": [
+        {
+          "file": "docs/AlphaArk-0.4.0-v0.9.7.md",
+          "line": 45,
+          "title": "prepfin",
+          "url": "https://github.com/Archettto/alpha-ark/blob/v0.4.0/engine/PREPFIN.md",
+          "styleIds": [],
+          "review": "仅索引",
+          "evidence": "标题、目录或未核实的引用"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
       "title": "Archettto/alpha-ark v0.3.1",
       "url": "https://github.com/Archettto/alpha-ark/releases/tag/v0.3.1",
       "bvid": null,
@@ -4004,6 +4050,75 @@
           "line": 67,
           "title": "发布说明",
           "url": "https://github.com/Archettto/alpha-ark/releases/tag/v0.3.2",
+          "styleIds": [],
+          "review": "仅索引",
+          "evidence": "标题、目录或未核实的引用"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
+      "title": "上游发布页",
+      "url": "https://github.com/Archettto/alpha-ark/releases/tag/v0.4.0",
+      "bvid": null,
+      "part": null,
+      "styleIds": [],
+      "review": "仅索引",
+      "evidence": [
+        "标题、目录或未核实的引用"
+      ],
+      "references": [
+        {
+          "file": "docs/AlphaArk-0.4.0-v0.9.7.md",
+          "line": 9,
+          "title": "上游发布页",
+          "url": "https://github.com/Archettto/alpha-ark/releases/tag/v0.4.0",
+          "styleIds": [],
+          "review": "仅索引",
+          "evidence": "标题、目录或未核实的引用"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
+      "title": "v0.4.0 固定提交",
+      "url": "https://github.com/Archettto/alpha-ark/tree/74913c77c39fb62aa1d7f22954b843c08bc1e6d1",
+      "bvid": null,
+      "part": null,
+      "styleIds": [],
+      "review": "仅索引",
+      "evidence": [
+        "标题、目录或未核实的引用"
+      ],
+      "references": [
+        {
+          "file": "docs/AlphaArk-0.4.0-v0.9.7.md",
+          "line": 51,
+          "title": "v0.4.0 固定提交",
+          "url": "https://github.com/Archettto/alpha-ark/tree/74913c77c39fb62aa1d7f22954b843c08bc1e6d1",
+          "styleIds": [],
+          "review": "仅索引",
+          "evidence": "标题、目录或未核实的引用"
+        }
+      ],
+      "canDriveActions": false
+    },
+    {
+      "title": "上游说明",
+      "url": "https://github.com/Archettto/alpha-ark/tree/v0.4.0",
+      "bvid": null,
+      "part": null,
+      "styleIds": [],
+      "review": "仅索引",
+      "evidence": [
+        "标题、目录或未核实的引用"
+      ],
+      "references": [
+        {
+          "file": "docs/AlphaArk-0.4.0-v0.9.7.md",
+          "line": 9,
+          "title": "上游说明",
+          "url": "https://github.com/Archettto/alpha-ark/tree/v0.4.0",
           "styleIds": [],
           "review": "仅索引",
           "evidence": "标题、目录或未核实的引用"

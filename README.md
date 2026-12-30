@@ -87,7 +87,7 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 
 | Component | What it does in a full local build |
 | --- | --- |
-| [AlphaArk](docs/基础模型选择-v0.7.4.md) | Supplies the base economy policy. Choose 0.3.2 (default) or 0.3.0 for a run. |
+| [AlphaArk](docs/AlphaArk-0.4.0-v0.9.7.md) | Defaults to 0.4.0 for economy, swaps and placement. Choose 0.3.2 or 0.3.0 before starting a run. |
 | [squad-10](DEVELOPMENT.md) | Can change a purchase decision in supported multiplayer setups. |
 | [alliance-13](docs/多人补给与刷新复核-v0.8.9.md) | Scores alternative choices across 13 lineups and records suggestions for review. |
 | [Replay training](docs/录像识别训练.md) | A separate tool for labeling local footage and testing screen recognition on held-out recordings. |
@@ -97,8 +97,9 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 > [!WARNING]
 > **Avoid public matchmaking.** Automation can put your account at risk and affect teammates. Supply picks still require manual input.
 
-| Check | Status for the 0.9.6 test build |
+| Check | Status for the 0.9.7 test build |
 | --- | --- |
+| [AlphaArk 0.4.0](docs/AlphaArk-0.4.0-v0.9.7.md) | Across 100 multiplayer positions, warm decision latency at P95 fell from 48 to 12 ms. Median working set grew by 180 MiB. With three fixed model teammates, both versions cleared 32/32 simulated hidden bosses. |
 | [PC replay tests](docs/多人回合识别与手牌出售-v0.9.6.md) | In 72 offline cases, the new round check blocked all 24 false Ready confirmations seen in the previous build. It also rejected two valid round 2 cases with heavy compression. |
 | Known issue | A tilted countdown display on the blue interface can look like a close button. The client may stop before reading the lineup. |
 | [Live multiplayer](RELEASING.md) | **0 of 3** consecutive runs verified. Each run must go from round one to results without intervention and pass human review. All three must use the same build, device type, and mode. |

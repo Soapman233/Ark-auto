@@ -1,9 +1,9 @@
 # Validate the exact single-file release using an isolated offline extraction.
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$name='ArkAuto-Joint096-Alliance13-win-x64'
+$name='ArkAuto-Joint097-Alliance13-win-x64'
 $exe="$root/dist/$name.exe"
-$replaysDir="$root/runs/desktop/assessment096"
+$replaysDir="$root/runs/desktop/assessment097"
 $output="$replaysDir/bundle"
 $null=New-Item -ItemType Directory -Path $output -Force
 $check=New-Item -ItemType Directory -Path "$root/.runtime/verify-alliance-$([guid]::NewGuid().ToString('N'))"
@@ -45,13 +45,16 @@ try {
     $weights=(Get-FileHash -LiteralPath "$dir/client/data/alliance-13.json").Hash
     if ($weights -ne (Get-FileHash -LiteralPath "$root/client/data/alliance-13.json").Hash) {throw 'Alliance model mismatch'}
     $modules=Get-ChildItem -LiteralPath "$dir/tools" -File
-    if ($modules.Name -notcontains 'desktop_alpha.py' -or
+    if ($modules.Name -notcontains 'desktop_alpha040.py' -or
+        $modules.Name -notcontains 'desktop_alpha040.mjs' -or
+        $modules.Name -notcontains 'desktop_alpha_state.mjs' -or
+        $modules.Name -notcontains 'desktop_alpha.py' -or
         $modules.Name -notcontains 'desktop_drag_geometry.py' -or
         $modules.Name -notcontains 'desktop_deployment_recovery.py' -or
         $modules.Name -notcontains 'desktop_final_guard.py' -or
         $modules.Name -notcontains 'desktop_reverse.py' -or
         $modules.Name -notcontains 'desktop_tactic_clock.py' -or
-        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.9.6') {throw 'Wrong build or missing recovery module'}
+        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.9.7') {throw 'Wrong build or missing recovery module'}
     foreach ($module in 'control','supply_capture','supply_review','supply_scene','shop_gate','shop_window','shop_field','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
                         'pc_settle','round_read','ready_dispatch','ready_failure','tactic_dispatch','round_order','obstruction','task_stop','replacement','spectator','policy_receipt','stop_channel','sale_guard',
                         'mumu_supply_view','mumu_supply_policy','phase_watch') {
@@ -78,7 +81,7 @@ try {
     $lines | Set-Content -LiteralPath "$output/alpha-solo.log" -Encoding utf8
     if ($code) {$lines|Select-Object -Last 12; throw 'AlphaArk selection failed'}
     $soloAlpha=Get-Content "$output/alpha-solo.json" -Raw -Encoding utf8|ConvertFrom-Json
-    if ($soloAlpha.wpfRequests -ne $info.alphaChoices.Count -or $soloAlpha.wpfRequests -ne 10 -or
+    if ($soloAlpha.wpfRequests -ne $info.alphaChoices.Count -or $soloAlpha.wpfRequests -ne 19 -or
         $soloAlpha.historicalStates -ne 212 -or $soloAlpha.changedCommands -lt 1 -or
         $soloAlpha.changedValues -lt 1 -or $soloAlpha.deviceInputs -ne 0) {throw 'AlphaArk model switch was not exercised'}
     Write-Output 'Verified WPF AlphaArk selection and solo policies'
@@ -128,11 +131,11 @@ try {
     if ((Get-Item -LiteralPath $alphaPath).LastWriteTimeUtc -lt $startedAt) {throw 'Stale AlphaArk comparison'}
     $alpha=Get-Content -LiteralPath $alphaPath -Raw -Encoding utf8 | ConvertFrom-Json
     if (!$alpha.offline -or $alpha.verifiedLive -or $alpha.deviceInputs -ne 0 -or $alpha.profile -ne 'package' -or
-        $alpha.default -cne 'econ-v0.3.2' -or $alpha.independentSidecars -ne 2 -or !$alpha.rejectedSessionReuse -or
-        $alpha.pairedRequests -lt 28 -or $alpha.policyCalls -ne (2*$alpha.pairedRequests) -or
+        $alpha.default -cne 'econ-v0.4.0' -or $alpha.independentSidecars -ne 3 -or !$alpha.rejectedSessionReuse -or
+        $alpha.pairedRequests -lt 28 -or $alpha.policyCalls -ne (3*$alpha.pairedRequests) -or
         $alpha.changedValues -ne $alpha.pairedRequests -or $alpha.changedCommands -lt 2 -or
-        ($alpha.layouts -join ',') -ne '7,7') {throw 'Missing independent AlphaArk model evidence'}
-    foreach ($key in 'econ-v0.3.2','econ-v0.3.0') {
+        ($alpha.layouts -join ',') -ne '7,7,8') {throw 'Missing independent AlphaArk model evidence'}
+    foreach ($key in 'econ-v0.4.0','econ-v0.3.2','econ-v0.3.0') {
         $identity=$alpha.versions.$key.status
         if ($identity.alphaModelLoaded -ne $true -or $identity.alphaModel -cne $key -or
             $identity.alphaModelSha256 -ne (Get-FileHash "$dir/.runtime/ark-full/ArkHarness/models/alpha-ark/$key").Hash) {

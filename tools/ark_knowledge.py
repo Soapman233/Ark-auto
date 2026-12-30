@@ -610,6 +610,22 @@ def build():
              '同一界面可能在按键前和等待画面都把第 11 回合读成 1。重复读到同一个数字仍需检查完整数字区域。'
              '两组共 72 条 PC 内存回放中，复核挡住了原有的 24 次错误确认，也拒绝了两条高度压缩的真第 2 回合。'
              '多条回放共用终态图，不能按独立对局统计。未确认时核对本人棋盘，不要再次提交。',clipped)
+    alpha040=ROOT/'runs/desktop/assessment097/eval/summary32.json'
+    if alpha040.is_file():
+        study=get(alpha040)
+        assert study['offline'] and study['deviceInputs']==0 and not study['trial'] and not study['search']
+        for name,metrics,expected in (
+            ('n20',('main','allHidden','hiddenBranches'),[(32,31,191),(32,30,190)]),
+            ('shared',('main','hidden'),[(32,32),(32,32)]),
+            ('coop',('main','hidden'),[(31,30),(32,32)]),
+        ):
+            pair=[study['groups'][name][key] for key in ('old','new')]
+            assert all(v['n']==32 and v['reverseNetProfit'] is None for v in pair)
+            assert [tuple(v[k] for k in metrics) for v in pair]==expected
+        fact('AlphaArk 0.4.0 0.3.2 复奏 联合模拟 终极模拟 单人 N20 隐藏核心',
+             '每组 32 个开局，同一新版引擎和站位。单人主线均通过，六隐藏全清 31→30。'
+             '固定三名新版模型队友，只换复奏席，两版隐藏均 32/32。四席连同配套开关一起切换时隐藏 30→32。'
+             '后两组共用新版样本。多人可先选 0.4.0，单人保留 0.3.2 对照。没有桌面整局胜率或倒转净收益证据。',alpha040)
     lessons=[]
     skills={s['id'] for s in ops['skills']}
     for s in ops['skills']:

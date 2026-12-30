@@ -1,4 +1,4 @@
-"""Offline WPF selection -> worker configuration -> two solo economy policies.
+"""Offline WPF selection -> worker configuration -> three solo economy policies.
 
 The historical states are independent requests, with empty per-turn histories.
 Never construct a controller or send a game action.
@@ -16,23 +16,24 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 APP = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", ROOT)).resolve()
 KIT = APP / ".runtime/ark-full/ArkHarness"
-OUT = Path(os.environ.get("ARK_REPLAY_OUTPUT", ROOT / "runs/desktop/assessment096/integration")).resolve()
+OUT = Path(os.environ.get("ARK_REPLAY_OUTPUT", ROOT / "runs/desktop/assessment097/integration")).resolve()
 sys.path[:0] = [str(APP / "tools"), str(KIT)]
 import desktop_alpha as alpha
 import desktop_worker as worker
 
-NEW, OLD = "econ-v0.3.2", "econ-v0.3.0"
+NEW, PREVIOUS, OLD = "econ-v0.4.0", "econ-v0.3.2", "econ-v0.3.0"
 ARCHIVES = ("20261222-015924-n17", "trial10-n18-r1", "trial10-n18-r8", "trial10-n18-r15b")
 
 
 def choices():
     if APP == ROOT:
         return [dict(mode="solo", device="adb", start="attach", alphaModel=name,
-                     alphaModelSha256=alpha.HASHES[name]) for name in (NEW, OLD)]
+                     alphaModelSha256=alpha.HASHES[name]) for name in (NEW, PREVIOUS, OLD)]
     smoke = json.loads((OUT / "check.json").read_bytes())
     assert smoke["alphaDefault"] == alpha.DEFAULT == NEW and smoke["passed"]
     assert Path(smoke["exe"]).resolve().parent == APP
     assert (APP / "licenses/AlphaArk-0.3.2/NOTICE.md").is_file()
+    assert (APP / "licenses/AlphaArk-0.4.0/NOTICE.md").is_file()
     return smoke["alphaChoices"]
 
 
@@ -42,7 +43,7 @@ def configurations(inputs):
     engines = {}
     observed = set()
     for row in inputs:
-        req = dict(row, token="offline", clientVersion="v0.9.6")
+        req = dict(row, token="offline", clientVersion="v0.9.7")
         assert req["mode"] in ("solo", "joint") and req["device"] in ("adb", "pc")
         assert req["start"] in ("attach", "jointBriefing")
         model = alpha.select(req)
@@ -54,13 +55,13 @@ def configurations(inputs):
         path = KIT / cfg["live"]["policy"]
         assert sha256(path.read_bytes()).hexdigest() == req["alphaModelSha256"]
         engines[model] = path
-    assert set(engines) == {NEW, OLD}
+    assert set(engines) == {NEW, PREVIOUS, OLD}
     if APP != ROOT:
-        for model in (NEW, OLD):
+        for model in (NEW, PREVIOUS, OLD):
             assert ("joint", "adb", "jointBriefing", model) in observed
             for device in ("adb", "pc"):
                 assert ("joint", device, "attach", model) in observed
-        assert {name for mode, _, _, name in observed if mode == "solo"} == {NEW, OLD}
+        assert {name for mode, _, _, name in observed if mode == "solo"} == {NEW, PREVIOUS, OLD}
         default = yaml.safe_load((KIT / "config.yaml").read_bytes())
         assert default["live"]["policy"] == default["paths"]["fallback_policy"] == f"models/alpha-ark/{NEW}"
     return engines
@@ -84,7 +85,7 @@ def predict(model, path, samples):
 def replay_states(live, path, samples, records):
     from harness.adapters.alpha import decode
     from harness.catalog import NEWSIM_VERSION
-    from harness.sidecar import Sidecar
+    from desktop_candidates import DesktopSidecar as Sidecar
     from contextlib import closing
     with closing(live.checkpoint_backend(path)) as backend:
         sc = Sidecar(str(KIT / "engines/newsim-lifted"), version=NEWSIM_VERSION, **backend.engine_options)
@@ -122,7 +123,8 @@ def main():
             if event.get("decision") == "prep" and "state" in event:
                 data.append((case, line, event["state"]))
     assert len(data) == 212
-    new, old = (predict(name, paths[name], data) for name in (NEW, OLD))
+    new, old, legacy = (predict(name, paths[name], data) for name in (NEW, PREVIOUS, OLD))
+    assert len(legacy) == len(data) and legacy != old
     differences = []
     for (case, line, state), (now, _), (then, _) in zip(data, new, old, strict=True):
         if now != then:

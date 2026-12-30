@@ -81,6 +81,11 @@ function Copy-EngineTree([string]$Relative) {
 function Copy-AlphaAssets([string]$EnginePath) {
     $metadata = 'b64b91aad4e715c2234b2abe6691124f7758ac757077980a92ee06dbd1fc7de6'
     $assets = [ordered]@{
+        'econ-v0.4.0' = 'fff9ab4cd64867fc10311d0bebe95e0bcd771b8488c649d2595e3241e853af3f'
+        'econ-v0.4.0.json' = '38fc2d6619bb91cce96203ab951a26ac0dee55e8ebf788a4f21ebe04c718064a'
+        'layer-table-coop-v0.4.0.json' = 'cdf89a7395c4b94a81dde5e4c9d543aff952c3bfc50193d8f436bc100aa7f596'
+        'layer-table-solo-v0.4.0.json' = '9e9f966c00b864904a034e309aeae354ea1d2319c762d2eebbfe169f7aaca17f'
+        'placement-v0.3.0.genrs' = 'b3a5b983090815574388e5d53534c6b194c93095cae14b90e76d66c655e1fca6'
         'econ-v0.3.2' = '2e51dfd217980aad5158dc97c5221c68218aa0aa0d561cb1267a8db8915aa41c'
         'econ-v0.3.2.json' = $metadata
         'econ-v0.3.0' = 'ada427681431824c859ba67b968232b29745b1d8f49114aec7ba2be34098b131'
@@ -88,7 +93,7 @@ function Copy-AlphaAssets([string]$EnginePath) {
         'placement.onnx' = '2a8cbd5a327059b07c864c7ef94925bb5dc3fdd83dd8a3096151ce5ee5e6184e'
         'scorer.onnx' = 'b1d909bf976b12d7bd31765ad46097e35778e9d2510d5cb2f205a117e49f2723'
     }
-    # Only include the two supported CPU models and their shared layout networks.
+    # Keep legacy ONNX files separate from the five v0.4.0 assets.
     Assert-PlainItem "$kit\models\alpha-ark"
     foreach ($asset in $assets.Keys) {
         $dest = "$EnginePath\models\alpha-ark\$asset"
@@ -97,13 +102,32 @@ function Copy-AlphaAssets([string]$EnginePath) {
             throw "Unexpected AlphaArk asset: $asset"
         }
     }
+    $new = "$kit\engines\alpha040"
+    Assert-PlainItem $new
+    $index = "$new\assets.json"
+    $manifest = 'de7ae887f67b116dce285e2232d7048c25cc81a2d2675a6389bd8e882c4495b9'
+    if ((Get-FileHash -LiteralPath $index).Hash -ne $manifest) {throw 'Wrong AlphaArk 0.4.0 engine'}
+    Copy-BundleFile $index "$EnginePath\engines\alpha040\assets.json"
+    $map = Get-Content -LiteralPath $index -Raw -Encoding utf8 | ConvertFrom-Json
+    foreach ($row in $map.PSObject.Properties) {
+        $file = $row.Name
+        $dest = "$EnginePath\engines\alpha040\$file"
+        Copy-BundleFile "$new\$file" $dest
+        if ((Get-FileHash -LiteralPath $dest).Hash -ne $row.Value) {throw "Changed engine asset $file"}
+    }
+    foreach ($file in 'NOTICE.md','LICENSE') {
+        Copy-BundleFile "$root\.runtime\alpha040\$file" "$stage\licenses\AlphaArk-0.4.0\$file"
+    }
+    foreach ($file in 'build.py','main.rs') {
+        Copy-BundleFile "$root\client\alpha040\$file" "$stage\licenses\AlphaArk-0.4.0\adapter\$file"
+    }
     $upstream = "$root\.runtime\upstream\alpha-ark-v0.3.2\alpha-ark-0.3.2"
     foreach ($file in 'NOTICE.md','LICENSE') {
         Copy-BundleFile "$upstream\$file" "$stage\licenses\AlphaArk-0.3.2\$file"
     }
 }
 function Add-EngineBundle {
-    foreach ($file in 'desktop_worker.py','desktop_alpha.py','desktop_control.py','desktop_policy.py','desktop_probe.py','desktop_pivot.py','desktop_clock.py',
+    foreach ($file in 'desktop_worker.py','desktop_alpha.py','desktop_alpha040.py','desktop_alpha040.mjs','desktop_alpha_state.mjs','desktop_control.py','desktop_policy.py','desktop_probe.py','desktop_pivot.py','desktop_clock.py',
                        'desktop_resolution.py','desktop_candidates.py','desktop_candidates.mjs','desktop_operator_details.py',
                        'desktop_economy.py','desktop_hand_guard.py','desktop_fastview.py','desktop_portrait.py','desktop_funds.py','desktop_shop.py','desktop_shop_gate.py','desktop_reward.py',
                        'desktop_capture.py','desktop_supply_capture.py','desktop_supply_review.py','desktop_supply_scene.py',
@@ -149,7 +173,7 @@ paths:
   newsim_engine: engines/newsim-lifted
   models: models
   catalog: engines/newsim-lifted/data/versions/act3autochess-v3_1_1
-  fallback_policy: models/alpha-ark/econ-v0.3.2
+  fallback_policy: models/alpha-ark/econ-v0.4.0
 device:
   adb: adb.exe
   address: ''
@@ -158,7 +182,7 @@ device:
 live:
   mode: observe
   games: 1
-  policy: models/alpha-ark/econ-v0.3.2
+  policy: models/alpha-ark/econ-v0.4.0
   overrides: false
   use_mumu: false
 doctor:

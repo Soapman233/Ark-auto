@@ -1,6 +1,6 @@
 # 教程与参考资料
 
-共 149 项，含 68 个 B 站视频、86 条分集链接，保留 248 处引用。按 BVID 与分集合并，同集时间点可单独打开。
+共 154 项，含 68 个 B 站视频、86 条分集链接，保留 253 处引用。按 BVID 与分集合并，同集时间点可单独打开。
 
 仅供检索。已审阅表示项目记录了具体核对范围，简介和文字整理不能代替完整录像。仅索引条目留作线索，旧季资料单列。索引不会触发训练或自动操作。
 
@@ -51,7 +51,7 @@
 | [TapTap 铃兰炎，页面显示 12/07](https://www.taptap.cn/moment/879158134931719081) | 电表倒转 | 公开规则或图文整理、玩家攻略正文 | [operations.json/sources/tap](../../training/skills/operations.json)<br>[economy.md L26](../../training/notes/economy.md#L26) |
 | [V3_1_1 单人 · 本地模拟](../../training/notes/reverse.md) | 电表倒转 | 本地模拟 | [operations.json/sources/engine](../../training/skills/operations.json) |
 
-## 仅索引（99）
+## 仅索引（104）
 
 | 资料 | 关联流派 | 证据 | 引用位置 |
 | --- | --- | --- | --- |
@@ -127,8 +127,13 @@
 | [模型扩展](https://github.com/Archettto/alpha-ark/blob/v0.3.2/training/econ/full/attn/model.py) | — | 标题、目录或未核实的引用 | [AlphaArk-0.3.2接入评估.md L19](../../docs/AlphaArk-0.3.2接入评估.md#L19) |
 | [默认多人奖励](https://github.com/Archettto/alpha-ark/blob/v0.3.2/training/econ/full/real_reward.py) | — | 标题、目录或未核实的引用 | [AlphaArk-0.3.2接入评估.md L71](../../docs/AlphaArk-0.3.2接入评估.md#L71) |
 | [站位生成器](https://github.com/Archettto/alpha-ark/blob/v0.3.2/training/train/gen/export_gen_rs.py) | — | 标题、目录或未核实的引用 | [AlphaArk-0.3.2接入评估.md L20](../../docs/AlphaArk-0.3.2接入评估.md#L20) |
+| [前端适配说明](https://github.com/Archettto/alpha-ark/blob/v0.4.0/engine/FRONTEND.md) | — | 标题、目录或未核实的引用 | [AlphaArk-0.4.0-v0.9.7.md L42](../../docs/AlphaArk-0.4.0-v0.9.7.md#L42) |
+| [prepfin](https://github.com/Archettto/alpha-ark/blob/v0.4.0/engine/PREPFIN.md) | — | 标题、目录或未核实的引用 | [AlphaArk-0.4.0-v0.9.7.md L45](../../docs/AlphaArk-0.4.0-v0.9.7.md#L45) |
 | [Archettto/alpha-ark v0.3.1](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.1) | — | 标题、目录或未核实的引用 | [执行计划.md L5](../../docs/执行计划.md#L5)<br>[第十一阶段连续训练与原版对照.md L82](../../docs/第十一阶段连续训练与原版对照.md#L82) |
 | [官方发布页](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.2) | — | 标题、目录或未核实的引用 | [AlphaArk-0.3.2接入评估.md L11](../../docs/AlphaArk-0.3.2接入评估.md#L11)<br>[AlphaArk-0.3.2接入评估.md L18](../../docs/AlphaArk-0.3.2接入评估.md#L18)<br>[AlphaArk-0.3.2接入评估.md L67](../../docs/AlphaArk-0.3.2接入评估.md#L67) |
+| [上游发布页](https://github.com/Archettto/alpha-ark/releases/tag/v0.4.0) | — | 标题、目录或未核实的引用 | [AlphaArk-0.4.0-v0.9.7.md L9](../../docs/AlphaArk-0.4.0-v0.9.7.md#L9) |
+| [v0.4.0 固定提交](https://github.com/Archettto/alpha-ark/tree/74913c77c39fb62aa1d7f22954b843c08bc1e6d1) | — | 标题、目录或未核实的引用 | [AlphaArk-0.4.0-v0.9.7.md L51](../../docs/AlphaArk-0.4.0-v0.9.7.md#L51) |
+| [上游说明](https://github.com/Archettto/alpha-ark/tree/v0.4.0) | — | 标题、目录或未核实的引用 | [AlphaArk-0.4.0-v0.9.7.md L9](../../docs/AlphaArk-0.4.0-v0.9.7.md#L9) |
 | [ArkHarness](https://github.com/ArkStrongholdRL/ArkHarness) | — | 标题、目录或未核实的引用 | [自动化与训练.md L28](../../docs/自动化与训练.md#L28)<br>[自动化与训练.md L42](../../docs/自动化与训练.md#L42) |
 | [使用指南](https://github.com/ArkStrongholdRL/ArkHarness/blob/main/guide/README.md) | — | 标题、目录或未核实的引用 | [MuMu实机与多人计时.md L43](../../docs/MuMu实机与多人计时.md#L43) |
 | [ArkHarness v0.4.0](https://github.com/ArkStrongholdRL/ArkHarness/releases/tag/v0.4.0) | — | 标题、目录或未核实的引用 | [MuMu实机与多人计时.md L43](../../docs/MuMu实机与多人计时.md#L43)<br>[MuMu控制与性能复盘.md L14](../../docs/MuMu控制与性能复盘.md#L14) |

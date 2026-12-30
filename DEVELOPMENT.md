@@ -4,6 +4,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[AlphaArk 0.4.0 接入评估](docs/AlphaArk-0.4.0-v0.9.7.md)记录桌面 CPU 推理、上游 PyTorch 核对、原生整备收尾与三组高难模拟。[构建脚本](client/alpha040/build.py)适配上游固定提交。<!-- runs/desktop/assessment097/README.md -->
+
 [多人回合识别与手牌出售](docs/多人回合识别与手牌出售-v0.9.6.md)记录 PC 联合短数字复核、就绪前后跨回合冲突、真实第 1 回合漏字与打开手牌菜单时的预期值回填。保留倾斜计时牌与真实信息面板的对照。<!-- runs/desktop/assessment096/README.md -->
 
 [多人瞬时观战与就绪识别](docs/多人瞬时观战与就绪识别-v0.9.5.md)记录单帧观战误确认、PC 检查顺序与补给账本复核。已在两段青色界面录像中发现第 11 回合错读。<!-- runs/desktop/assessment095/README.md -->

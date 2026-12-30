@@ -137,6 +137,14 @@ if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===entry.href){
     if(createHash('sha256').update(source).digest('hex')!==expected||source.toString().split(original).length!==2)
       throw Error('Joint candidate adapter and local AlphaArk bridge differ');
     const prelude='import {chooseForDesktop,squadProposal,shopField} from '+JSON.stringify(import.meta.url)+';\n';
-    return {...result,source:prelude+source.toString().replace(original,extension)};
+    const native = 'import {modern,run040,score040} from ' +
+      JSON.stringify(new URL('./desktop_alpha040.mjs', import.meta.url).href) + ';\n';
+    const code = source.toString().replace(original,extension)
+      .replace('net: A.loadAttn(path)', 'net: modern(path) ? null : A.loadAttn(path)')
+      .replace('export async function predict(', 'async function evaluate(')
+      .replace('A.forward(net, ti, tf, ptr, candidates)',
+        'net ? A.forward(net, ti, tf, ptr, candidates) : await score040({m,ps}, V, C, ti, tf, ptr, candidates)');
+    return {...result,source:prelude+native+code+
+      '\nexport function predict(E,sh,req){return modern(req.path) ? run040(E,sh,req,evaluate) : evaluate(E,sh,req);}\n'};
   }});
 }

@@ -17,7 +17,7 @@ public partial class Shell
         var panel=new StackPanel();
         var dialog=Dialog("等待联合开局",panel,446);
         panel.Children.Add(Label("MuMu 0 号机  ·  标准模拟  ·  实验功能",16,true));
-        var previous=ModelChoice(panel);
+        var models=ModelChoice(panel);
         panel.Children.Add(Label("尚未通过多人整局验收。测试中曾因连续未操作被判中断，重复发生可能禁用模拟。暂不建议公开匹配。",13,true,"Warning",10));
         panel.Children.Add(Label("1. 保持明日方舟在模拟器前台，点击下方按钮预热。",13,false,"Text",14));
         panel.Children.Add(Label("2. 等助手显示「可以匹配」后，在游戏中手动匹配标准模拟。",13,false,"Text",6));
@@ -43,14 +43,13 @@ public partial class Shell
             Margin=new Thickness(0,12,0,0),IsChecked=false};
         panel.Children.Add(sample);
         choices.SelectionChanged+=(_,_)=>sample.IsChecked=false;
-        previous.Checked+=(_,_)=>sample.IsChecked=false;
-        previous.Unchecked+=(_,_)=>sample.IsChecked=false;
+        foreach(var item in models)item.Checked+=(_,_)=>sample.IsChecked=false;
         panel.Children.Add(Label("仅本次，最多 45 秒、90 帧或 128 MB。完整截图可能包含昵称和弹窗，仅存本机，不上传。可点「停止采样」。请自行选道具、确认并查看装备栏，助手不会自动续局。",12,false,"Muted",5));
         panel.Children.Add(Label("第三方操作有账号风险，请随时准备手动接管。",12,false,"Warning",12));
         if(unlock)panel.Children.Add(Label("将临时解除 MuMu 的停止标记，结束后恢复。",12,false,"Warning",6));
         Actions(dialog,panel,unlock?"解除停止并预热":"开始预热",()=>choices.SelectedItem is ComboBoxItem,fixedFooter:true);
         if(dialog.ShowDialog()!=true)return null;
-        alphaModel=previous.IsChecked==true?AlphaModel.Previous:AlphaModel.Default;
+        alphaModel=SelectedModel(models);
         captureAfterSupply=sample.IsChecked==true;
         return (choices.SelectedItem as ComboBoxItem)?.Tag.ToString();
     }

@@ -73,10 +73,12 @@ internal static class Program
               "tools/ladder_idle.py","tools/ladder_performance.py","tools/ladder_vision.py",
               "tools/desktop_portrait.py","tools/desktop_shop.py","tools/desktop_funds.py","tools/desktop_fastview.py","tools/ladder_recovery.py","tools/desktop_reward.py",
               "tools/desktop_diagnostics.py",".runtime/ark-full/ArkHarness/runtime/python.exe",".runtime/ark-full/ArkHarness/config.yaml",
-              "tools/desktop_alpha.py",".runtime/ark-full/ArkHarness/models/alpha-ark/econ-v0.3.2",
-              ".runtime/ark-full/ArkHarness/models/alpha-ark/econ-v0.3.2.json",
-              ".runtime/ark-full/ArkHarness/models/alpha-ark/econ-v0.3.0",
-              ".runtime/ark-full/ArkHarness/models/alpha-ark/econ-v0.3.0.json"}.All(s=>File.Exists(Path.Combine(root,s)));
+              "tools/desktop_alpha.py","tools/desktop_alpha040.py","tools/desktop_alpha040.mjs","tools/desktop_alpha_state.mjs",
+              ".runtime/ark-full/ArkHarness/engines/alpha040/ark_alpha040.exe",
+              ".runtime/ark-full/ArkHarness/engines/alpha040/assets.json",
+              ".runtime/ark-full/ArkHarness/models/alpha-ark/placement.onnx",
+              ".runtime/ark-full/ArkHarness/models/alpha-ark/scorer.onnx"}.All(s=>File.Exists(Path.Combine(root,s)))
+        &&AlphaModel.Installed(root);
     public static string FindRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

@@ -190,6 +190,12 @@ class JointReview(unittest.TestCase):
                 patch.object(sys.modules[__name__], "NAMES", names):
             self.check_current_review("v0.9.6")
 
+    def test_097_current_series(self):
+        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
+        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
+                patch.object(sys.modules[__name__], "NAMES", names):
+            self.check_current_review("v0.9.7")
+
     def test_095_current_series(self):
         names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
         with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
@@ -851,7 +857,8 @@ class JointReview(unittest.TestCase):
                                allowPivot=False, preferReward=False, boardEvidence=False)
                 if release >= (0, 7, 4):
                     import desktop_alpha as models
-                    request.update(alphaModel=models.DEFAULT, alphaModelSha256=models.HASHES[models.DEFAULT])
+                    model = models.DEFAULT if release >= (0, 9, 7) else "econ-v0.3.2"
+                    request.update(alphaModel=model, alphaModelSha256=models.HASHES[model])
                 if release >= (0, 8, 0):
                     request["workerExitRequired"] = True
                 if release >= (0, 8, 2):
@@ -868,7 +875,7 @@ class JointReview(unittest.TestCase):
                               supplyHandoffs=0, minReadyMarginSec=2.5)
                 if release >= (0, 7, 4):
                     status.update(alphaModel=request["alphaModel"], alphaModelSha256=request["alphaModelSha256"],
-                                  alphaModelLoaded=True, model=models.label(models.DEFAULT))
+                                  alphaModelLoaded=True, model=models.label(model))
                 if release >= (0, 6, 7):
                     status.update(style=request["style"],requestedStyle=request["style"],styleFallbackReason=None)
                 (folder/"status.json").write_text(json.dumps(status), encoding="utf8")

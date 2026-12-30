@@ -221,7 +221,7 @@ public partial class Shell : Window
         changing=false;
         Caption.Text="—   "+(Replay?"历史回放":Device=="pc"?"官方 PC":"MuMu  "+port)+"    ·    "+
             (!Equipped?"未连接引擎":Val(info,"mode")=="training"?"入门引导":
-                control.Squad10Ready?"默认 AlphaArk 0.3.2 · squad-10 可选":"默认 AlphaArk 0.3.2");
+                "默认 "+AlphaModel.Name(AlphaModel.Default)+(control.Squad10Ready?" · squad-10 可选":""));
         Launch.Content=Device=="pc"?"鹰角启动器":"启动 MuMu";
         var ban=Values(info["disabled"]).Select(k=>Val(pool["bonds"],k)).ToArray();
         var loan=Values(info["borrowed"]).Select(k=>Val(pool["bonds"],k)).ToArray();

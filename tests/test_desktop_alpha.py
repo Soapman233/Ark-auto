@@ -17,6 +17,7 @@ PYTHON = KIT/"runtime/python.exe"
 sys.path[:0] = [str(APP/"tools"), str(KIT)]
 import desktop_alpha as alpha
 
+LATEST = "econ-v0.4.0"
 OLD, NEW = "econ-v0.3.0", "econ-v0.3.2"
 
 
@@ -27,10 +28,36 @@ def request(name):
 
 
 class Selection(unittest.TestCase):
+    def test_040_receipt_is_mode_specific(self):
+        from desktop_alpha040 import receipt
+        ok = dict(model=LATEST, mode="coop", team=False, us=3300)
+        receipt({"native040":ok}, "coop")
+        for change in (dict(mode="solo"), dict(model=NEW), dict(team=True), dict(us=True), dict(us=-1)):
+            with self.assertRaises(ValueError):
+                receipt({"native040":dict(ok, **change)}, "coop")
+
+    def test_040_swaps_are_atomic_and_checked(self):
+        from desktop_alpha040 import project
+        own = dict(board=[dict(kind="chess", uid=1, id="a")], hand=[dict(kind="chess", uid=2, id="b")],
+                   deployCap=1, deployTiles={"9,2":"melee"})
+        target = [2, "9,2", "UP", "chess", "b", None]
+        ok = dict(check=dict(cap=0, bonds=[]), swaps=[[2,1]], board=[target], links=[])
+        self.assertEqual(project(own, ok, [(9,2)]), [dict(own["hand"][0], row=9, col=2, dir="UP")])
+        for change in (dict(check=dict(cap=1,bonds=[])), dict(check=dict(cap=0,bonds=["conflict"])),
+                       dict(board=[target,target]), dict(links=[[2,1]]), dict(swaps=[[1,2]]),
+                       dict(board=[[2,"9,4","RIGHT","chess","b",None]]), dict(swaps=[])):
+            with self.assertRaises(ValueError):
+                project(own, dict(ok, **change))
+        with self.assertRaises(ValueError):
+            project(own, ok, [(9,3)])
+
     def test_legacy_explicit_and_new_default(self):
-        self.assertEqual(set(alpha.HASHES), {OLD, NEW})
-        self.assertEqual(alpha.DEFAULT, NEW)
-        self.assertEqual(alpha.select({}), NEW)
+        self.assertEqual(set(alpha.HASHES), {OLD, NEW, LATEST})
+        self.assertEqual(alpha.DEFAULT, LATEST)
+        self.assertEqual(alpha.select({}), LATEST)
+        with self.assertRaises(ValueError):
+            alpha.select(dict(request(LATEST), clientVersion="v0.9.6"))
+        self.assertEqual(alpha.select(dict(request(LATEST), clientVersion="v0.9.7")), LATEST)
         for version in ("0.5.4", "v0.7.3"):
             self.assertEqual(alpha.select(dict(clientVersion=version)), OLD)
         for name in (OLD, NEW):

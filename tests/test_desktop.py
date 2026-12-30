@@ -102,7 +102,7 @@ a=parse_launch(live=True)
 from harness.config import settings
 live=settings('live')
 assert a.start=='attach' and live.games==1 and not live.restart and not live.loop
-assert live.mode=='auto' and live.backend=='local' and live.policy.name=='econ-v0.3.2'
+assert live.mode=='auto' and live.backend=='local' and live.policy.name=='econ-v0.4.0'
 assert settings('paths').fallback_policy.name==live.policy.name
 print(settings('device').controller,live.multi)
 """
