@@ -184,6 +184,12 @@ class JointReview(unittest.TestCase):
                 patch.object(sys.modules[__name__], "NAMES", names):
             self.check_current_review("v0.8.5")
 
+    def test_090_current_series(self):
+        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
+        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
+                patch.object(sys.modules[__name__], "NAMES", names):
+            self.check_current_review("v0.9.0")
+
     def test_089_current_series(self):
         names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
         with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
@@ -693,6 +699,53 @@ class JointReview(unittest.TestCase):
                     (folder/key).write_text(json.dumps(originals[key]),encoding="utf8")
         self.assertTrue(progress.assess(root,version,build,check_entry=True)["reviewCandidate"])
 
+    def check_ready_echo(self, root, version, build):
+        from datetime import datetime
+        folder=root/NAMES[1]
+        status=json.loads((folder/"status.json").read_bytes())
+        updated=datetime.fromisoformat(status["updatedAt"])
+        path=folder/"live/alpha-ark"
+        trace=path/"maa/maafw.ready-echo.log"
+        rows=list(map(json.loads,(path/"game00/decisions.jsonl").read_bytes().splitlines()))
+        end=rows[-1]["t"]
+        after=updated.timestamp()
+        self.assertGreater(after,end)
+        strict=tuple(map(int,version.removeprefix("v").split("."))) >= (0,9,0)
+        try:
+            # One extra, otherwise plausible success after the final Ready.
+            # Its same-PID command has no matching start, run_action or done.
+            for name,when,pid,success,blocked in (
+                    ("Battle.ClickReady",end-1,status["pid"],True,strict),
+                    ("Battle.ConfirmReady",after,status["pid"],True,strict),
+                    ("Battle.ClickReady",after+.1,status["pid"],True,False),
+                    ("Battle.ClickReady",end-1,status["pid"]+1,True,False),
+                    ("Multi.OpenSearch",end+.001,status["pid"],True,strict),
+                    ("Multi.StartSearch",after,status["pid"],True,strict),
+                    ("Multi.ReadyGuest",after,status["pid"],True,strict),
+                    ("Multi.LaunchPrivate",after,status["pid"],True,strict),
+                    ("Multi.StartSearch",after+.1,status["pid"],True,False),
+                    ("Multi.StartSearch",after,status["pid"],False,False),
+                    ("Multi.StartSearch",after,status["pid"]+1,True,False)):
+                with self.subTest(node=name,when=when,pid=pid,success=success):
+                    action=dict(name=name,action_id=500000300,action="Click",success=success)
+                    if name.startswith("Battle."):
+                        action["detail"]=dict(point=[1192,121] if name=="Battle.ClickReady" else [960,483])
+                        data=dict(name=name,task_id=21,reco_id=13,action_id=action["action_id"],
+                                  parent=dict(kind="node",id=15),reason="completed",action_details=action)
+                        head="[msg=Node.Action.Succeeded] [details="
+                        flag="readySequence"
+                    else:
+                        data,head,flag=action,"[TaskBase::run_action] [result=","readyOrigin"
+                    ts=datetime.fromtimestamp(when,updated.tzinfo).isoformat(" ",timespec="milliseconds")
+                    trace.write_text(f"[{ts}][INF][Px{pid}]{head}{json.dumps(data)}]\n",encoding="utf8")
+                    result=progress.assess(root,version,build,check_entry=True)
+                    self.assertEqual(result["reviewCandidate"],not blocked)
+                    self.assertEqual(result["current"],1 if blocked else 3)
+                    if blocked:
+                        self.assertIn(flag,result["failures"][0]["flags"])
+        finally:
+            trace.unlink(missing_ok=True)
+
     def check_supply_handoff(self,root,version,build):
         from datetime import datetime
         folder=root/NAMES[1]
@@ -806,6 +859,7 @@ class JointReview(unittest.TestCase):
             self.assertEqual(clean["readySummary"]["leastMargin"]["marginSec"], 2.5)
             if release >= (0,8,9):
                 self.check_supply_handoff(root,version,build)
+                self.check_ready_echo(root,version,build)
             if release >= (0, 8, 5):
                 self.check_085_receipts(root, version, build)
             if release >= (0, 8, 3):

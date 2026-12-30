@@ -337,7 +337,7 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
                   *, reject_mumu_supply=False, timeline=None, check_shop_inputs=False, check_sales=False,
                   check_ready_origin=False, check_tactic_origin=False, check_tactic_receipts=False,
                   reject_failed_task=False, tactic_bounds=None, strict_tactics=False, ordered_tactics=False,
-                  check_ready_status=False, briefing_wait=None, supply_until=None):
+                  check_ready_status=False, briefing_wait=None, supply_until=None, strict_ready_echo=False):
     """Count actual run_action records. Join lifecycle events only as supporting evidence."""
     clicks, other = [], []
     files = [*folder.glob("maafw*.log"), *folder.glob("maafw*.log.gz")]
@@ -350,9 +350,14 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
     tactic_starts = {}
     tactic_receipts = None
     ready_status = None
+    # A prewarmed worker must not start another search between match end
+    # and its final status. Its native Ready notifications also belong here.
+    ready_window = window
+    if strict_ready_echo and window and epoch(supply_until):
+        ready_window = window[0], max(window[1], supply_until)
     if check_ready_status and ready is not None:
         from desktop_ready_dispatch import ReadyTerminals
-        ready_status = ReadyTerminals(zone, window)
+        ready_status = ReadyTerminals(zone, ready_window, strict_echo=strict_ready_echo)
     if check_tactic_receipts:
         from desktop_tactic_dispatch import TacticReceipts
         tactic_receipts = TacticReceipts(zone, reject_failed_task=reject_failed_task, window=window,
@@ -468,7 +473,7 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
                                 and details.get("success") is True and details.get("action") == "Click"
                                 and line.split(b"]", 2)[-1].startswith(marker)):
                             when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone).timestamp()
-                            if window[0] - briefing_wait <= when <= window[1]:
+                            if ready_window[0] - briefing_wait <= when <= ready_window[1]:
                                 errors.add("readyOrigin")
                         if check_ready_origin and window and name in (
                                 "Battle.ClickReady", "Battle.ConfirmReady", "Battle.ResumeReady",
@@ -2976,6 +2981,7 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
                                   ordered_tactics=release >= (0,8,5),
                                   check_ready_status=release >= (0,8,5),
                                   supply_until=updated_at if release >= (0,8,9) else None,
+                                  strict_ready_echo=release >= (0,9,0),
                                   briefing_wait=480 if release >= (0,8,5) and fresh and
                                   req.get("start") == "jointBriefing" else None) if eligible else ([], [])
     settlement = ("missing" if "noSettlement" in errors else

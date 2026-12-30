@@ -165,6 +165,22 @@ def _confirmations(frame, expected=None):
     return result
 
 
+def _joint_read(reader, frame):
+    """Read the native state after verifying all six cards on this image."""
+    from copy import copy
+    from harness.screen.read import BOUNTY_SLOTS, Reader
+
+    if (type(reader) is not Reader or {"read", "tactic_offer"}.intersection(vars(reader))
+            or BOUNTY_SLOTS != ("Left", "Center", "Right") or frame.scene() != "tacticSelection"):
+        return reader.read(frame)
+    # The solo name boxes cover unrelated text on the joint grid. Leave
+    # that slot group unread as on a miss. Only the verified grid supplies
+    # match.sp below. Never change the shared reader or its next callback.
+    local = copy(reader)
+    local.tactic_offer = lambda frame, slot: None
+    return local.read(frame)
+
+
 class _Check:
     def __init__(self, live, expected=None):
         self.live, self.expected = live, expected
@@ -208,7 +224,7 @@ class _Check:
         if step != CONFIRM:
             buttons = _confirmations(frame)
         if step == READ and self.expected is None and buttons == []:
-            state = self.live.reader.read(frame)
+            state = _joint_read(self.live.reader, frame)
             state["match"].update(spRound=True, sp={"cards": cards, "taken": None})
             state["unread"] = [key for key in state.get("unread", []) if not key.startswith("match.sp.")]
             self.verify(frame, step, started)
@@ -288,6 +304,53 @@ def _run(live, check, *, submit=False):
     if check.rejected is not None:
         raise check.rejected
     return result
+
+
+def _tactic_status(live, check, *, submitted=False):
+    """Keep a diagnostic until the matching preparation handoff, never a retry token.
+
+    Node.Action.Starting authorizes an input. A native request alone cannot
+    say whether the click was sent, accepted or reflected by the game.
+    """
+    report = getattr(live, "report", None)
+    doc = getattr(report, "doc", None)
+    if not isinstance(doc, dict) or doc.get("mode") != "joint":
+        return
+    expected = getattr(check, "expected", None)
+    dispatch = getattr(check, "dispatch", None)
+    row = getattr(live, "row", None)
+    if not isinstance(expected, dict) or not isinstance(row, dict) or dispatch is None:
+        return
+    cmd = row.get("commandId")
+    slot, rnd, card = expected.get("slot"), expected.get("round"), expected.get("id")
+    game = getattr(getattr(live, "state", None), "game", None)
+    records = getattr(dispatch, "records", None)
+    if (not isinstance(cmd, str) or not cmd.strip() or cmd != getattr(dispatch, "command", None)
+            or game is None or getattr(dispatch, "attempt", None) != (game, rnd)
+            or type(getattr(dispatch, "slot", None)) is not int or dispatch.slot != slot
+            or not isinstance(card, str) or not card or getattr(dispatch, "card", None) != card
+            or type(slot) is not int or not 0 <= slot < 6 or type(rnd) is not int or not 1 <= rnd <= 15
+            or not isinstance(records, list) or len(records) > 2):
+        return
+    count = len(records)
+    stage = ("checking", "pick", "confirm")[count]
+    if submitted and count == 2:
+        stage = "submitted"
+    doc["tacticProgress"] = dict(commandId=cmd, round=rnd, slot=slot, stage=stage)
+    report._tactic_card = card
+
+
+def clear_tactic_progress(report, row, result):
+    """Only the original card returning to preparation resolves the notice."""
+    progress = report.doc.get("tacticProgress")
+    card = getattr(report, "_tactic_card", None)
+    if (isinstance(progress, dict) and progress.get("stage") == "submitted"
+            and row.get("screen") == "preparation" and card and card == result.get("cardId")
+            and type(row.get("round")) is int and row["round"] == progress.get("round")
+            and type(result.get("slot")) is int and result["slot"] == progress.get("slot")
+            and progress.get("commandId") and progress["commandId"] == result.get("sourceCommandId")):
+        del report.doc["tacticProgress"]
+        report._tactic_card = None
 
 
 class JointDraftMixin:
@@ -412,15 +475,20 @@ class JointDraftMixin:
                 or card.get("soldOut") is not False):
             raise RuntimeError("联合战术提交参数变化，未点击")
         check = _Check(self, expected)
-        job = _run(self, check, submit=True)
-        clicks = [n.name for n in job.nodes if n.action and n.action.success and n.action.action == "Click"]
-        if not (job.finished("Draft.Submitted") and check.confirmed and clicks == [PICK, CONFIRM]):
-            raise RuntimeError("战术选择未确认，停止重试")
-        proof = check.window.receipt(expected["mode"],expected["round"])
-        if check.dispatch is not None:
-            check.dispatch.finish(job, proof)
-        if not tactic_clock.valid_clock(proof,expected["mode"],expected["round"]):
-            raise RuntimeError("战术选择读秒记录不一致，停止重试")
+        try:
+            job = _run(self, check, submit=True)
+            clicks = [n.name for n in job.nodes if n.action and n.action.success and n.action.action == "Click"]
+            if not (job.finished("Draft.Submitted") and check.confirmed and clicks == [PICK, CONFIRM]):
+                raise RuntimeError("战术选择未确认，停止重试")
+            proof = check.window.receipt(expected["mode"],expected["round"])
+            if check.dispatch is not None:
+                check.dispatch.finish(job, proof)
+            if not tactic_clock.valid_clock(proof,expected["mode"],expected["round"]):
+                raise RuntimeError("战术选择读秒记录不一致，停止重试")
+        except Exception:
+            _tactic_status(self, check)
+            raise
+        _tactic_status(self, check, submitted=True)
         self._joint_submitted = self.state.game, expected["round"]
         self._tactic_pending = (self.state.game, expected["mode"], expected["round"],
                                 self.row["commandId"], expected["slot"], expected["id"])

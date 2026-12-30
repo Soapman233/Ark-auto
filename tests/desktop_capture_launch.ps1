@@ -9,6 +9,7 @@ $ErrorActionPreference='Stop'
 $src=Join-Path $PSScriptRoot '../client/shell'
 $tree=[CSharpSyntaxTree]::ParseText([IO.File]::ReadAllText("$src/Controller.cs"))
 $names='Launch','CanOfferCapture','CheckCaptureRequest','KnownPreparation','CanCaptureSupply',
+    'PcClockIssue','RequirePcTime','BindPcTime',
     'MatchesCaptureContext','SessionRequest','ValidTarget','ReverseAvailable','BindSquad10','Squad10Issue'
 $methods=@($tree.GetRoot().DescendantNodes() | Where-Object {
     $_ -is [MethodDeclarationSyntax] -and $_.Identifier.ValueText -cin $names
@@ -104,6 +105,23 @@ public sealed class OfflineLaunch {
                 throw new Exception("unexpected request "+scenario);
             count++;
         }
+        foreach(var scenario in new[]{"valid","edge","late","backwards","round","unreadable","warning","invalid"}) {
+            long started=1L<<34, age=scenario switch {"edge"=>5000, "late"=>5001, "backwards"=>-1, _=>4999};
+            var match=new JsonObject{["mode"]="joint",["device"]="pc",["round"]=2,["clockSeconds"]=10};
+            var req=new JsonObject{["mode"]="joint",["device"]="pc",["round"]=scenario=="round"?3:2};
+            if(scenario=="unreadable")match.Remove("clockSeconds");
+            if(scenario=="warning")match["clockWarning"]="unreadable";
+            if(scenario=="invalid")match["clockSeconds"]=10.0;
+            try {
+                BindPcTime(req,match,started,started+age);
+                if(scenario!="valid"||req["pcProbeTick"]!.GetValue<long>()!=started||
+                   req["pcProbeSeconds"]!.GetValue<int>()!=10)throw new Exception("unexpected clock "+scenario);
+            }catch(InvalidOperationException) when(scenario!="valid"){
+                if(req.ContainsKey("pcProbeTick")||req.ContainsKey("pcProbeSeconds"))
+                    throw new Exception("partial clock "+scenario);
+            }
+            count++;
+        }
         return count;
     }
 }
@@ -129,6 +147,6 @@ try {
     $type=[Reflection.Assembly]::Load($buffer.ToArray()).GetType('ArkAuto.OfflineLaunch')
     $fixtureType=[Activator]::CreateInstance($type)
     $count=$fixtureType.Run().GetAwaiter().GetResult()
-    if ($count -ne 20) {throw 'Missing launch cases'}
+    if ($count -ne 28) {throw 'Missing launch cases'}
     [ordered]@{offline=$true;checks=$count;deviceInputs=0;syntheticProbe=$true;workerProcesses=0} | ConvertTo-Json
 } finally {$buffer.Dispose()}

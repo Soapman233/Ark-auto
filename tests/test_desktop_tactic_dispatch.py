@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 APP = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", ROOT)).resolve()
 sys.path[:0] = [str(APP/"tools"), str(ROOT/"tests")]
-from desktop_draft import _origin, PICK, CONFIRM, READ
+from desktop_draft import _origin, _tactic_status, clear_tactic_progress, PICK, CONFIRM, READ
 from desktop_ready_dispatch import _RECO, _ACTION, window_checks
 from desktop_tactic_clock import Window
 from desktop_tactic_dispatch import TacticDispatch, TacticReceipts
@@ -48,6 +48,45 @@ class TacticInputs(unittest.TestCase):
     def fire(self, *phases):
         for phase in phases:
             self.d.on_event(self.ctx, phase, self.event)
+
+    def test_report_distinguishes_requested_operations_and_preparation(self):
+        self.live.report = report = NS(doc={"mode": "joint"})
+        self.d.check.dispatch = self.d
+        for stage in ("checking", "pick", "confirm", "submitted"):
+            if stage == "pick":
+                self.fire(_RECO, _ACTION)
+            if stage == "confirm":
+                self.arm(CONFIRM)
+                self.fire(_RECO, _ACTION)
+            _tactic_status(self.live, self.d.check, submitted=stage == "submitted")
+            self.assertEqual(report.doc["tacticProgress"],
+                             dict(commandId="t", slot=5, round=9, stage=stage))
+            row = dict(round=9, screen="preparation")
+            result = dict(slot=5, sourceCommandId="t", cardId="core")
+            for diff in (dict(cardId="other"), dict(slot=5.0), dict(sourceCommandId="new"), dict(slot=4)):
+                clear_tactic_progress(report, row, result | diff)
+                self.assertIn("tacticProgress", report.doc)
+            for diff in (dict(round=9.0), dict(round=8), dict(screen="tacticSelection")):
+                clear_tactic_progress(report, row | diff, result)
+                self.assertIn("tacticProgress", report.doc)
+            clear_tactic_progress(report, row, result)
+            self.assertEqual("tacticProgress" in report.doc, stage != "submitted")
+
+    def test_report_does_not_reassign_a_request_or_mask_incomplete_dispatch(self):
+        self.live.report = report = NS(doc={"mode": "solo"})
+        self.d.check.dispatch = self.d
+        self.fire(_RECO, _ACTION)
+        _tactic_status(self.live, self.d.check)
+        self.assertNotIn("tacticProgress", report.doc)
+        report.doc["mode"] = "joint"
+        self.live.row["commandId"] = "new"
+        _tactic_status(self.live, self.d.check)
+        self.live.row["commandId"] = "t"
+        for field in ("card", "slot", "records", "command", "attempt"):
+            with patch.object(self.d, field, None):
+                _tactic_status(self.live, self.d.check)
+        _tactic_status(self.live, NS())
+        self.assertNotIn("tacticProgress", report.doc)
 
     def test_target_clock_is_distinct_from_pending_previous_round(self):
         # Live still owns round 8 until receipt 9 is committed. The clock

@@ -177,8 +177,8 @@ def readiness(scene, mode, rnd, stage):
     return True, "已识别整备页。需查看禁用盟约时，请手动打开本局信息再读取。"
 
 
-def clock_warning(frame, mode, rnd):
-    """Only a warning for the currently displayed PC frame. Never a deadline."""
+def pc_clock_reading(frame, mode, rnd):
+    """One clock sample for admission. The live worker still verifies its own clock."""
     rounds = mode.get("rounds")
     spec = rounds.get(str(rnd)) if isinstance(rounds,dict) else None
     limit = spec.get("prepTime") if isinstance(spec,dict) else None
@@ -186,10 +186,11 @@ def clock_warning(frame, mode, rnd):
     if (type(rnd) is not int or not 1 <= rnd <= 15 or type(limit) is not int
             or not 0 < limit <= 215 or not isinstance(text,str)
             or not re.fullmatch("[0-9]{1,3}",text) or int(text)>limit):
-        return "unreadable"
-    if int(text)<=5:
-        return "short"
-    return None
+        return dict(clockWarning="unreadable")
+    seconds = int(text)
+    if seconds <= 5:
+        return dict(clockSeconds=seconds, clockWarning="short")
+    return dict(clockSeconds=seconds)
 
 
 def inspect_frame(frame, reader, *, pc_clock=False):
@@ -252,9 +253,7 @@ def inspect_frame(frame, reader, *, pc_clock=False):
                 commander=None, disabled=sorted(set(disabled)), static=mode.get("inactiveBondIds") or [],
                 scope=scope, known=scope == "full", owned=owned, message=message)
     if pc_clock and ready and kind=="joint" and scene=="preparation":
-        warning=clock_warning(frame,mode,rnd)
-        if warning:
-            result["clockWarning"]=warning
+        result.update(pc_clock_reading(frame,mode,rnd))
     return result
 
 

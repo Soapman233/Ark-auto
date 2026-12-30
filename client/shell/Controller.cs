@@ -17,6 +17,9 @@ internal sealed partial class Controller
     readonly JsonObject pool;
     JsonObject? verified;
     long seen;
+    long pcProbeTick;
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    internal static extern long GetTickCount64();
     Process? worker;
     SupplyHandoff? pendingCapture;
     string? session, lockFile, requestedAlpha, activeRunId;
@@ -188,13 +191,24 @@ internal sealed partial class Controller
                     }
                     var device=Get("device"); var token=Get("token");
                     if(action=="probe"&&!ValidTarget(device,token))throw new Exception("请选择官方 PC 窗口或填写本机 ADB 端口。");
+                    long pcTick=device=="pc"?GetTickCount64():0;
+                    long probeStarted=Environment.TickCount64;
                     var result=await Probe(action=="list"?["--list"]:["--device",device,"--token",token]);
                     if(action=="probe" && result["ok"]?.GetValue<bool>()==true) {
                         result["device"]=device; result["token"]=token;
                         result["locks"]=Locks();
                         if(result["guidance"]!=null||result["mode"]?.ToString()=="training")result["ready"]=false;
                         if(result["ready"]?.GetValue<bool>()==true||LessonAvailable(result)) {
-                            verified=result.DeepClone().AsObject(); seen=Environment.TickCount64;
+                            // Count the entire PC read against the displayed time. Recognition
+                            // and a modal confirmation dialog can each take several seconds.
+                            var now=Environment.TickCount64;
+                            seen=device=="pc"&&result["mode"]?.ToString()=="joint"?probeStarted:now;
+                            if(PcClockIssue(result,now-seen) is string issue){
+                                result["clockWarning"]=issue;
+                            }else{
+                                verified=result.DeepClone().AsObject();
+                                pcProbeTick=pcTick;
+                            }
                         }
                     }
                     return result;
@@ -324,6 +338,33 @@ internal sealed partial class Controller
         match["ready"]?.GetValue<bool>()==true && match["round"]?.GetValue<int>() is >=1 and <=15 &&
         match["replay"]?.GetValue<bool>()!=true && match["guidance"]==null &&
         match["source"]?.ToString() is not ("history" or "replay" or "image" or "file");
+    internal static string? PcClockIssue(JsonObject match,long age)
+    {
+        if(match["device"]?.ToString()!="pc"||match["mode"]?.ToString()!="joint")return null;
+        if(match.ContainsKey("clockWarning"))
+            return match["clockWarning"]?.ToString()=="short"?"short":"unreadable";
+        if(age<0||match["clockSeconds"] is not JsonValue raw||!raw.TryGetValue<int>(out var seconds)
+           ||seconds is <0 or >215)return "unreadable";
+        return age>=(seconds-5)*1000L?"short":null;
+    }
+    static void RequirePcTime(JsonObject match,long age)
+    {
+        if(PcClockIssue(match,age) is string issue)
+            throw new InvalidOperationException(issue=="short"
+                ?"估计整备余时不超过 5 秒，未启动接管。请手动完成本轮，下一轮再读取。"
+                :"未读清整备倒计时，未启动接管。请保持右上角无遮挡并重新读取。");
+    }
+    internal static void BindPcTime(JsonObject req, JsonObject match, long started, long now)
+    {
+        // GetTickCount64 has the same origin in the desktop and worker processes.
+        // Neither the confirmation dialog nor process startup buys more time.
+        if(started<=0||now<started||now-started>90000||match["device"]?.ToString()!="pc"||
+           match["mode"]?.ToString()!="joint"||!JsonNode.DeepEquals(req["round"],match["round"])||
+           match["round"]==null)throw new InvalidOperationException("请重新读取整备画面。");
+        RequirePcTime(match,now-started);
+        req["pcProbeTick"]=started;
+        req["pcProbeSeconds"]=match["clockSeconds"]!.DeepClone();
+    }
     internal JsonObject SessionRequest(JsonObject p,JsonObject style, JsonObject? verified, long age)
     {
         if(p["captureAfterSupply"]?.GetValue<bool>()==true)CheckCaptureRequest(p,style,verified,age);
@@ -333,6 +374,7 @@ internal sealed partial class Controller
         if(verified==null||!Equipped||!ValidTarget(device,token)||verified["device"]!.ToString()!=device||
            verified["token"]!.ToString()!=token||mode is not ("solo" or "joint")||p["mode"]?.ToString()!=mode||
            age is <0 or >90000)throw new Exception("请重新读取当前设备的整备画面。");
+        RequirePcTime(verified,age);
         if(style["status"]!.ToString()!="rules"||p["confirm"]?.GetValue<bool>()!=true)throw new Exception("该流派未确认接管。");
         if(mode=="joint"&&Strategy.StandardIssue(verified["modeId"]?.ToString(),style["id"]?.ToString()) is {Length:>0} issue)
             throw new InvalidOperationException(issue+"，请切换流派。");
@@ -434,6 +476,8 @@ internal sealed partial class Controller
             verified=null;
             throw new Exception("无法确认上次任务已退出或恢复停止标记。请检查旧窗口和运行记录，保持停止状态。");
         }
+        if(device=="pc"&&req["mode"]?.ToString()=="joint")
+            BindPcTime(req,verified??throw new InvalidOperationException("请重新读取整备画面。"),pcProbeTick,GetTickCount64());
         var marker=Marker(device);
         var approved=StopPermit.Approved(marker,p);
         var id=Guid.NewGuid().ToString("N");

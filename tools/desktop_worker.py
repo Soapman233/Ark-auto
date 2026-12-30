@@ -50,6 +50,34 @@ def _unique_request(pairs):
     return record
 
 
+def _pc_ticks():
+    import ctypes
+    tick = ctypes.WinDLL("kernel32").GetTickCount64
+    tick.restype = ctypes.c_ulonglong
+    return tick()
+
+
+def _pc_probe_ceiling(req, rnd):
+    """Translate the desktop probe into this process's clock, charging startup."""
+    if req.get("device") != "pc" or req.get("mode") != "joint":
+        return None
+    tick, seconds = req.get("pcProbeTick"), req.get("pcProbeSeconds")
+    if "pcProbeTick" not in req and "pcProbeSeconds" not in req:
+        # Pre-0.9.0 archives had no cross-process clock.
+        version = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(req.get("clientVersion", "")))
+        if not version or tuple(map(int, version.groups())) < (0, 9, 0):
+            return None
+    if (type(tick) is not int or tick <= 0 or type(seconds) is not int or not 5 < seconds <= 215
+            or type(rnd) is not int or not 1 <= rnd <= 15
+            or type(req.get("round")) is not int or req["round"] != rnd):
+        raise ValueError("PC 预检读秒与接管回合不符，未接管")
+    now = time.perf_counter()
+    age = _pc_ticks() - tick
+    if not 0 <= age <= 90000 or age >= (seconds - 5) * 1000:
+        raise ValueError("PC 预检读秒已过期，请手动就绪")
+    return now + (seconds * 1000 - age) / 1000
+
+
 def read_request(path):
     path = Path(path).absolute()
     session = path.parent.name
@@ -165,7 +193,7 @@ class Report:
 
     def write(self, state, message, **changes):
         self.doc.update(state=state, message=message, **changes,
-                        updatedAt=datetime.datetime.now().astimezone().isoformat(timespec="seconds"))
+                        updatedAt=datetime.datetime.now().astimezone().isoformat(timespec="milliseconds"))
         temp = self.directory / "status.tmp"
         temp.write_text(json.dumps(self.doc, ensure_ascii=False), encoding="utf-8")
         # A short-lived Windows reader may be holding the destination open.
@@ -189,6 +217,8 @@ class Report:
             self.doc["tacticPicks"] = self.doc.get("tacticPicks",0)+1
         if kind == "tactic handoff":
             self.doc["tacticHandoffs"] = self.doc.get("tacticHandoffs",0)+1
+            from desktop_draft import clear_tactic_progress
+            clear_tactic_progress(self, row, result)
         if kind == "supply draft" and result.get("supplyTiming"):
             self.doc["supplyPicks"] = self.doc.get("supplyPicks",0)+1
         if kind == "supply handoff":
@@ -522,8 +552,47 @@ class DesktopLive(PrepLink):
     squad10 = None
     pivot = None
     reverse = None
+    _pc_attach_clock = None
+    _pc_probe_deadline = None
+
+    def _check_pc_attach_clock(self, rnd):
+        # A changed OCR round would make GameState.arm_prep_clock start a
+        # whole new budget. Check before either the timer or Live.io_read
+        # can write that round, including Python's True == 1 case.
+        state, game, mode, stage, expected, ceiling = self._pc_attach_clock
+        if (self.state is not state or type(state.game) is not int or state.game != game
+                or state.mode_id != mode or state.stage_id != stage or state.reconnecting
+                or any(type(r) is not int or r != expected for r in (rnd, state.round, state.clock_round))
+                or type(state._deadline) not in (int, float) or not isfinite(state._deadline)
+                or state._deadline > ceiling):
+            raise RuntimeError("PC 接管后的整备回合或时限已变化，已停止接管，请重新检测")
+
+    def _pc_attach_hud(self, action="read"):
+        snap = self._observation
+        self._check_pc_attach_clock(snap.get("round"))
+        if (snap.get("screen") != "preparation" or snap.get("canReady") is not True
+                or snap.get("prepSeconds") is not None and type(snap["prepSeconds"]) is not int):
+            raise RuntimeError("PC 接管后的整备画面或倒计时异常，已停止接管")
+        self.state.check_prep_time(action)
+
+    def io_shop_entry(self, entry):
+        if self._pc_attach_clock is not None:
+            self._pc_attach_hud(entry)
+        return super().io_shop_entry(entry)
 
     def read_observation(self, *, screen_tasks=None, entry="ReadScreen"):
+        if self._pc_attach_clock is not None and entry == "Screen.ReadPreparation":
+            self._pc_attach_hud()
+            observed = super().read_observation(screen_tasks=screen_tasks, entry=entry)
+            self._pc_attach_hud()
+            match = observed["match"]
+            self._check_pc_attach_clock(match.get("round"))
+            if (observed["config"].get("modeId") != self.state.mode_id
+                    or match.get("stageId") not in (None, self.state.stage_id)
+                    or observed["self"].get("canReady") is not True):
+                raise RuntimeError("PC 接管后的商店与本局整备画面不一致，未更新阵容")
+            self._pc_attach_clock = None
+            return observed
         if self.reverse is None or entry!="Screen.ReadPreparation":
             return super().read_observation(screen_tasks=screen_tasks,entry=entry)
         self.reverse.free_view=self.reverse.paid_view=None
@@ -628,6 +697,8 @@ class DesktopLive(PrepLink):
             self.facts["start"] = "current"
             return
         attaching = self.facts["start"] == "attach"
+        if attaching:
+            self._pc_probe_deadline = _pc_probe_ceiling(self.req, self.req.get("round"))
         if scene == "operatorDetails" and self.a.multi and self.req.get("mode") == "joint":
             # Never fall through to Live.OperatorDetails -> Shop.SetView.
             # Its generic JumpBack close may click a lingering panel repeatedly.
@@ -693,6 +764,9 @@ class DesktopLive(PrepLink):
                     or type(seconds) is not int or not 0 <= seconds <= limit):
                 raise ValueError("无法核实接管时的多人整备倒计时，未打开对局信息")
             deadline = self._snapshot_at + seconds
+            probe = _pc_probe_ceiling(self.req, rnd)
+            if probe is not None:
+                deadline = min(deadline, probe, self._pc_probe_deadline or probe)
             panel = getattr(self, "_operator_deadline", None)
             if panel is not None:
                 deadline = min(deadline, panel)
@@ -705,6 +779,10 @@ class DesktopLive(PrepLink):
             if (type(remaining) not in (int, float) or not isfinite(remaining)
                     or remaining > deadline or remaining - time.perf_counter() <= 5):
                 raise ValueError("接管时整备余量不足，未打开对局信息，请手动就绪")
+            if self.req.get("device") == "pc":
+                s = self.state
+                self._pc_attach_clock = (s, s.game, s.mode_id, s.stage_id, rnd, remaining)
+                self._check_pc_attach_clock(rnd)
         return super().io_attach_info()
 
     def io_attach_finish(self):
@@ -723,11 +801,28 @@ class DesktopLive(PrepLink):
             bind_attachment(self)
 
     def start_prep_timer(self, rnd, entered_at, remaining=None):
+        if self._pc_attach_clock is not None:
+            state, game, mode, stage, old, _ = self._pc_attach_clock
+            # A native cutoff can reach Battle.WaitBattle before the first
+            # shop read. Its verified next-prep link owns that transition.
+            link = getattr(self, "_desktop_after_battle", None) or self._desktop_first_prep
+            if (self.state is state and state._deadline is None and not state.reconnecting
+                    and type(state.game) is int and (state.game, state.mode_id, state.stage_id) == (game, mode, stage)
+                    and all(type(r) is int and r == old for r in (state.round, state.clock_round))
+                    and type(rnd) is int and rnd == old + 1 and rnd <= 15
+                    and isinstance(link, tuple) and len(link) in (4, 5)
+                    and type(link[0]) is int and type(link[2]) is int and link[:3] == (game, mode, rnd)):
+                self._pc_attach_clock = None
+            else:
+                self._check_pc_attach_clock(rnd)
         if self.clock is not None and remaining is not None:
             limit = self.gd.mode["rounds"].get(str(rnd), {}).get("prepTime")
             if type(remaining) not in (int, float) or not limit or not 0 <= remaining <= limit:
                 remaining = None
         super().start_prep_timer(rnd, entered_at, remaining)
+        if self._pc_attach_clock is not None:
+            self._check_pc_attach_clock(rnd)
+            self._pc_attach_clock = (*self._pc_attach_clock[:-1], self.state._deadline)
         if self.clock is not None and self._uncertain_attach_round == rnd and remaining is not None:
             self._uncertain_attach_round = None
 
@@ -1251,6 +1346,9 @@ def install_checks(guard):
 
 
 def launch(req, report, guard):
+    # Check after the report exists so an expired probe leaves an actionable
+    # terminal status, before initializing any capture or input controller.
+    _pc_probe_ceiling(req, req.get("round"))
     reverse = desktop_reverse.requested(req)
     model = desktop_alpha.select(req)
     lesson = model is None

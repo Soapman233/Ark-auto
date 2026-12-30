@@ -176,6 +176,7 @@ public partial class Shell
                 var token=dev=="adb"?Controller.JointToken:"12345:23456";
                 var match=new JsonObject{["device"]=dev,["token"]=token,["mode"]="joint",["modeId"]=mode,
                     ["round"]=2,["ready"]=true,["commander"]=Val(item,"commander")};
+                if(dev=="pc")match["clockSeconds"]=20;
                 var askDirect=new JsonObject{["device"]=dev,["token"]=token,["style"]=id,["mode"]="joint",
                     ["confirm"]=true,["modeId"]="mode_multi_normal"};
                 var disallowed=mode=="mode_multi_funny"&&restricted;
@@ -304,6 +305,7 @@ public partial class Shell
                 selection="sargon";
                 live=new JsonObject{["mode"]="joint",["modeId"]="mode_multi_abyss",["round"]=2,
                     ["commander"]="band_bonus",["device"]=dev,["token"]=target,["ready"]=true,["stageId"]="act3autochess_m12"};
+                if(dev=="pc")live["clockSeconds"]=20;
                 info=Strategy.Combine(null,live,Environment.TickCount64);
                 RefreshPlan();
                 _=Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(()=>{
@@ -347,6 +349,7 @@ public partial class Shell
                 selection="leithanien";
                 live=new JsonObject{["mode"]="joint",["modeId"]="mode_multi_funny",["round"]=3,["commander"]="band_jesica",
                     ["device"]=dev,["token"]=target,["ready"]=true,["stageId"]="act3autochess_m01"};
+                if(dev=="pc")live["clockSeconds"]=20;
                 info=Strategy.Combine(null,live,Environment.TickCount64);
                 RefreshPlan();
                 _=Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(()=>{
@@ -363,6 +366,36 @@ public partial class Shell
                 var p=new JsonObject{["mode"]="joint",["device"]=dev,["token"]=target,["confirm"]=true,["style"]=selection,
                     ["alphaModel"]=alphaModel,["alphaModelSha256"]=AlphaModel.Hash(alphaModel)};
                 var boundBase=control.SessionRequest(p,FindStyle(selection),live,500);
+                if(dev=="pc"){
+                    var timed=boundBase.DeepClone().AsObject();
+                    Controller.BindPcTime(timed, live, 123000, 137999);
+                    Check(timed["pcProbeTick"]!.GetValue<long>()==123000&&timed["pcProbeSeconds"]!.GetValue<int>()==20
+                          &&Controller.GetTickCount64()>0,"传递最初 PC 读秒和系统时钟");
+                    foreach(var now in new long[]{122999,138000,138001}){
+                        bool blocked=false;
+                        try { Controller.BindPcTime(timed, live, 123000, now); }
+                        catch(InvalidOperationException){blocked=true;}
+                        Check(blocked,"控制进程启动前复核剩余时间");
+                    }
+                    foreach(var age in new long[]{14999,15000,15001,60000}){
+                        try{
+                            control.SessionRequest(p,FindStyle(selection),live,age);
+                            Check(age<15000,"确认窗口耗尽整备时间后不允许启动");
+                        }catch(InvalidOperationException ex){
+                            Check(age>=15000&&ex.Message.Contains("未启动接管"),"PC 读秒随确认时间失效");
+                        }
+                    }
+                    var badClock=live.DeepClone().AsObject();
+                    badClock.Remove("clockSeconds");
+                    Check(Controller.PcClockIssue(badClock,0)=="unreadable","缺少 PC 读秒");
+                    foreach(JsonNode? value in new JsonNode?[]{null,true,"15",0,5,216,-1}){
+                        badClock["clockSeconds"]=value;
+                        Check(Controller.PcClockIssue(badClock,0)!=null,"拒绝无效或不足的 PC 读秒");
+                    }
+                    badClock["clockSeconds"]=20;
+                    badClock["clockWarning"]="unreadable";
+                    Check(Controller.PcClockIssue(badClock,0)=="unreadable","不能用数字覆盖冲突提示");
+                }
                 RecordAlpha(boundBase,dev=="adb"?AlphaModel.Previous:AlphaModel.Default);
             }
             Devices.SelectedIndex=0;selection="auto";Reset();
@@ -377,6 +410,7 @@ public partial class Shell
                 selection=style;
                 live=new JsonObject{["mode"]="joint",["modeId"]=mode,["round"]=3,["commander"]=band,
                     ["device"]=dev,["token"]=target,["ready"]=true,["stageId"]="act3autochess_m01"};
+                if(dev=="pc")live["clockSeconds"]=20;
                 info=Strategy.Combine(null,live,Environment.TickCount64);
                 RefreshPlan();
                 Check(Allowed(Current),"专项流派可选 "+style);

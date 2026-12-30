@@ -462,6 +462,30 @@ def build():
         fact('多人 补给 轮到你选 确认选择 队友 录像 识别',
              '识别本人补给前先核实页面和当前操作权。五段旧录像的 2448 张画面中，复核的 26 张相似画面均为其他页面。'
              '5 张在本人提示消失后仍显示确认文字，其中 3 张已轮到队友。这些只作反例，不能据此推断入库或补点。',residual)
+    eyes=ROOT/'runs/desktop/assessment090/vision/verified.json'
+    if eyes.is_file():
+        assert checksum(eyes)=='d792daacad1737dbc2261517e5db24102b3a60e340ca2f9d3495af229951b10c'
+        metrics=get(eyes)['metrics']
+        for split,n,known,correct,before,after in [('hold',200,190,186,2,0),('newHold',110,90,76,17,1)]:
+            for arm,count in [('initial',before),('predicted',after)]:
+                check=metrics[split][arm]['all']
+                assert [check[k] for k in ('n','known','correctKnown','unknownAccepted')]==[n,known,correct,count]
+        assert metrics['novel']['predicted']['all']['falseReady']==1
+        fact('多人 录像 观战 灰色 眼睛 就绪 误判',
+             '观战时右上角仍可能显示准备。旧录像的观战拒判实验中，200 张旧留片的未知误接纳从 2 降到 0，'
+             '110 张新增留片从 17 降到 1。仍有一张灰色观战画面误判准备。需要另采灰色观战与普通灰色控件作对照，'
+             '不能凭准备按钮授权点击。',eyes)
+    next_card=ROOT/'runs/desktop/assessment090/training/summary.json'
+    if next_card.is_file():
+        assert checksum(next_card)=='a3faf10eb11be4ac65c5992b28afbe1777533f1822335177637777dd01a2754a'
+        pair,=get(next_card)['pairs']
+        assert pair['style']=='xiexu' and pair['seed']==1808119500
+        for arm,passed,formed in [('baseline',11,False),('candidate',13,True)]:
+            assert [pair[arm][k] for k in ('verified','passed','formed','win','hidden')]==[True,passed,formed,False,False]
+        fact('多人 四人终极 二本谢叙 满员 角峰 奥斯塔 伊桑 跨轮 拆阵',
+             '旧开局第 10 轮有 5 金。只拦卖角峰会改卖奥斯塔。每步重读并过滤拆阵选项后买入伊桑，随即又卖出。'
+             '保阵组与直接结束整备的旧参照均通过 13 轮，主线和隐藏战均未获胜。只有一个开局，'
+             '不要将买入伊桑固化为保阵规则。',next_card)
     lessons=[]
     skills={s['id'] for s in ops['skills']}
     for s in ops['skills']:

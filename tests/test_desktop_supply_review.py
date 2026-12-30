@@ -526,17 +526,19 @@ class SceneTests(unittest.TestCase):
         self.assertEqual(scene.review_phase(frame,dict(round=15)),"return_to_decision")
         frame.rows.assert_not_called()
 
-    def test_pc_clock_is_only_a_read_warning(self):
-        from desktop_probe import clock_warning
+    def test_pc_clock_reports_only_verified_same_frame_seconds(self):
+        from desktop_probe import pc_clock_reading
         from unittest.mock import Mock
         mode={"rounds":{"1":{"prepTime":65}}}
         for text,expected in [("", "unreadable"), ("65",None),("66","unreadable"),("6", None),
                               ("5","short"),("0","short"),("5s","unreadable"),(None,"unreadable")]:
             frame=Mock()
             frame.text.return_value=text
-            self.assertEqual(clock_warning(frame,mode,1),expected)
+            result=pc_clock_reading(frame,mode,1)
+            self.assertEqual(result.get("clockWarning"),expected)
+            self.assertEqual(result.get("clockSeconds"),None if expected=="unreadable" else int(text))
             frame.text.assert_called_once_with("Screen.PrepSeconds",min_score=.95)
-        self.assertEqual(clock_warning(frame,mode,2),"unreadable")
+        self.assertEqual(pc_clock_reading(frame,mode,2),dict(clockWarning="unreadable"))
 
     def setUp(self):
         flags=dict.fromkeys(scene.NODES,False)

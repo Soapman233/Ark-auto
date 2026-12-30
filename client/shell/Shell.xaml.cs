@@ -322,15 +322,18 @@ public partial class Shell : Window
                 return false;
             }
             var ready=Flag(data,"ready");
+            bool clockBlocked=ready&&Device=="pc"&&Val(data,"mode")=="joint"&&data.ContainsKey("clockWarning");
+            if(clockBlocked)data["ready"]=false;
             var title=Words([Strategy.ModeName(info),info["round"]!=null?"第 "+Val(info,"round")+" 回合":"",Val(pool["bands"],Val(info,"commander"))]);
             Log(title,ready?"ok":"");LampState(ready?"整备中":"已读取",true);
             if(!ready||!Flag(info,"known"))Log(Val(data,"message"));
             if(HasEvidence)Log("推荐 "+Val(Best?["style"],"name")+"　"+Words(Values(Best?["reasons"])),"ok");
-            if(ready&&Val(data,"mode")=="joint"&&Val(data,"clockWarning") is "short" or "unreadable"){
+            if(clockBlocked){
                 LampState("倒计时待核对",true);
                 Log(Val(data,"clockWarning")=="short"
-                    ?"本帧整备剩余不超过 5 秒。请先手动处理本轮，下一轮再读取。"
-                    :"本帧未读清整备倒计时。请保持右上角无遮挡并重新读取，接管时仍会复核。","warn");
+                    ?"估计整备余时不超过 5 秒。请先手动处理本轮，下一轮再读取。"
+                    :"本帧未读清整备倒计时。请保持右上角无遮挡并重新读取。","warn");
+                return false;
             }
             return ready;
         }catch(Exception e){Reset();Log(e.Message,"warn");LampState("未连接");return false;}

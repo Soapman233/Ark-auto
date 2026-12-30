@@ -276,6 +276,80 @@ class DraftTests(unittest.TestCase):
         self.assertEqual([m[0] for m in frame.mock_calls], ["hit", "rows", "hit"])
         frame.scene.assert_not_called()
 
+    def _solo_reader(self):
+        class Reader:
+            def tactic_offer(self, frame, slot):
+                return frame.solo(slot)
+
+            def read(self, frame):
+                frame.observed(self)
+                offers = [self.tactic_offer(frame, slot) for slot in range(3)]
+                return dict(config=dict(modeId=frame.mode), match=dict(round=frame.rnd, sp=offers),
+                            unread=["self.lp", "match.sp.cards"] + ([] if any(offers) else ["match.sp"]))
+
+        module = NS(Reader=Reader, BOUNTY_SLOTS=("Left", "Center", "Right"))
+        self.enterContext(patch.dict(sys.modules, {"harness.screen.read": module}))
+        self.live.reader = Reader()
+        return NS(scene=Mock(return_value="tacticSelection"), mode=self.live.state.mode_id,
+                  rnd=9, observed=Mock(), solo=Mock(return_value="unrelated name")), module
+
+    def test_read_only_the_verified_six_tactic_cards(self):
+        frame, _ = self._solo_reader()
+        check = draft._Check(self.live)
+        with self.grid, patch.object(draft, "_turn", return_value=True), patch.object(draft, "_confirmations", return_value=[]):
+            self.assertEqual(check.inspect(frame, draft.READ), (0, 0, 1, 1))
+        self.assertEqual(check.state["match"], dict(round=9, spRound=True, sp=dict(cards=self.cards, taken=None)))
+        self.assertEqual(check.state["config"]["modeId"], frame.mode)
+        self.assertEqual(check.state["unread"], ["self.lp", "match.sp"])
+        self.assertEqual(check.signature, draft._signature(self.cards))
+        draft.tactic_clock.seconds.assert_called_once_with(frame)
+        frame.solo.assert_not_called()
+        self.assertIsNot(frame.observed.call_args.args[0], self.live.reader)
+        self.assertEqual(self.live.reader.tactic_offer(frame, 1), "unrelated name")
+
+    def test_grid_and_both_confirmation_rows_still_gate_the_read(self):
+        frame, _ = self._solo_reader()
+        for turn, grid, buttons in ((False, (self.cards, self.boxes), []), (True, None, []),
+                                    (True, (self.cards, self.boxes), None),
+                                    (True, (self.cards, self.boxes), [(2, self.boxes[2])])):
+            with patch.object(draft, "_turn", return_value=turn), patch.object(draft, "_grid", return_value=grid), \
+                    patch.object(draft, "_confirmations", return_value=buttons):
+                check = draft._Check(self.live)
+                self.assertIsNone(check.inspect(frame, draft.READ))
+                self.assertIsNone(check.state)
+        frame.observed.assert_not_called()
+        draft.tactic_clock.seconds.assert_not_called()
+
+    def test_nonstandard_reader_and_other_scenes_keep_original_read(self):
+        frame, module = self._solo_reader()
+        reader = self.live.reader
+        for scene, slots in (("bountySelection", module.BOUNTY_SLOTS), ("tacticSelection", ("new",))):
+            frame.scene.return_value = scene
+            with patch.object(module, "BOUNTY_SLOTS", slots):
+                draft._joint_read(reader, frame)
+                self.assertIs(frame.observed.call_args.args[0], reader)
+        self.assertEqual(frame.solo.call_count, 6)
+        with patch.object(reader, "tactic_offer", return_value=None) as custom:
+            draft._joint_read(reader, frame)
+            self.assertEqual(custom.call_count, 3)
+        with patch.object(reader, "read", return_value={"native": True}) as custom:
+            self.assertEqual(draft._joint_read(reader, frame), {"native": True})
+            custom.assert_called_once_with(frame)
+
+    def test_no_shared_reader_changes_on_error_or_next_frame(self):
+        frame, _ = self._solo_reader()
+        reader = self.live.reader
+        frame.observed.side_effect = RuntimeError("native read failed")
+        with self.assertRaisesRegex(RuntimeError, "native read failed"):
+            draft._joint_read(reader, frame)
+        self.assertNotIn("tactic_offer", vars(reader))
+        frame.observed.side_effect = None
+        frame.rnd, frame.mode = 10, "mode_multi_abyss"
+        state = draft._joint_read(reader, frame)
+        self.assertEqual((state["match"]["round"], state["config"]["modeId"]), (10, frame.mode))
+        self.assertIsNot(frame.observed.call_args_list[0].args[0], frame.observed.call_args.args[0])
+        frame.solo.assert_not_called()
+
     def test_claimed_or_changed_card_and_round(self):
         with patch.object(draft, "_turn", return_value=True), self.grid, patch.object(draft, "_confirmations", return_value=[]):
             for slot in (0, 1, 3):

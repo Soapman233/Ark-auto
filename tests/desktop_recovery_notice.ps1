@@ -103,7 +103,8 @@ $members.Add(@'
         foreach(var device in new[]{"pc","adb"})
         foreach(var issue in new[]{"战术读秒疑似停滞，未继续点击，请检查当前画面",
             "战术选择未确认，停止重试","战术提交缺少同任务的限时点击回执",
-            "战术原生任务或点击已失败，禁止继续确认","战术整备余时不足，停止点击"}){
+            "战术原生任务或点击已失败，禁止继续确认","战术整备余时不足，停止点击",
+            "战术选择后整备与原对局不符，已停止接管","拒绝重复或未知的战术输入"}){
             var row=SupplyRow("error",issue,false,device);
             var r=RecoveryNotice(row,false,sessionId,device,"joint",Program.Version,Program.BuildId(packageRoot));
             if(r.Label!="战术待核对" || r.Settle || !r.Advice.StartsWith(issue) ||
@@ -119,6 +120,79 @@ $members.Add(@'
                      Program.BuildId(packageRoot)).Label==r.Label)throw new Exception(variant);
             }
             cases.Add(device+" "+issue);
+        }
+        foreach(var device in new[]{"pc","adb"}){
+            void Check(string name,bool ok){
+                var key="tactic/"+device+"/"+name;
+                if(!ok)throw new Exception(key);
+                cases.Add(key);
+            }
+            const string issue="战术选择未确认，停止重试";
+            JsonObject Progress(string stage="pick"){
+                var row=SupplyRow("error",issue,false,device);
+                row["round"]=8;
+                row["tacticProgress"]=new JsonObject{["commandId"]="private-id",["round"]=9,["slot"]=5,["stage"]=stage};
+                return row;
+            }
+            (string Label,string Advice,bool Settle) Notice(JsonObject row,bool stopping=false)=>
+                RecoveryNotice(row,stopping,sessionId,device,"joint",Program.Version,Program.BuildId(packageRoot));
+            foreach(var (stage,tip) in new[]{("checking","尚未核实选牌请求"),("pick","已记录选牌请求，确认结果待查"),
+                ("confirm","已记录确认请求，结果未核实"),("submitted","战术提交有回执，尚未核实是否返回整备")}){
+                var ui=SupplyWindow(device);
+                var row=Progress(stage);
+                row["active"]=true;
+                ui.Tick(row);
+                Check(stage+"/waiting",ui.running&&!ui.Desc.Text.Contains(tip));
+                row["active"]=false;
+                ui.Tick(row);
+                var text=ui.Desc.Text;
+                Check(stage+"/exit",!ui.running&&ui.lamp=="战术待核对"&&text.Contains("第 9 回合战术，第 6 格")&&
+                    text.Contains(tip)&&text.Contains("勿重复提交")&&!text.Contains("重新接管")&&!text.Contains("private-id")&&
+                    ui.entries.Contains("错误详情　"+issue)&&ui.closes==0&&ui.control.samples==0);
+            }
+            foreach(var variant in new[]{"request","focus","stopReason","no-receipt"}){
+                var row=Progress();
+                if(variant!="no-receipt")row["state"]="stopped";
+                if(variant=="focus")row["message"]="游戏窗口已失焦或变更，已停止";
+                if(variant=="request"){row["message"]="已收到停止请求";row["shopInterruptions"]=1;}
+                if(variant=="stopReason")row["stopReason"]="停止通道异常";
+                var r=Notice(row,variant=="no-receipt");
+                var tip=variant switch {
+                    "request"=>"勿重复购买","focus"=>"游戏窗口已失焦","stopReason"=>"停止通道异常",_=>"未收到停止回执"
+                };
+                Check(variant,!r.Settle&&r.Label=="已停止"&&r.Advice.Contains(tip)&&r.Advice.Contains("已记录选牌请求")&&
+                    r.Advice.Contains("勿重复提交")&&!r.Advice.Contains("重新接管"));
+            }
+            foreach(var (variant,key,value) in new (string,string,JsonNode?)[]{
+                ("round-low","round",0),("round-high","round",16),("round-float","round",JsonNode.Parse("9.0")),
+                ("slot-low","slot",-1),("slot-high","slot",6),("slot-string","slot","5"),
+                ("blank","commandId"," "),("missing","commandId",null),("unknown","stage","ok"),
+                ("extra","extra",true),("wrong-type","stage",new JsonArray()),("null","",null)}){
+                var row=Progress();
+                if(key=="")row["tacticProgress"]=null;
+                else if(value==null)row["tacticProgress"]!.AsObject().Remove(key);
+                else row["tacticProgress"]![key]=value;
+                var r=Notice(row);
+                Check(variant,!r.Settle&&r.Label=="战术待核对"&&r.Advice.Contains("战术进度未核实")&&
+                    r.Advice.Contains("勿重复提交")&&!r.Advice.Contains("格")&&!r.Advice.Contains("private-id"));
+            }
+            foreach(var key in new[]{"session","buildId","clientVersion","device","mode","unverified","exitUnconfirmed",
+                "active","done","supply","ready"}){
+                var row=Progress();
+                if(key is "unverified" or "exitUnconfirmed" or "active")row[key]=true;
+                else if(key=="done"){row["state"]="done";row["outcome"]="completed";}
+                else if(key=="supply")row["message"]=unknownTurn;
+                else if(key=="ready")row["readyInterruption"]=new JsonObject();
+                else row[key]="other";
+                var r=Notice(row);
+                Check(key,r.Label!="战术待核对"&&!r.Advice.Contains("已记录选牌请求")&&
+                    (key!="supply"||r.Advice.Contains("请手动选择道具"))&&(key!="ready"||r.Advice.Contains("就绪")));
+            }
+            var battle=SupplyWindow(device);
+            var running=SupplyRow("running","正在战斗",true,device);
+            running["updatedAt"]="2026-12-30T10:00:11.123+08:00";
+            battle.Tick(running);
+            Check("milliseconds",battle.running&&battle.CoreLine.Text.Contains("上次回执 10:00:11"));
         }
         return cases.ToArray();
     }

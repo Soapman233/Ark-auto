@@ -119,6 +119,8 @@ class _Check:
         self.live, self.expected = live, expected
         self.start = self.capture = perf_counter()
         self.deadline = float("inf")
+        if live.facts.get("start") == "attach" and getattr(live, "_pc_probe_deadline", None) is not None:
+            self.deadline = live._pc_probe_deadline
         self.frames = []
         self.rejected = False
 

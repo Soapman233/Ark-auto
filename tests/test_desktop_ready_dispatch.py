@@ -16,6 +16,90 @@ sys.path.insert(0, str(APP/"tools"))
 import desktop_ready_dispatch as gate
 
 
+class ReadyNoticeTests(unittest.TestCase):
+    """Optional native input successes cannot add a click or contradict a receipt."""
+
+    def records(self, name=gate.CLICK):
+        start = dict(name=name, action_id=7, task_id=21, reco_id=13,
+                     parent=dict(kind="node", id=15))
+        action = dict(name=name, action_id=7, action="Click", success=True,
+                      detail=dict(point=[1192,121] if name==gate.CLICK else [960,483]))
+        done = dict(name=name, action_id=7, completed=True, node_id=15, reco_id=13)
+        return [("start", start), ("run", action),
+                ("echo", dict(start, reason="completed", action_details=action)), ("done", done)]
+
+    def check(self, records, *, strict=True, rotated=False):
+        from datetime import datetime, timezone
+        import desktop_joint_audit as audit
+        import gzip
+        stamp = "2026-12-23 00:01:00.100"
+        t = datetime.fromisoformat(stamp).replace(tzinfo=timezone.utc).timestamp()
+        markers = dict(start="[msg=Node.Action.Starting] [details=",
+                       run="[TaskBase::run_action] [result=",
+                       echo="[msg=Node.Action.Succeeded] [details=",
+                       done="[PipelineTask::run_next] PipelineTask node done [result=")
+        main, backup = [], []
+        for kind,data in records:
+            suffix = " [task_id_=21]" if kind=="done" else ""
+            line = f"[{stamp}][INF][Px42]{markers[kind]}{json.dumps(data)}]{suffix}\n"
+            (backup if rotated and kind in ("start","run","echo") else main).append(line.encode())
+        errors = set()
+        with TemporaryDirectory() as tmp:
+            p=Path(tmp)
+            (p/"maafw.log").write_bytes(b"".join(main))
+            if backup:
+                (p/"maafw.1.log.gz").write_bytes(gzip.compress(b"".join(backup)))
+            audit.native_events(p,42,timezone.utc,"adb",errors,window=(t-1,t+1),
+                                ready=([],{},{},"adb"),check_ready_status=True,strict_ready_echo=strict)
+        return errors
+
+    def test_optional_notification_and_rotation(self):
+        for name in (gate.CLICK,gate.CONFIRM):
+            records = self.records(name)
+            self.assertFalse(self.check(records))
+            self.assertFalse(self.check(records,rotated=True))
+            self.assertFalse(self.check(records[:2]+records[3:]))
+
+    def test_owner_source_and_nested_result_are_type_sensitive(self):
+        records = self.records()
+        echo = records[2][1]
+        for change in (dict(task_id=22),dict(reco_id=13.0),dict(parent=dict(kind="node",id=44)),
+                       dict(name="other"),dict(action_id=8),dict(reason="unknown"),
+                       dict(action_details=None),dict(action_details=dict(echo["action_details"],success=1)),
+                       dict(action_details=dict(echo["action_details"],detail=dict(point=[0,0])))):
+            with self.subTest(change=change):
+                altered = records.copy()
+                altered[2] = "echo", dict(echo,**change)
+                self.assertIn("readySequence",self.check(altered))
+                self.assertFalse(self.check(altered,strict=False))
+
+    def test_echo_preserves_optional_task_context_when_present_on_start(self):
+        for parent in (None, dict(kind="node", id=35)):
+            records = self.records()
+            start, echo = records[0][1], records[2][1]
+            fields = dict(context_id=1, parent_task_id=0 if parent is None else 17, task_parent=parent)
+            echo.update(fields)
+            self.assertFalse(self.check(records))
+            start.update(fields)
+            self.assertFalse(self.check(records, rotated=True))
+            for key, other in (("context_id", True), ("parent_task_id", 23),
+                               ("task_parent", dict(kind="task", id=35))):
+                with self.subTest(key=key, parent=parent):
+                    original = echo.pop(key)
+                    self.assertIn("readySequence", self.check(records))
+                    echo[key] = other
+                    self.assertIn("readySequence", self.check(records))
+                    self.assertFalse(self.check(records, strict=False))
+                    echo[key] = original
+
+    def test_shared_millisecond_cannot_hide_out_of_order_or_extra_success(self):
+        start,run,echo,done = self.records(gate.CONFIRM)
+        for events in ([start,run,echo,echo,done],[start,echo,run,done],
+                       [start,run,done,echo],[echo],[start,echo,done],[start,run,echo]):
+            self.assertIn("readySequence",self.check(events))
+            self.assertFalse(self.check(events,strict=False))
+
+
 class DispatchTests(unittest.TestCase):
     def setUp(self):
         self.now, self.end = 100., 104.

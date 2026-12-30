@@ -143,6 +143,153 @@ def replay():
     return result
 
 
+class PcAttachTests(unittest.TestCase):
+    """The first PC shop must belong to the HUD that authorized attachment."""
+
+    def attached(self, device="pc", *, probe=None, expected=110):
+        from desktop_worker import DesktopLive
+
+        class Native:
+            def start_prep_timer(self, rnd, entered, remaining=None):
+                self.armed.append(rnd)
+                end = entered + (65 if remaining is None else remaining)
+                if self.state.clock_round == rnd and self.state._deadline is not None:
+                    end = min(end, self.state._deadline)
+                self.state.clock_round, self.state._deadline = rnd, end
+
+            def io_attach_info(self):
+                return "info"
+
+            def io_shop_entry(self, entry):
+                return self.opened(entry)
+
+            def read_observation(self, **kwargs):
+                return self.reader_mock()
+
+        class Offline(DesktopLive, Native):
+            pass
+
+        app = Offline()
+        app.req, app.guard, app.clock = dict(device=device, mode="joint"), Mock(), PrepClock()
+        if probe is not None:
+            app.req.update(probe)
+        app.gd = SimpleNamespace(mode=dict(rounds={"1": dict(prepTime=65), "2": dict(prepTime=65)}))
+        app.state = SimpleNamespace(game=0, round=1, mode_id="mode_multi_abyss", stage_id="stage",
+                                    reconnecting=False, clock_round=None, _deadline=None, check_prep_time=Mock())
+        app.armed, app.opened, app._snapshot_at = [], Mock(), 100
+        app._observation = dict(screen="preparation", canReady=True, round=1, prepSeconds=10)
+        app.reader_mock = Mock(return_value={"match": dict(round=1, stageId="stage"),
+                                             "self": dict(canReady=True), "config": dict(modeId="mode_multi_abyss")})
+        with patch("desktop_worker.time.perf_counter", return_value=101):
+            self.assertEqual(app.io_attach_info(), "info")
+        self.assertAlmostEqual(app.prep_deadline(), expected)
+        return app
+
+    def test_pc_probe_binds_the_desktop_and_native_clock(self):
+        probe = dict(round=1, clientVersion="0.9.0", pcProbeTick=100000, pcProbeSeconds=10)
+        with patch("desktop_worker._pc_ticks", return_value=104999):
+            app = self.attached(probe=probe, expected=106.001)
+            app.start_prep_timer(1, 102, 60)
+            self.assertAlmostEqual(app.prep_deadline(), 106.001)
+            self.attached(probe=probe | dict(pcProbeSeconds=30))
+            self.attached("adb", probe=dict(clientVersion="0.9.0"))
+            self.attached(probe=dict(clientVersion="0.8.9"))
+        with patch("desktop_worker._pc_ticks", return_value=2**34+104999):
+            self.attached(probe=probe | dict(pcProbeTick=2**34+100000), expected=106.001)
+        for ticks in (99999, 105000, 105001, 112000, 190001):
+            with self.subTest(ticks=ticks), patch("desktop_worker._pc_ticks", return_value=ticks):
+                with self.assertRaisesRegex(ValueError, "预检读秒已过期"):
+                    self.attached(probe=probe)
+
+    def test_pc_probe_cannot_use_another_round_or_partial_fields(self):
+        probe = dict(round=1, clientVersion="v0.9.0", pcProbeTick=100000, pcProbeSeconds=10)
+        invalid = [dict(clientVersion="0.9.0"), dict(clientVersion="0.10.0")]
+        for key, values in (("round", (2, True, 1.0)), ("pcProbeTick", (0, False, 100000.0)),
+                            ("pcProbeSeconds", (5, 216, True, 10.0, "10"))):
+            invalid.append({k:v for k,v in probe.items() if k!=key})
+            invalid.extend(probe | {key:value} for value in values)
+        for params in invalid:
+            with self.subTest(params=params), self.assertRaisesRegex(ValueError, "预检读秒"):
+                self.attached(probe=params)
+
+    def test_pc_panel_uses_preflight_only_during_attachment(self):
+        import desktop_operator_details as details
+        app = SimpleNamespace(facts={"start":"attach"}, _pc_probe_deadline=108)
+        self.assertEqual(details._Check(app, None).deadline, 108)
+        app.facts["start"] = "current"
+        self.assertTrue(math.isinf(details._Check(app, None).deadline))
+
+    def test_conflicting_hud_cannot_rearm_or_open_shop(self):
+        for rnd in (2, True, 1.0, None):
+            with self.subTest(rnd=rnd):
+                app = self.attached()
+                app._observation.update(round=rnd, prepSeconds=4)
+                with self.assertRaisesRegex(RuntimeError, "PC 接管"):
+                    app.start_prep_timer(rnd, 102, 4)
+                with self.assertRaisesRegex(RuntimeError, "PC 接管"):
+                    app.io_shop_entry("Shop.EnterExpanded")
+                self.assertEqual((app.armed, app.state.clock_round, app.prep_deadline()), ([1], 1, 110))
+                app.opened.assert_not_called()
+
+    def test_conflicting_first_shop_fails_before_apply(self):
+        for key, change in (("match", dict(round=2)), ("match", dict(round=True)), ("match", dict(round=1.0)),
+                            ("match", dict(round=None)), ("match", dict(stageId="other")),
+                            ("config", dict(modeId="other")), ("self", dict(canReady=False))):
+            with self.subTest(change=change):
+                app = self.attached()
+                app.start_prep_timer(1, 102, 4)
+                app.reader_mock.return_value[key].update(change)
+                with self.assertRaisesRegex(RuntimeError, "PC 接管"):
+                    app.read_observation(entry="Screen.ReadPreparation")
+                self.assertEqual((app.state.round, app.prep_deadline()), (1, 106))
+                self.assertIsNotNone(app._pc_attach_clock)
+
+    def test_context_or_shortened_bound_cannot_change_during_read(self):
+        for change in (dict(game=1), dict(reconnecting=True), dict(_deadline=107),
+                       dict(_deadline=math.nan), dict(clock_round=2), dict(round=2)):
+            with self.subTest(change=change):
+                app = self.attached()
+                app.start_prep_timer(1, 102, 4)
+                app.reader_mock.side_effect = lambda: vars(app.state).update(change) or app.reader_mock.return_value
+                with self.assertRaisesRegex(RuntimeError, "PC 接管"):
+                    app.read_observation(entry="Screen.ReadPreparation")
+
+    def test_valid_first_shop_preserves_short_clock_then_releases_binding(self):
+        app = self.attached()
+        app.start_prep_timer(1, 102, 4)
+        app.start_prep_timer(1, 103, None)
+        app.start_prep_timer(1, 104, 60)
+        app.io_shop_entry("Shop.EnterExpanded")
+        app.opened.assert_called_once()
+        app.reader_mock.return_value["match"]["stageId"] = None  # Terrain can be covered by operators.
+        self.assertIs(app.read_observation(entry="Screen.ReadPreparation"), app.reader_mock.return_value)
+        self.assertEqual(app.prep_deadline(), 106)
+        self.assertIsNone(app._pc_attach_clock)
+        app.start_prep_timer(2, 150, 20)
+        self.assertEqual((app.state.clock_round, app.state._deadline), (2, 170))
+        self.assertIsNone(self.attached(device="adb")._pc_attach_clock)
+
+    def test_early_cutoff_requires_verified_battle_transition(self):
+        good = (0, "mode_multi_abyss", 2, 150, 20)
+        for bad in (None, good[:3], (0, "other", 2, 150, 20), (0, good[1], 2.0, 150, 20),
+                    (1, *good[1:]), (0, good[1], 3, 150, 20)):
+            with self.subTest(link=bad):
+                app = self.attached()
+                app.state._deadline, app._desktop_after_battle = None, bad
+                with self.assertRaisesRegex(RuntimeError, "PC 接管"):
+                    app.start_prep_timer(2, 150, 20)
+                self.assertEqual(app.armed, [1])
+        for field, link in (("_desktop_after_battle", good), ("_desktop_first_prep", good[:3] + (20,))):
+            app = self.attached()
+            setattr(app, field, link)
+            with self.assertRaisesRegex(RuntimeError, "PC 接管"):
+                app.start_prep_timer(2, 150, 20)
+            app.state._deadline = None
+            app.start_prep_timer(2, 150, 20)
+            self.assertIsNone(app._pc_attach_clock)
+            self.assertEqual(app.armed, [1, 2])
+
+
 class ClockTests(unittest.TestCase):
     def test_recovery_reserve_counts_only_full_successful_scans(self):
         c = PrepClock()

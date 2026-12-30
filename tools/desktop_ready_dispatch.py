@@ -25,10 +25,12 @@ class ReadyTerminals:
     channel replaces the mandatory ReadySubmitted node or the input proofs.
     """
 
-    def __init__(self, zone, window):
+    def __init__(self, zone, window, *, strict_echo=False):
         self.zone, self.window = zone, window
         self.failures, self.ambiguous = set(), set()
         self.tasks, self.done = {}, {}
+        self.strict_echo = strict_echo
+        self.inputs, self.echoes = {}, {}
         self.invalid = False
         self.index = 0
 
@@ -87,6 +89,17 @@ class ReadyTerminals:
                 else:
                     self.tasks[key] = sequence
                 return
+            if self.strict_echo and b"[msg=Node.Action.Succeeded]" in line:
+                detail = row.get("action_details")
+                if (row.get("name") in (CLICK, CONFIRM)
+                        or isinstance(detail, dict) and detail.get("name") in (CLICK, CONFIRM)):
+                    aid = row.get("action_id")
+                    if (not _id(aid) or aid in self.echoes or row.get("reason") != "completed"
+                            or not isinstance(detail, dict) or detail.get("success") is not True
+                            or row.get("name") not in (CLICK, CONFIRM)):
+                        self.invalid = True
+                    else:
+                        self.echoes[aid] = sequence, row
             if row.get("name") not in (*_STEPS, TERMINAL):
                 return
             aid = row["action_id"]
@@ -96,15 +109,47 @@ class ReadyTerminals:
                     or row.get("reason") == "failed"
                     or (row.get("action_details") or {}).get("success") is False):
                 self.ambiguous.add(aid)
-            if done and row["name"] == TERMINAL:
+            if self.strict_echo and action and row["name"] in (CLICK, CONFIRM):
+                self.inputs[aid] = sequence, row
+            if done and (row["name"] == TERMINAL or self.strict_echo and row["name"] in (CLICK, CONFIRM)):
                 self.done[aid] = sequence
-        except (ValueError, KeyError, IndexError, TypeError, AttributeError, OverflowError, OSError):
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError, OverflowError, OSError, RecursionError):
             self.invalid = True
+
+    def _echo_matches(self, aid, starts):
+        """An optional Maa notification must echo one input on the same task."""
+        def precedes(a, b):
+            # Files can be visited in either order after rotation.
+            return a[0] <= b[0] and (a[1] != b[1] or a[2] < b[2])
+
+        def encoded(value):
+            return json.dumps(value, sort_keys=True, allow_nan=False)
+
+        if aid not in self.inputs or aid not in self.done or len(starts.get(aid, ())) != 1:
+            return False
+        at, echo = self.echoes[aid]
+        sent, result = self.inputs[aid]
+        start = starts[aid][0][1]
+        try:
+            return (precedes(sent, at) and precedes(at, self.done[aid])
+                    and encoded(echo["action_details"]) == encoded(result)
+                    and all(encoded(echo[k]) == encoded(start[k])
+                            for k in ("name", "action_id", "task_id", "reco_id", "parent"))
+                    # Some archived starts omit the native task ancestry.
+                    # When recorded, the echo must preserve it, including null.
+                    and all(k not in start or encoded(echo[k]) == encoded(start[k])
+                            for k in ("context_id", "parent_task_id", "task_parent")))
+        except (KeyError, ValueError, RecursionError):
+            return False
 
     def finish(self, ready, errors):
         # Rotation may deliver the task end first. Resolve only after joining
         # the task IDs from the mandatory starts and completed native nodes.
         starts = ready[2]
+        for aid in self.echoes:
+            if not self._echo_matches(aid, starts):
+                self.ambiguous.add(aid)
+                errors.add("readySequence")
         for aid, entries in starts.items():
             for _, start in entries:
                 owner = start.get("task_id")

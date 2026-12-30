@@ -13,7 +13,8 @@ SUITES = {
     "drag_geometry": ["DragGeometry"],
     "ready_failure": ["ReadyFailureTests"],
     "shop_preview": ["ShopPreviewTests"],
-    "ready_dispatch": ["DispatchTests","NativeReadyStatusTests"],
+    "ready_dispatch": ["DispatchTests","NativeReadyStatusTests","ReadyNoticeTests"],
+    "clock": ["PcAttachTests"],
     "facing_scan": ["FacingScope"],
     "full_hand": ["FullHandTests"],
     "task_stop": ["TaskStopTests"],
@@ -188,7 +189,7 @@ def main():
               "test_ark_standard_fit.StandardFit", "test_ark_ready_repeat"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 670)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 685)
 
 
 if __name__ == "__main__":

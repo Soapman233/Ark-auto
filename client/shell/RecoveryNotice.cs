@@ -70,7 +70,25 @@ public partial class Shell
         "战术选择读秒记录不一致，停止重试" or "多人战术回执与提交记录不符，已停止整备" or
         "战术原生任务或点击已失败，禁止继续确认" or "战术倒计时起点或时限已变化，停止点击" or
         "战术整备起点、回合或待提交操作已变化，停止点击" or "战术点击任务、时限或次序不符" or
-        "战术选项或对局已变化，停止点击" or "战术点击时钟异常" or "战术输入与已选目标不符";
+        "战术选项或对局已变化，停止点击" or "战术点击时钟异常" or "战术输入与已选目标不符" or
+        "战术选择后整备与原对局不符，已停止接管" or "拒绝重复或未知的战术输入";
+    static string TacticProgressAdvice(JsonObject row)
+    {
+        const string review="请核对选牌高亮、确认框和战术效果，勿重复提交。";
+        const string unclear="战术进度未核实。"+review;
+        // The draft can target the next round while the report still shows the previous one.
+        if(row["tacticProgress"] is not JsonObject {Count:4} p||string.IsNullOrWhiteSpace(ReportText(p,"commandId"))||
+           p["round"] is not JsonValue r||!r.TryGetValue<int>(out var round)||round is <1 or >15||
+           p["slot"] is not JsonValue s||!s.TryGetValue<int>(out var slot)||slot is <0 or >5)return unclear;
+        var progress=ReportText(p,"stage") switch {
+            "checking"=>"尚未核实选牌请求。",
+            "pick"=>"已记录选牌请求，确认结果待查。",
+            "confirm"=>"已记录确认请求，结果未核实。",
+            "submitted"=>"战术提交有回执，尚未核实是否返回整备。",
+            _=>""
+        };
+        return progress==""?unclear:$"第 {round} 回合战术，第 {slot+1} 格。{progress}\n{review}";
+    }
     static string ReadyInterruption(JsonObject row)
     {
         if(!row.ContainsKey("readyInterruption"))return "";
@@ -215,6 +233,20 @@ public partial class Shell
             return ("待核对","结算回执与本次任务无法核对。"+review,false);
         if((state=="stopped"||s["stopReason"]!=null)&&!MatchesRun(s,session,device,mode,version,buildId))
             return ("待核对","无法核实本次任务的停止回执。"+review,false);
+        if(!stopping&&state=="error"&&s["stopReason"]==null&&mode=="joint"&&MatchesRun(s,session,device,mode,version,buildId)&&
+           ReadyInterruption(s) is {Length:>0} readyNotice)
+            return ("请接手",readyNotice,false);
+        if(state is ("error" or "stopped")&&mode=="joint"&&s.ContainsKey("tacticProgress")){
+            if(!MatchesRun(s,session,device,mode,version,buildId))
+                return ("待核对","无法核实本次任务的回执。"+review,false);
+            var advice=TacticProgressAdvice(s);
+            if(!stopping&&state=="error"&&s["stopReason"]==null)return ("战术待核对",advice,false);
+            var detail=state=="error"&&s["stopReason"]==null
+                ?"控制进程已退出，未收到停止回执。":StopDetails(s);
+            if(reason.Length>0&&!RequestedStop(reason))detail+="\n"+reason;
+            if(stop.Length>0&&stop!=reason)detail+="\n"+stop;
+            return ("已停止",detail+"\n"+advice,false);
+        }
         if(PlainStop(s))return ("已停止",StopDetails(s),false);
         if(stopping&&state=="stopped"&&reason.Length>0&&s["stopReason"]==null)
             return ("已停止",StoppedAdvice+"\n停止原因　"+reason,false);
@@ -234,9 +266,6 @@ public partial class Shell
                 _=>("待核对","结算结果无法确认。"+review,false)
             };
         }
-        if(!stopping&&state=="error"&&mode=="joint"&&MatchesRun(s,session,device,mode,version,buildId)&&
-           ReadyInterruption(s) is {Length:>0} readyNotice)
-            return ("请接手",readyNotice,false);
         if(!stopping&&state=="error"&&mode=="joint"&&MatchesRun(s,session,device,mode,version,buildId)&&
            TacticError(reason))
             return ("战术待核对",reason+"。请核对本局选牌和确认结果，勿重复提交。",false);
@@ -316,7 +345,7 @@ public partial class Shell
         // The time of a receipt is not evidence that the worker is stuck.
         var last="";
         if(active&&runMode=="joint"&&ReportText(s,"state")=="running"&&ReportText(s,"message")=="正在战斗"&&
-           CurrentRun(s)&&DateTimeOffset.TryParseExact(ReportText(s,"updatedAt"),"yyyy-MM-dd'T'HH:mm:sszzz",
+           CurrentRun(s)&&DateTimeOffset.TryParseExact(ReportText(s,"updatedAt"),new[]{"yyyy-MM-dd'T'HH:mm:ss.fffzzz","yyyy-MM-dd'T'HH:mm:sszzz"},
                System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.None,out var stamp))
             last=$"上次回执 {stamp:HH:mm:ss} · 正在战斗\n若画面长时间不变，请先停止接管，确认退出后再操作。";
         CoreLine.Text=Words([last,AlphaModel.Summary(s),ReverseMetrics(s),Val(s,"squad10Summary"),Val(s,"alliance13Summary"),SessionMetrics(s),Val(s,"styleSummary"),preferReward?"免费招募改选 "+(s["rewardBiases"]??0):""],"\n");
