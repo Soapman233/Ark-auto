@@ -186,10 +186,11 @@ def main():
               "test_ark_joint_progress", "test_joint_review", "test_ark_branch_rank.RecordTests",
               "test_ark_branch_audit.BranchAuditTests", "test_ark_split_rank.SplitTests",
               "test_ark_paid_risk.PaidRiskTests", "test_ark_purchase_features.PurchaseTests",
-              "test_ark_standard_fit.StandardFit", "test_ark_ready_repeat"]
+              "test_ark_standard_fit.StandardFit", "test_ark_ready_repeat",
+              "test_ark_spectator_review"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 685)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 695)
 
 
 if __name__ == "__main__":

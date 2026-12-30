@@ -486,6 +486,21 @@ def build():
              '旧开局第 10 轮有 5 金。只拦卖角峰会改卖奥斯塔。每步重读并过滤拆阵选项后买入伊桑，随即又卖出。'
              '保阵组与直接结束整备的旧参照均通过 13 轮，主线和隐藏战均未获胜。只有一个开局，'
              '不要将买入伊桑固化为保阵规则。',next_card)
+    gray=ROOT/'runs/desktop/assessment091/gray/verified.json'
+    if gray.is_file():
+        assert checksum(gray)=='a5f001fb35b73598890c775a9232ae1c34a8de1b1217e94343282c68a8ad9eda'
+        result=get(gray)
+        assert result['offline'] and result['deviceInputs']==0
+        for category,n,hits in [('eye',9,9),('ready',34,0),('waiting',49,0)]:
+            group=result['archive'][category]
+            assert (group['n'],group['triggered'])==(n,hits)
+        for category,n,hits in [('G',4,4),('O',40,0),('S',12,0)]:
+            group=result['againstAll'][category]
+            assert (group['n'],group['hits'])==(n,hits)
+        fact('多人 录像 灰色 观战 眼睛 准备 复核',
+             '标注整备帧时先查观战眼睛的轮廓。去掉颜色限制后，旧留片 9 张眼睛均被标出，'
+             '34 张准备和 49 张等待均未触发。在同批录像的去重补样中标出 4 张灰色眼睛，52 张对照未触发。'
+             '补样偏向高分画面，无法估计自然召回率。只标记待复核，低分也不能证明可操作。',gray)
     lessons=[]
     skills={s['id'] for s in ops['skills']}
     for s in ops['skills']:

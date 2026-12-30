@@ -292,13 +292,13 @@ class Dispatch:
 
 @contextmanager
 def window_checks(controller, dispatch):
-    """Only the PC WindowInput instance of this Ready task is decorated."""
+    """Check the current PC task without swallowing releases for forwarded presses."""
     if controller is None:
         yield
         return
     if controller.held:
-        raise RuntimeError("PC 仍有未释放的触点，未提交就绪")
-    denied = set()
+        raise RuntimeError("PC 仍有未释放的触点，未继续操作")
+    forwarded = set()
     saved = vars(controller).copy()
 
     def wrap(kind, down, original):
@@ -309,12 +309,15 @@ def window_checks(controller, dispatch):
                     dispatch.before_press(kind, args)
                 except Exception as exc:
                     dispatch.error = dispatch.error or exc
-                    # The SDK can deliver Up even when Down was refused.
-                    if dispatch.presses < len(dispatch.records):
-                        denied.add(contact)
                     return False
-            elif not down and contact in denied:
-                denied.remove(contact)
+            # An SDK Up can arrive even when Down was refused before any
+            # dispatch record existed. A rejected duplicate Down must not
+            # prevent the release of an earlier forwarded press.
+            if down:
+                forwarded.add(contact)
+            elif contact in forwarded:
+                forwarded.remove(contact)
+            elif dispatch.relay is not None:
                 return False
             # A forwarded press must be released even if focus or time was lost.
             return original(*args)

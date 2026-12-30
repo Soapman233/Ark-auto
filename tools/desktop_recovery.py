@@ -23,6 +23,7 @@ _READY_PANELS = ("Scene.CloseOperator", "Scene.CloseMatchInfo", "Scene.CloseEnem
                  "Scene.CloseEquipmentFull", "Scene.CloseBond")
 _READY_CLOSE = "desktopReadyClose"
 _READY_ABORT = "Desktop.ReadyAborted"
+_INFO_ABORT = "Desktop.InspectionAborted"
 _WAIT_PANELS = {"Scene.CloseOperator":"Screen.OperatorDetailsVisible",
                 "Scene.CloseMatchInfo":"Screen.MatchInfoPanel",
                 "Scene.CloseEnemyPreview":"Screen.EnemyPanel"}
@@ -623,6 +624,68 @@ def _check_decision(frame, scene):
         raise RuntimeError("检测到折叠决策，已停止。请核对本轮选择和到账情况，回到整备后重新读取本局")
 
 
+def _own_hud(frame, *, check_ready):
+    desktop_spectator.require_own(frame)
+    # The engine can prefer the preparation anchor when both labels match.
+    if check_ready and frame.text("Battle.CancelReadyText") == "取消准备":
+        raise RuntimeError("检测到本轮已就绪，未继续接管，请核对游戏画面")
+
+
+def _inspect_joint_info(flow, task, tasker, entry, override, owner, guard):
+    """Bind both match-info clicks to the current view, even on native retries."""
+    session = tasker.screen_recognizers
+    binding = session._recognizers["ArkNavigation"]
+    nav = binding.active
+    analyze = nav.analyze
+    rejected = None
+
+    def check(context, argv):
+        nonlocal rejected
+        try:
+            kind = json.loads(argv.custom_recognition_param)
+            if kind == _INFO_ABORT:
+                return (0, 0, 1, 1) if rejected is not None else None
+            if rejected is not None:
+                return None
+            guard()
+            if session.desktop_wait_owner is not owner or binding.active is not nav:
+                raise RuntimeError("多人接管任务已变化，未继续查看对局信息")
+            # Panel.OpenMatchInfo evaluates matchInfo and preparation on
+            # the same capture. Screen the former once, before any click.
+            if kind in ("matchInfo", "closeMatchInfo"):
+                _own_hud(flow.Frame(context, argv.image), check_ready=kind == "matchInfo")
+            result = analyze(context, argv)
+            guard()
+            return result
+        except Exception as exc:
+            rejected = exc
+            return None
+
+    # Generic JumpBack actions have no ownership check. A changed panel
+    # must not be dismissed or a pending placement resumed while attaching.
+    options = dict(override or {})
+    for name in (*_READY_PANELS, "Scene.ResumeFacing"):
+        options[name] = dict(enabled=False)
+    options["Panel.OpenMatchInfo"] = dict(options.get("Panel.OpenMatchInfo", {}), max_hit=1)
+    # End the passive poll immediately after a veto, without another input.
+    wait = dict(options.get("Panel.WaitMatchInfo", {}))
+    wait["next"] = [*wait.get("next", session.resource.get_node_data("Panel.WaitMatchInfo")["next"]), _INFO_ABORT]
+    options["Panel.WaitMatchInfo"] = wait
+    options[_INFO_ABORT] = dict(recognition="Custom", custom_recognition="ArkNavigation",
+                                custom_recognition_param=_INFO_ABORT, action="DoNothing",
+                                pre_delay=0, post_delay=0, next=[])
+    guard()
+    nav.analyze = check
+    try:
+        job = task(tasker, entry, options)
+    finally:
+        nav.analyze = analyze
+    guard()
+    if rejected is not None:
+        raise rejected
+    return job
+
+
 def _observe_next_prep(flow, task, tasker, entry, override, owner, guard, *, check_folded=False):
     """Reuse the ordinary Observe.Scene capture, with no extra poll or input."""
     link = getattr(owner, "_desktop_after_battle", None)
@@ -641,7 +704,9 @@ def _observe_next_prep(flow, task, tasker, entry, override, owner, guard, *, che
                 # These exits must retain the native reconnect and result routes.
                 ended = snapshot.get("screen") in ("matchCompleted", "matchInterrupted")
                 if link is None and snapshot.get("screen") in desktop_spectator.PANELS:
-                    desktop_spectator.require_own(flow.Frame(context, argv.image))
+                    attaching = (getattr(owner, "facts", None) or {}).get("start") == "attach"
+                    _own_hud(flow.Frame(context, argv.image),
+                             check_ready=attaching and snapshot["screen"] == "preparation")
                 if check_folded and snapshot.get("screen") in ("decisionCollapsed", "preparation"):
                     _check_decision(flow.Frame(context, argv.image), snapshot["screen"])
                 if link is not None and not ended and snapshot.get("screen") != "disconnect":
@@ -686,6 +751,11 @@ def _install_ready(flow, guard):
 
     @wraps(task)
     def run(tasker, entry, override=None):
+        if entry == "Panel.InspectMatchInfo":
+            owner = getattr(getattr(tasker, "screen_recognizers", None), "desktop_wait_owner", None)
+            if (getattr(owner, "req", None) or {}).get("mode") == "joint":
+                return _inspect_joint_info(flow, task, tasker, entry, override, owner, guard)
+            return task(tasker, entry, override)
         if entry == "Observe.Scene":
             owner = getattr(getattr(tasker, "screen_recognizers", None), "desktop_wait_owner", None)
             folded = _standard_adb(owner)

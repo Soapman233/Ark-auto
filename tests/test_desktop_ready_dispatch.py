@@ -153,6 +153,26 @@ class DispatchTests(unittest.TestCase):
                 self.assertIsNotNone(self.dispatch.error)
                 self.assertFalse(self.dispatch.records)
 
+    def test_pc_release_tracks_forwarding_not_check_count(self):
+        for kind, args in (("touch", (0,500,300,1)), ("key", (67,))):
+            with self.subTest(kind=kind):
+                ctl=Mock(held=False)
+                down,up=getattr(ctl,kind+"_down"),getattr(ctl,kind+"_up")
+                dispatch=NS(error=None,relay="armed",records=[],presses=0,
+                            before_press=Mock(side_effect=[RuntimeError("early"),None,RuntimeError("repeat")]))
+                with gate.window_checks(ctl,dispatch):
+                    press,release=getattr(ctl,kind+"_down"),getattr(ctl,kind+"_up")
+                    self.assertFalse(press(*args))
+                    self.assertFalse(release(args[0]))
+                    up.assert_not_called()
+                    dispatch.error=None
+                    press(*args)
+                    self.assertFalse(press(*args))
+                    release(args[0])
+                    self.assertFalse(release(args[0]))
+                down.assert_called_once_with(*args)
+                up.assert_called_once_with(args[0])
+
     def test_1000ms_and_2s_limits_apply_at_action(self):
         self.end = 160.
         self.now += .99

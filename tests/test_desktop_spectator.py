@@ -1,5 +1,6 @@
 """Same-frame spectator vetoes. Synthetic pixels and read-only callbacks only."""
 from pathlib import Path
+import json
 import os
 import sys
 from types import SimpleNamespace as NS
@@ -13,6 +14,7 @@ import desktop_hud
 import desktop_probe
 import desktop_recovery as recovery
 import desktop_spectator as spectator
+from desktop_prep_link import PrepLink
 try:
     import numpy as np
 except ImportError:
@@ -125,6 +127,113 @@ class SpectatorTests(unittest.TestCase):
             desktop_hud._capture(live,0,50,3,unsent=False)
         self.assertIs(live.reader,reader)
         reader.read.assert_not_called()
+
+    def test_joint_takeover_checks_each_reader_capture_and_restores_callback(self):
+        class Read:
+            def read_observation(self, **kwargs):
+                try:
+                    return self.reader.read(self.frame)
+                except RuntimeError:
+                    # Simulate a native retry on a clean image after a rejection.
+                    self.frame.image.fill(0)
+                    self.frame.text.return_value = ''
+                    self.frame.scene.return_value = 'preparation'
+                    return self.reader.read(self.frame)
+
+        class Session(PrepLink,Read):
+            pass
+
+        for device in ('adb','pc'):
+            for entry in ('ReadScreen','Screen.ReadRoster','Screen.ReadPreparation'):
+                for kind in ('own','watch','solo','current','cancel','left'):
+                    attach = entry != 'Screen.ReadPreparation'
+                    if not attach and kind in ('cancel','left','current'):
+                        continue
+                    with self.subTest(device=device,entry=entry,kind=kind):
+                        w = Session()
+                        joint = kind != 'solo'
+                        w.req = dict(mode='joint' if joint else 'solo',device=device,modeId=MODE)
+                        w.facts = dict(multi=joint,start='current' if not attach or kind=='current' else 'attach')
+                        w.guard = NS(check=Mock())
+                        w.state = NS(mode_id=MODE)
+                        w.frame = frame()
+                        w.frame.scene = Mock(return_value=None if kind=='left' else 'preparation')
+                        if kind in ('own','cancel','left'):
+                            w.frame.image.fill(0)
+                        if kind=='cancel':
+                            w.frame.text.return_value='取消准备'
+                        original = Mock(return_value={})
+                        w.reader = NS(read=original)
+                        link = w._desktop_first_prep = object() if attach else None
+                        reward = w._desktop_reward = object()
+                        if kind in ('watch','cancel','left') or kind=='current' and entry=='Screen.ReadRoster':
+                            with self.assertRaisesRegex(RuntimeError,'观战|已就绪|已离开整备'):
+                                w.read_observation(entry=entry)
+                            original.assert_not_called()
+                        else:
+                            w.read_observation(entry=entry)
+                            original.assert_called_once_with(w.frame)
+                        self.assertIs(w.reader.read,original)
+                        self.assertIs(w._desktop_first_prep,link)
+                        if attach:
+                            self.assertIs(w._desktop_reward,reward)
+
+    def test_information_panel_rejects_foreign_view_without_reviving_on_native_retry(self):
+        for kind in ('matchInfo','closeMatchInfo'):
+            for case in ('own','watch','solo','cancel','owner-changed','raised'):
+                if case=='cancel' and kind=='closeMatchInfo':
+                    continue
+                with self.subTest(kind=kind,case=case):
+                    f = frame()
+                    if case in ('own','cancel','owner-changed','raised'):
+                        f.image.fill(0)
+                    if case=='cancel':
+                        f.text.return_value='取消准备'
+                    original = Mock(return_value=(1,1,1,1))
+                    nav = NS(analyze=original)
+                    owner = NS(req=dict(mode='solo' if case=='solo' else 'joint'))
+                    session = NS(desktop_wait_owner=owner,_recognizers={'ArkNavigation':NS(active=nav)})
+                    session.resource = NS(get_node_data=lambda _:dict(next=['Panel.CloseMatchInfo']))
+                    args = NS(image=f,custom_recognition_param=json.dumps(kind))
+                    override = {'untouched':{}}
+                    def task(_,entry,options):
+                        if case=='solo':
+                            self.assertIs(options,override)
+                        else:
+                            self.assertEqual(options['Panel.OpenMatchInfo']['max_hit'],1)
+                            for node in (*recovery._READY_PANELS,'Scene.ResumeFacing'):
+                                self.assertFalse(options[node]['enabled'])
+                        if case=='raised':
+                            raise OSError('task failed')
+                        if case=='owner-changed':
+                            session.desktop_wait_owner=None
+                        answer = nav.analyze(None,args)
+                        if case in ('watch','cancel','owner-changed'):
+                            self.assertIsNone(answer)
+                            session.desktop_wait_owner=owner
+                            f.image.fill(0)
+                            f.text.return_value=''
+                            self.assertIsNone(nav.analyze(None,args))
+                            end = options['Panel.WaitMatchInfo']['next'][-1]
+                            self.assertEqual(options[end]['action'],'DoNothing')
+                            self.assertIsNotNone(nav.analyze(None,NS(custom_recognition_param=json.dumps(end))))
+                        return answer
+                    flow = NS(run_task=task,Frame=lambda _,im:im)
+                    recovery._install_ready(flow,Mock())
+                    def run():
+                        return flow.run_task(NS(screen_recognizers=session),'Panel.InspectMatchInfo',override)
+                    if case=='raised':
+                        with self.assertRaisesRegex(OSError,'task failed'):
+                            run()
+                    elif case in ('watch','cancel','owner-changed'):
+                        with self.assertRaisesRegex(RuntimeError,'观战|已就绪|已变化'):
+                            run()
+                        original.assert_not_called()
+                    else:
+                        self.assertEqual(run(),original.return_value)
+                        original.assert_called_once()
+                    self.assertIs(nav.analyze,original)
+                    self.assertEqual(override,{'untouched':{}})
 
 
 if __name__=='__main__':

@@ -178,46 +178,62 @@ class PrepLink:
 
     def read_observation(self, *, screen_tasks=None, entry="ReadScreen"):
         read = super().read_observation
-        link = self._desktop_first_prep
-        if entry != "Screen.ReadPreparation":
+        prep = entry == "Screen.ReadPreparation"
+        facts = getattr(self, "facts", None) or {}
+        joint = (getattr(self, "req", None) or {}).get("mode") == "joint" and facts.get("multi") is True
+        attaching = joint and (entry == "Screen.ReadRoster" or
+                               entry == "ReadScreen" and facts.get("start") == "attach")
+        if not prep and not attaching:
             return read(screen_tasks=screen_tasks, entry=entry)
-        from desktop_recovery import _check_decision, _joint_mode, _standard_adb
+        from desktop_recovery import _check_decision, _joint_mode, _own_hud, _standard_adb
+        link = self._desktop_first_prep if prep else None
         standard_adb = _standard_adb(self)
-        shop = _next(self, "Prep.ShopNext")
+        shop = prep and _next(self, "Prep.ShopNext")
         initial = not shop and link is None
-        reward, self._desktop_reward = self._desktop_reward, None
+        if prep:
+            reward, self._desktop_reward = self._desktop_reward, None
         if shop:
             identity = _identity(self)
             if link is not None or (self.state.prep_round != self.state.round and reward != identity):
                 raise RuntimeError("商店与整备回合不一致，未更新阵容")
             self.state.check_prep_time("joint shop")
-        elif initial and not standard_adb:
+        elif initial and not (joint or standard_adb):
             return read(screen_tasks=screen_tasks, entry=entry)
-        from harness.screen.read import integer
         self.guard.check()
         if link is not None:
             _check_owner(self, link)
         if not initial:
+            from harness.screen.read import integer
             _, mode, rnd, last = identity if shop else link
         reader = self.reader
         local = "read" in vars(reader)
         original = reader.read
         observations = []
+        rejected = None
 
         @wraps(original)
         def checked(frame):
-            # Screen.ReadPreparation can bypass Live.Snapshot, including on
-            # the first unlinked read. Check this same image before card OCR.
-            if standard_adb:
-                _check_decision(frame, "preparation")
-            if initial:
-                return original(frame)
-            # Reader.read_mode normally trusts its hint even when a different
-            # mode is on screen. Check this image itself before reading cards.
-            if frame.scene() != "preparation" or observations:
-                raise RuntimeError("多人整备画面无法唯一核实，未更新阵容")
-            _joint_mode(frame, mode)
-            observations.append(integer(frame.text("Screen.PrepSeconds", min_score=.95)))
+            nonlocal rejected
+            if rejected is not None:
+                raise rejected
+            try:
+                # Observe.Scene, both attachment reads and the shop use separate
+                # captures. No previous frame proves who owns this one.
+                if standard_adb and prep:
+                    _check_decision(frame, "preparation")
+                if initial:
+                    _own_hud(frame, check_ready=attaching)
+                    if attaching and frame.scene() != "preparation":
+                        raise RuntimeError("多人接管读图已离开整备页，未更新阵容")
+                else:
+                    # _joint_mode already checks the spectator tile.
+                    if frame.scene() != "preparation" or observations:
+                        raise RuntimeError("多人整备画面无法唯一核实，未更新阵容")
+                    _joint_mode(frame, mode)
+                    observations.append(integer(frame.text("Screen.PrepSeconds", min_score=.95)))
+            except Exception as exc:
+                rejected = exc
+                raise
             return original(frame)
 
         previous = None
@@ -232,6 +248,8 @@ class PrepLink:
                 else:
                     del reader.read
             self.guard.check()
+            if rejected is not None:
+                raise rejected
             if initial:
                 return result
             if not shop:

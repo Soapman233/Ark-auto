@@ -29,12 +29,13 @@ class SaleGuardTests(unittest.TestCase):
             state=NS(game=0, round=6, reconnecting=False), gd=NS(boss_round=14,hidden_round=15),
             guard=NS(check=Mock(),pc=False),track=NS(_loc_by_uid=lambda uid:self.loc),
             clock=NS(_pending_at=100.,layout_reserve=lambda *a,**k:12),
-            command=dict(name="sell",uid=5),row=dict(reserveSec=23.7,
+            command=dict(name="sell",uid=5),row=dict(commandId="selected",reserveSec=23.7,
                 replacementWindow=dict(uid=5,afterSec=17.5,reserveSec=23.7)),
             prep_deadline=lambda:self.end, _joint_ready_bounds=lambda:(154,120), start_prep_timer=Mock(),
             _removal=NS(rnd=6,piece=self.piece))
         s.live = NS(active=NS(live=self.live))
-        self.rec = NS(analyze=Mock(return_value=NS(detail=dict(before=dict(round=6)))))
+        self.box = (500,300,50,30)
+        self.rec = NS(analyze=Mock(return_value=NS(box=self.box,detail=dict(before=dict(round=6)))))
         s._recognizers["ArkSell"] = NS(active=self.rec)
         self.tasker = self.live.tasker = NS(screen_recognizers=s,add_context_sink=Mock(return_value=12),
             remove_context_sink=Mock(), post_stop=Mock(return_value=object()))
@@ -45,18 +46,41 @@ class SaleGuardTests(unittest.TestCase):
         self.install = (self.code,"Board.Sell","Board.ClickSell","ArkSell","sell")
         sale._install(*self.install)
         self.queue = lambda:None
+        self.before_press = lambda:None
+        self.reco_id = 99
+        self.cancelled = None
+        self.press = (0,520,310,1)
         self.sent = 0
+
+    def pc(self):
+        self.live.guard.pc = True
+        self.session.desktop_pc_controller = self.live.controller = NS(
+            held=set(),touch_down=Mock(return_value=True),touch_up=Mock(return_value=True),
+            key_down=Mock(),key_up=Mock())
+        return self.live.controller
 
     def native(self, tasker,name,override):
         listener = tasker.add_context_sink.call_args.args[0]
         result = self.rec.analyze(self.ctx,self.args)
         if result is not None:
+            listener.on_raw_notification(self.ctx,"Node.Recognition.Succeeded",
+                dict(name=self.args.node_name,task_id=81,reco_id=99,
+                     reco_details=dict(name=self.args.node_name,reco_id=99,box=list(self.box))))
+            if self.cancelled is not None:
+                return NS(finished=lambda name:False,nodes=[])
             self.queue()
             listener.on_raw_notification(self.ctx,"Node.Action.Starting",
-                dict(name=self.args.node_name,task_id=81,action_id=103))
+                dict(name=self.args.node_name,task_id=81,action_id=103,reco_id=self.reco_id))
             if not tasker.post_stop.called:
-                self.sent += 1
-        return NS(finished=lambda name:bool(self.sent),nodes=[NS(action=NS(action_id=103))])
+                if self.live.guard.pc:
+                    port = self.live.controller
+                    self.before_press()
+                    self.sent += int(port.touch_down(*self.press))
+                    port.touch_up(0)
+                else:
+                    self.sent += 1
+        return NS(finished=lambda name:bool(self.sent),
+                  nodes=[NS(action=NS(action_id=103),recognition=NS(reco_id=99))])
 
     def execute(self):
         self.code.run_task(self.tasker,"Board.Sell")
@@ -93,10 +117,9 @@ class SaleGuardTests(unittest.TestCase):
         self.tasker.remove_context_sink.assert_called_once_with(12)
 
     def test_elapsed_guard_and_pc_press_cost(self):
-        self.live.guard.pc = True
+        self.pc()
         self.node["action"] = dict(type="LongPress",param=dict(duration=100))
         self.end = 124.
-        self.live.guard.check.side_effect = [None,None,None]
         self.queue = lambda:setattr(self,"now",106.25)
         self.veto()
 
@@ -104,7 +127,7 @@ class SaleGuardTests(unittest.TestCase):
         self.hud = "23"
         def recognize(ctx,args):
             self.now = 106.5
-            return NS(detail=dict(before=dict(round=6)))
+            return NS(box=self.box,detail=dict(before=dict(round=6)))
         self.rec.analyze = recognize
         self.veto()
         self.assertIs(self.rec.analyze,recognize)
@@ -117,7 +140,7 @@ class SaleGuardTests(unittest.TestCase):
 
     def test_unknown_pc_countdown_requires_valid_local_deadline(self):
         self.hud = ""
-        self.live.guard.pc = True
+        self.pc()
         for value in (None, float("nan"), float("inf"), 123.7):
             self.end = value
             self.veto()
@@ -125,6 +148,60 @@ class SaleGuardTests(unittest.TestCase):
         clock = self.execute()
         self.assertTrue(clock["localOnly"])
         self.assertIsNone(clock["hudSec"])
+
+    def test_pc_rechecks_at_controller_after_native_authorization(self):
+        for problem in ("late","stop","owner","slot","command","uid","wrong_point","lost_guard"):
+            with self.subTest(problem=problem):
+                self.setUp()
+                port = self.pc()
+                def stale():
+                    if problem=="late":self.now=106.3
+                    if problem=="stop":self.live.guard.check.side_effect=RuntimeError("stop")
+                    if problem=="owner":self.session.desktop_wait_owner=None
+                    if problem=="slot":self.loc["key"]="8,8"
+                    if problem=="command":self.live.row["commandId"]="other"
+                    if problem=="uid":self.piece.uid=6
+                    if problem=="wrong_point":self.press=(0,550,310,1)
+                    if problem=="lost_guard":self.session.desktop_pc_controller=None
+                self.before_press=stale
+                self.end=124.
+                self.veto()
+                port.touch_down.assert_not_called()
+                port.touch_up.assert_not_called()
+
+    def test_pc_uses_latest_budget_and_releases_forwarded_press_when_focus_is_lost(self):
+        port = self.pc()
+        self.end=124.
+        self.before_press=lambda:setattr(self,"now",106.)
+        def pressed(*a):
+            self.live.guard.check.side_effect=RuntimeError("stop")
+            return True
+        port.touch_down.side_effect=pressed
+        clock=self.execute()
+        self.assertTrue(clock["pcPressChecked"])
+        self.assertEqual((clock["spentMs"],clock["leftMs"],clock["requiredMs"]),(6000,18000,17700))
+        port.touch_up.assert_called_once_with(0)
+
+    def test_missing_pc_controller_and_conflicting_recognition_are_not_authority(self):
+        self.live.guard.pc=True
+        self.veto()
+        self.live.guard.pc=False
+        self.reco_id=99.0
+        self.veto()
+        self.tasker.post_stop.assert_called_once()
+
+    def test_same_frame_observer_aborts_before_action(self):
+        with patch("desktop_spectator.is_spectator",return_value=True) as blocked:
+            self.veto()
+        blocked.assert_called_once()
+        self.tasker.post_stop.assert_called_once()
+
+    def test_deadline_expires_before_action_is_copied(self):
+        self.live.guard.check.side_effect=[None,None,RuntimeError("stop")]
+        self.ctx.override_pipeline=lambda opts: setattr(self,"cancelled",opts) or True
+        self.veto()
+        self.assertEqual(self.cancelled["Board.ClickSell"]["action"],"DoNothing")
+        self.tasker.post_stop.assert_not_called()
 
     def test_changed_task_ownership_or_location_cannot_click(self):
         self.queue = lambda:setattr(self.session,"desktop_wait_owner",object())
@@ -172,4 +249,10 @@ class SaleGuardTests(unittest.TestCase):
 
 
 if __name__=="__main__":
-    unittest.main()
+    if sys.argv[1:]==["--dispatch"]:
+        sys.path.insert(0,str(ROOT/"tests"))
+        from replay_removal_dispatch import replay
+        dest=Path(os.environ["ARK_REPLAY_OUTPUT"])/"removal"
+        replay(dest)
+    else:
+        unittest.main()

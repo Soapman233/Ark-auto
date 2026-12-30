@@ -1,4 +1,5 @@
 """Protect the final board sale or direct withdrawal click of one joint command."""
+from copy import deepcopy
 from functools import wraps
 from math import isfinite
 from time import perf_counter
@@ -8,19 +9,29 @@ def _number(value):
     return type(value) in (int, float) and isfinite(value)
 
 
+def _positive(value):
+    return type(value) is int and value > 0
+
+
 class _Removal:
     def __init__(self, live, session, node):
         self.live, self.session, self.node = live, session, node
         self.row, self.cmd = live.row, live.command
+        self.request, self.command_id = deepcopy(self.cmd), self.row.get("commandId")
+        self.controller = getattr(session, "desktop_pc_controller", None)
+        if (live.guard.pc != (self.controller is not None)
+                or not isinstance(self.command_id, str) or not self.command_id.strip()):
+            raise RuntimeError("无法核实场上操作的控制器或指令")
         self.uid, self.game, self.rnd = self.cmd["uid"], live.state.game, live.state.round
-        self.origin = live.track._loc_by_uid(self.uid)
-        if not self.origin or self.origin["area"] != "board" or self.origin["piece"].uid != self.uid:
+        origin = live.track._loc_by_uid(self.uid)
+        if not origin or origin["area"] != "board" or origin["piece"].uid != self.uid:
             raise RuntimeError("未核实场上操作来源")
+        self.source, self.piece = origin["key"], origin["piece"]
         self.port = session.live.active
         operator = self.port.live
         if node == "Board.ClickSell":
             if (operator is not live or live._removal.rnd != self.rnd
-                    or live._removal.piece is not self.origin["piece"]):
+                    or live._removal.piece is not self.piece):
                 raise RuntimeError("当前出售与场上干员不一致")
         elif (operator.track is not live.track or operator.uid != self.uid
               or operator.options["expected_round"] != self.rnd):
@@ -42,9 +53,14 @@ class _Removal:
         if (not _number(self.began)
                 or not _number(self.reserve) or not _number(self.after) or not floor <= self.after < self.reserve):
             raise RuntimeError("场上操作来源或时间预算异常")
-        self.task = self.error = self.record = None
+        self.task = self.error = self.match = self.relay = None
+        self.records, self.presses = [], 0
         self.tail = 0
         self.check()
+
+    @property
+    def record(self):
+        return self.records[0] if self.records else None
 
     def check(self):
         live = self.live
@@ -53,9 +69,14 @@ class _Removal:
         loc = live.track._loc_by_uid(self.uid)
         if (self.session.desktop_wait_owner is not live or live.tasker.screen_recognizers is not self.session
                 or self.session.live.active is not self.port or self.row["reserveSec"] != self.reserve
-                or live.state.game != self.game or live.state.round != self.rnd or live.state.reconnecting
+                or live.state.game != self.game or type(live.state.round) is not int
+                or live.state.round != self.rnd or live.state.reconnecting
                 or live.row is not self.row or live.command is not self.cmd or self.cmd["uid"] != self.uid
-                or not loc or loc.get("key") != self.origin["key"] or loc["piece"] is not self.origin["piece"]
+                or self.cmd != self.request or self.row.get("commandId") != self.command_id
+                or not loc or loc.get("area") != "board" or loc.get("key") != self.source
+                or loc["piece"] is not self.piece or self.piece.uid != self.uid
+                or getattr(self.session, "desktop_pc_controller", None) is not self.controller
+                or self.controller is not None and getattr(live, "controller", None) is not self.controller
                 or not _number(deadline) or live.clock._pending_at != self.began):
             raise RuntimeError("场上操作的指令、来源或时限已变化")
         self.deadline = min(deadline, self.deadline)
@@ -72,11 +93,20 @@ class _Removal:
     def inspect(self, ctx, args, start, result):
         from harness.screen.native import Frame
         from harness.screen.read import screen_integer
+        from desktop_spectator import require_own
         if self.task is not None or args.node_name != self.node:
             raise RuntimeError("场上操作识别顺序异常")
         frame = Frame(ctx, args.image)
+        require_own(frame)
+        box = result if isinstance(result, tuple) else getattr(result, "box", None)
+        if (not isinstance(box, (tuple,list)) or len(box) != 4
+                or any(type(n) is not int for n in box)
+                or not 0 <= box[0] < box[0]+box[2] <= 1280
+                or not 0 <= box[1] < box[1]+box[3] <= 720):
+            raise RuntimeError("场上操作目标区域异常")
+        self.relay = tuple(box)
         rnd = screen_integer(frame, "Round.Number", r"回合([0-9]+)")
-        if rnd != self.rnd or (self.node == "Board.ClickSell" and result.detail["before"]["round"] != rnd):
+        if type(rnd) is not int or rnd != self.rnd or (self.node == "Board.ClickSell" and result.detail["before"]["round"] != rnd):
             raise RuntimeError("场上操作回合无法核实")
         text = frame.text("Screen.PrepSeconds", min_score=.95)
         self.seconds = int(text) if text.isascii() and text.isdecimal() and len(text) <= 3 else None
@@ -95,6 +125,43 @@ class _Removal:
         self.task = ctx.get_task_job().job_id
         self.check()
 
+    def matched(self, ctx, details):
+        if self.error or details.get("name") != self.node or self.relay is None:
+            return
+        try:
+            reco = details.get("reco_id")
+            proof = details.get("reco_details") or {}
+            if (self.match is not None or not _positive(reco) or not _positive(details.get("task_id"))
+                    or details["task_id"] != self.task or proof.get("name") != self.node
+                    or not _positive(proof.get("reco_id")) or proof["reco_id"] != reco
+                    or proof.get("box") != list(self.relay) or any(type(n) is not int for n in proof["box"])):
+                raise RuntimeError("场上操作与原生识别不一致")
+            self.check()
+            self.match = reco
+        except Exception as exc:
+            # At recognition success Maa has not copied the action yet. This
+            # veto also works on ADB, where we cannot intercept touch_down.
+            self.error = exc
+            try:
+                if ctx.override_pipeline({self.node:dict(action="DoNothing", next=[], pre_delay=0, post_delay=0)}):
+                    return
+            except Exception:
+                pass
+            self.cancel(ctx, exc)
+
+    def before_press(self, kind, args):
+        if self.error or self.record is None or self.presses or kind != "touch" or len(args) != 4:
+            raise RuntimeError("PC 场上操作未授权或已按下")
+        contact, x, y, _ = args
+        left, top, width, height = self.relay
+        if (any(type(n) is not int for n in (contact,x,y)) or contact != 0
+                or not left <= x < left+width or not top <= y < top+height):
+            raise RuntimeError("PC 场上操作位置与识别不符")
+        # Action.Starting can precede the native controller by an arbitrary
+        # delay. Keep the release path open after a forwarded press.
+        self.record.update(self.check(), pcPressChecked=True)
+        self.presses += 1
+
     def cancel(self, ctx, exc):
         self.error = exc
         # Do not join a running callback. The worker drains the stop job.
@@ -107,12 +174,15 @@ class _Removal:
         if self.error or details.get("name") != self.node:
             return
         try:
-            if (not self.task or details.get("task_id") != self.task or self.record is not None
-                    or type(details.get("action_id")) is not int or details["action_id"] <= 0):
+            if (not _positive(self.task) or not _positive(details.get("task_id"))
+                    or details["task_id"] != self.task or self.record is not None
+                    or not _positive(details.get("reco_id")) or details["reco_id"] != self.match
+                    or not _positive(details.get("action_id"))):
                 raise RuntimeError("场上操作与识别任务不一致")
-            self.record = dict(node=self.node, round=self.rnd, hudSec=self.seconds,
-                               localOnly=self.seconds is None, actionId=details["action_id"],
-                               afterSec=self.after, **self.check())
+            self.records.append(dict(node=self.node, round=self.rnd, hudSec=self.seconds,
+                                     localOnly=self.seconds is None, actionId=details["action_id"],
+                                     taskId=self.task, recognitionId=self.match,
+                                     afterSec=self.after, **self.check()))
         except Exception as exc:
             self.cancel(ctx, exc)
 
@@ -135,6 +205,7 @@ def _install(module, entry, node, key, command):
                 or command == "move" and live.command.get("to", {}).get("area") != "hand"):
             return run(tasker, name, override)
         from maa.context import ContextEventSink
+        from desktop_ready_dispatch import window_checks
         gate = _Removal(live, session, node)
         recognition = session._recognizers[key].active
         previous = vars(recognition).get("analyze")
@@ -155,7 +226,9 @@ def _install(module, entry, node, key, command):
 
         class Listener(ContextEventSink):
             def on_raw_notification(self, context, msg, details):
-                if msg == "Node.Action.Starting":
+                if msg == "Node.Recognition.Succeeded":
+                    gate.matched(context, details)
+                elif msg == "Node.Action.Starting":
                     gate.starting(context, details)
 
         listener = Listener()
@@ -164,7 +237,8 @@ def _install(module, entry, node, key, command):
             raise RuntimeError("场上操作无法绑定最终核验")
         try:
             recognition.analyze = analyze
-            job = run(tasker, name, override)
+            with window_checks(gate.controller, gate):
+                job = run(tasker, name, override)
         finally:
             if previous is None:
                 vars(recognition).pop("analyze", None)
@@ -173,9 +247,13 @@ def _install(module, entry, node, key, command):
             tasker.remove_context_sink(handle)
         if gate.error:
             raise RuntimeError(str(gate.error)) from gate.error
+        if (gate.record or gate.presses) and not job.finished(node):
+            raise RuntimeError("场上操作已请求，结果未确认，请核对后再操作")
         if job.finished(node):
             if (not gate.record or live.row is not gate.row or live.state.game != gate.game
-                    or live.state.round != gate.rnd or job.nodes[-1].action.action_id != gate.record["actionId"]):
+                    or live.state.round != gate.rnd or job.nodes[-1].action.action_id != gate.record["actionId"]
+                    or gate.controller is not None and gate.presses != 1
+                    or job.nodes[-1].recognition.reco_id != gate.match):
                 raise RuntimeError("场上操作缺少最终核验")
             gate.row["removalClock"] = gate.record
             if gate.deadline < live.prep_deadline():
