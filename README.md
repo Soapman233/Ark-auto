@@ -14,7 +14,7 @@
 
 **Ark-Auto** is a Windows companion for **Stronghold Protocol** in *Arknights*. Look up a lineup, see which operators to keep, and find a fallback when the shop won't give you the cards you need.
 
-[Quick start](#quick-start) · [Strategy notes](#strategy-notes) · [Model experiments](#model-experiments) · [Contribute](#contribute)
+[Quick start](#quick-start) · [Strategy notes](#strategy-notes) · [Model experiments](#model-experiments) · [Multiplayer status](#multiplayer-status) · [Contribute](#contribute)
 
 > [!IMPORTANT]
 > **Source only.** A fresh build opens the read-only strategy library. The desktop UI and most strategy notes are in Simplified Chinese. There is no official installer yet.
@@ -79,8 +79,12 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 | [alliance-13](docs/多人补给与刷新复核-v0.8.9.md) | Scores alternative choices across 13 lineups and records suggestions for review. |
 | [Replay training](docs/录像识别训练.md) | A separate tool for labeling local footage and testing screen recognition on held-out recordings. |
 
+## Multiplayer status
+
 > [!WARNING]
 > **Multiplayer validation is pending.** Avoid public matchmaking. Automation can put your account at risk and affect teammates. Handle supply picks manually. Runs that require this step do not count toward validation. A release requires three consecutive multiplayer runs on the same build, device type, and mode. Each run must finish without intervention from round one through the results screen and pass human review. [Release criteria](RELEASING.md)
+
+The [PC replay report](docs/多人就绪等待与中断提示-v0.9.3.md) tracks a delay before the **Ready** button is checked. Four of 36 scenarios timed out under load. All 36 passed on a second run with the same build. Both runs used saved images and simulated input. If a log says a click was sent but the result is unknown, check the game before clicking again.
 
 ## Contribute
 

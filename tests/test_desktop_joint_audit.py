@@ -626,7 +626,7 @@ class AuditTests(unittest.TestCase):
     def ready_061(self, *, before=21, elapsed=1250, hud=(21, 21), budget=20500,
                   initial=None, confirm=None, wrong_task=None, strict=True, preceding=(), rank=False,
                   pressed=500, check_click_window=False, backdrop=None, device="adb",
-                  mode="mode_multi_funny", allow_backdrop=False, key=False):
+                  mode="mode_multi_funny", allow_backdrop=False, key=False, settle=False, ready_once=125):
         """Millisecond lifecycle events, including the click origin at 500 ms."""
         view = dict(config=dict(modeId=mode), match=dict(stageId="map", round=3),
                     self=dict(deployCount=1, deployCap=8, board=[dict(kind="chess", uid=2)], canReady=True))
@@ -647,7 +647,7 @@ class AuditTests(unittest.TestCase):
                            decision="prep recovery",
                            result=dict(reason="rank_unverified", continuation="ready", inputReplayed=False,
                                        deployed=1, ready=rows[1]["result"], verifiedBoard=board))
-        steps = [("ReadyOnce", 125, None), ("ClickReady", pressed, [1192, 121])]
+        steps = [("ReadyOnce", ready_once, None), ("ClickReady", pressed, [1192, 121])]
         if confirm is not None:
             steps.append(("ConfirmReady", confirm, [960, 483]))
         steps.append(("ReadySubmitted", elapsed, None))
@@ -669,7 +669,30 @@ class AuditTests(unittest.TestCase):
         return _round(3, [*preceding, *rows], [START+pressed/1000], Counter(), require_proof=True, mode=mode, require_identity=True,
                       require_candidates=True, native_ready=(actions, done, starts, device), strict_ready=strict,
                       allow_backdrop=allow_backdrop,require_dispatch=backdrop is not None,
-                      check_click_window=check_click_window)
+                      check_click_window=check_click_window,check_settle=settle,require_gap=settle)
+
+    def test_093_ready_pc_delay_and_capture_must_fit(self):
+        sample = dict(input="touch",priorMs=700,postDelayMs=100,firstCaptureMs=105)
+
+        def audit(record=sample, *, gap=200, **options):
+            def attach(proof):
+                proof.update(hudGapMs=gap)
+                if record is not None:
+                    proof.update(pcSettle=record)
+            return self.ready_061(**dict(dict(device="pc",backdrop=attach,settle=True,
+                                               check_click_window=True),**options))
+
+        passed = audit()
+        self.assertTrue(passed["readyReceipt"], passed)
+        self.assertEqual(passed["readyTask"],77)
+        self.assertEqual(passed["pcSettle"],sample)
+        self.assertTrue(audit(None,ready_once=850,pressed=1060,budget=19940)["readyReceipt"])
+        for row in (audit(None),audit(device="adb"),audit(settle=False),
+                    audit(dict(sample,postDelayMs=99)),audit(dict(sample,priorMs=True)),
+                    audit(dict(sample,firstCaptureMs=99)),audit(dict(sample,firstCaptureMs=176)),
+                    audit(gap=446)):
+            self.assertFalse(row["readyReceipt"],row)
+            self.assertNotIn("pcSettle",row)
 
     def test_088_backdrop_requires_pc_ultimate_and_binding_to_both_inputs(self):
         def case(mutate=lambda p:None, **overrides):

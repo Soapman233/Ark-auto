@@ -212,7 +212,7 @@ def _input_checks(proof, steps, starts, began, deadline):
 
 
 def _native_ready(actions, done, starts, device, first, last, click, proof, *, deadline=None,
-                  strict_timeline=False, check_click_window=False, require_dispatch=False):
+                  strict_timeline=False, check_click_window=False, require_dispatch=False, check_settle=False):
     """Pair Maa actions with completed nodes of a single task in this Ready interval."""
     steps = sorted((event for event in actions if first-.05 <= event[0] <= last+.05),
                    key=lambda event: (event[0], event[1]["action_id"]))
@@ -269,6 +269,19 @@ def _native_ready(actions, done, starts, device, first, last, click, proof, *, d
         # Native lifecycle timestamps share the same millisecond clock. A
         # prompt may restart the node timeout, never the original HUD budget.
         pressed = began_at["Battle.ClickReady"]
+        if check_settle and device == "pc":
+            from desktop_pc_settle import DELAY_MS, valid as valid_settle
+            initial = DELAY_MS
+            if "pcSettle" in proof:
+                if not valid_settle(proof["pcSettle"]):
+                    return None
+                initial = proof["pcSettle"]["firstCaptureMs"]
+            # The first controller capture precedes ReadyOnce. Both HUD
+            # reads follow it, and must fit before the native button press.
+            if (not positive(proof.get("hudGapMs"))
+                    or initial > round((began_at["Battle.ReadyOnce"]-first)*1000)+50
+                    or initial+proof["hudGapMs"] > round((pressed-first)*1000)+50):
+                return None
         # Both HUD checks started inside this request, before the native
         # click. The worker and Maa log clocks have a 50 ms tolerance.
         if "hudGapMs" in proof and (not positive(proof["hudGapMs"])
@@ -2467,7 +2480,8 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
            require_identity=False, style_id=None, native_ready=None, strict_ready=False, strict_shop=False,
            strict_timeline=False, check_click_window=False, check_origin=False, require_verified_at=False,
            strict_move_clock=False, require_dispatch=False, move_deadline=None, withdrawal_times=None,
-           allow_bond_guard=False, strict_core=False, allow_backdrop=False, require_gap=False):
+           allow_bond_guard=False, strict_core=False, allow_backdrop=False, require_gap=False,
+           check_settle=False):
     errors = set()
     rows = [r for r in records if r.get("round") == rnd]
     if not _facing_evidence(rows):
@@ -2492,6 +2506,10 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
     verified = (positive(proof.get("round")) and proof["round"] == rnd and proof.get("signal") in READY_SIGNALS
                 and positive(proof.get("clicks")) and proof["clicks"] == 1 and type(proof.get("confirmedPrompt")) is bool)
     blurred = "promptSource" in proof or "promptGapMs" in proof
+    if "pcSettle" in proof and (not check_settle or not native_ready or native_ready[3]!="pc"
+            or not require_gap or not strict_ready or not require_dispatch):
+        verified = False
+        errors.add("readySequence")
     if blurred and (not allow_backdrop or not native_ready or mode!="mode_multi_abyss"
                     or not require_identity or not strict_ready or not require_dispatch):
         verified = False
@@ -2652,7 +2670,7 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
             task = _native_ready(*native_ready, ready_start, at, matched[0], proof,
                                  deadline=ready_start+before if strict_ready else None,
                                  strict_timeline=strict_timeline, check_click_window=check_click_window,
-                                 require_dispatch=require_dispatch)
+                                 require_dispatch=require_dispatch, check_settle=check_settle)
             if task is not None and strict_timeline:
                 from desktop_round_order import ready_order_ok
                 if not ready_order_ok(records, rnd, start, native_ready[2], task):
@@ -2678,6 +2696,7 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
                 **({k: proof[k] for k in ("modeId", "hudSeconds", "clickBudgetMs")}
                    if require_identity and success else {}),
                 **(dict(hudGapMs=proof["hudGapMs"]) if require_gap and success else {}),
+                **(dict(pcSettle=proof["pcSettle"]) if "pcSettle" in proof and success else {}),
                 readySource=result.get("reason") if recovered else row.get("decisionSource") or cmd,
                 coreProtected=bool(guarded and not errors),
                 candidateChanges=len(changes),
@@ -3154,6 +3173,7 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
                      allow_bond_guard=release >= (0, 8, 2), strict_core=release >= (0, 8, 5),
                      allow_backdrop=release >= (0, 8, 8),
                      require_gap=release >= (0, 9, 2),
+                     check_settle=release >= (0, 9, 3),
                      strict_ready=release >= (0, 6, 1), strict_shop=release >= (0, 6, 2),
                      strict_timeline=strict_timeline, check_click_window=release >= (0, 6, 3),
                      check_origin=strict_origin, require_verified_at=release >= (0, 7, 1),

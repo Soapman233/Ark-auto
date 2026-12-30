@@ -112,11 +112,35 @@ public partial class Shell
             return prefix+"未取得两张独立且一致的整备画面。本次未拖动手牌或请求就绪，请核对在场人数和倒计时。";
         if(!Number(row,"unverifiedReady",out var count)||count!=1)return unclear;
         return (input,stage) switch {
-            ("not_sent","aborted" or "before_task")=>prefix+"的就绪流程在点击前中止。请核对游戏中的回合、倒计时和就绪状态。",
+            ("not_sent","aborted" or "before_task")=>prefix+"的就绪流程在点击前中止。请核对当前回合、倒计时和就绪状态，勿重复点击。",
             ("sent","click")=>prefix+"已发出就绪点击，结果未确认。请检查确认框和战斗画面，勿重复点击。",
             ("sent","confirm")=>prefix+"已发出就绪和确认点击，结果未确认。请核对战斗画面，勿重复点击。",
             _=>unclear
         };
+    }
+    // A rejected HUD can accompany a successful native click. Only the bound
+    // five-field interruption describes input. Error text supplies context.
+    static string JointContext(string message)=>message switch {
+        "两次整备倒计时与识别间隔不符，未提交就绪，请核对当前画面"=>"两次整备倒计时与识别间隔不符。",
+        "整备倒计时回退，未提交就绪"=>"整备倒计时回退。",
+        "多人就绪回执超时，未能核实本轮就绪，不重复提交"=>"就绪回执超时。",
+        "检测到正在观战，请手动点「返回战场」回到本人整备页后重新读取。"=>"检测到观战画面，队友的就绪状态不能代表本人。",
+        "检测到本轮已就绪，未继续接管，请核对游戏画面"=>"画面出现「取消准备」，请勿取消就绪。",
+        "断线重连超时，未识别到对局画面"=>"断线重连超时，请等待连接恢复。",
+        "多人等待画面未核实，已停止接管，请检查本轮就绪状态" or
+        "本轮没有已核实的多人就绪回执，未进入战斗等待"=>"等待战斗时未核实本人本轮就绪状态。",
+        _=>""
+    };
+    static string JointInterruption(JsonObject row)
+    {
+        var context=JointContext(ReportText(row,"message"));
+        var input=ReadyInterruption(row);
+        if(input.Length>0)return context+input;
+        if(context.Length>0)return context+"请核对本人回合和就绪状态，勿重复点击。";
+        return row["unverifiedReady"] is JsonValue n&&n.TryGetValue<int>(out var count)&&count>0&&
+               !row.ContainsKey("tacticProgress")&&!TacticError(ReportText(row,"message"))&&
+               PreparationError(ReportText(row,"message"))==""
+            ?"本局有未确认的就绪记录。请核对当前回合和就绪状态，勿重复点击。":"";
     }
     static string PreparationError(string message)=>message switch {
         "未能核实当前刷新价格、余额或时限，已停止刷新，请核对商店"=>
@@ -233,17 +257,18 @@ public partial class Shell
             return ("待核对","结算回执与本次任务无法核对。"+review,false);
         if((state=="stopped"||s["stopReason"]!=null)&&!MatchesRun(s,session,device,mode,version,buildId))
             return ("待核对","无法核实本次任务的停止回执。"+review,false);
-        if(!stopping&&state=="error"&&s["stopReason"]==null&&mode=="joint"&&MatchesRun(s,session,device,mode,version,buildId)&&
-           ReadyInterruption(s) is {Length:>0} readyNotice)
-            return ("请接手",readyNotice,false);
-        if(state is ("error" or "stopped")&&mode=="joint"&&s.ContainsKey("tacticProgress")){
+        var jointExit=state is ("error" or "stopped")&&mode=="joint";
+        var tactic=jointExit&&s.ContainsKey("tacticProgress")&&!s.ContainsKey("readyInterruption");
+        var ready=jointExit&&!tactic?JointInterruption(s):"";
+        if(tactic||ready.Length>0){
             if(!MatchesRun(s,session,device,mode,version,buildId))
                 return ("待核对","无法核实本次任务的回执。"+review,false);
-            var advice=TacticProgressAdvice(s);
-            if(!stopping&&state=="error"&&s["stopReason"]==null)return ("战术待核对",advice,false);
+            var advice=tactic?JointContext(reason)+TacticProgressAdvice(s):ready;
+            if(!stopping&&state=="error"&&s["stopReason"]==null)
+                return (ready.Length>0?"请接手":"战术待核对",advice,false);
             var detail=state=="error"&&s["stopReason"]==null
                 ?"控制进程已退出，未收到停止回执。":StopDetails(s);
-            if(reason.Length>0&&!RequestedStop(reason))detail+="\n"+reason;
+            if(reason.Length>0&&!RequestedStop(reason)&&JointContext(reason)=="")detail+="\n"+reason;
             if(stop.Length>0&&stop!=reason)detail+="\n"+stop;
             return ("已停止",detail+"\n"+advice,false);
         }
@@ -383,7 +408,8 @@ public partial class Shell
             Buttons();
             var message=ReportText(status,"message");
             if(!notice.Settle){
-                if(!supply&&notice.Label!="待核对"&&ReportText(status,"state")=="error"&&message.Length>0)
+                if(!supply&&notice.Label!="待核对"&&ReportText(status,"state")=="error"&&message.Length>0&&
+                    (runMode!="joint"||JointContext(message)==""))
                     Log("错误详情　"+message,"warn");
                 ShowHandoff(notice.Label,notice.Advice,supply);
                 if(allowSample)await TryHandoffSample(status);

@@ -648,6 +648,8 @@ class DesktopLive(PrepLink):
             self.tasker.screen_recognizers.desktop_dispatch_required = True
             if self.guard.pc:
                 self.tasker.screen_recognizers.desktop_pc_controller = self.controller
+                import desktop_pc_settle
+                desktop_pc_settle.install(self)
             import desktop_joint
             import desktop_read_timing
             self.report.doc["scanBudget"] = desktop_joint.install(self.tasker.screen_recognizers.resource)
@@ -898,6 +900,9 @@ class DesktopLive(PrepLink):
                 sample = getattr(self, "_failed_ready_hud", None)
                 if sample is not None and sample[0] is failure:
                     row["rejectedHud"] = dict(sample[1])
+                settle = getattr(self, "_failed_ready_settle", None)
+                if settle is not None:
+                    row["rejectedPcSettle"] = dict(settle)
         if desktop_phase_watch.is_break(row):
             if row.get("decision") != "stop":
                 self._supply_attached = None
@@ -997,6 +1002,7 @@ class DesktopLive(PrepLink):
         from desktop_ready_failure import Attempt
         self._ready_failure = None
         self._failed_ready_hud = None
+        self._failed_ready_settle = None
         trace = session.desktop_ready_trace = Attempt(key[0], expected, mode)
         try:
             result = super().flow(action, screen_tasks=screen_tasks, **kw)
@@ -1044,6 +1050,8 @@ class DesktopLive(PrepLink):
                 self._ready_failure = trace.failure()
                 if trace.hud is not None:
                     self._failed_ready_hud = self._ready_failure, trace.hud
+                if trace.settle is not None:
+                    self._failed_ready_settle = dict(trace.settle)
             raise
         finally:
             session.desktop_ready_trace = None
@@ -1054,6 +1062,7 @@ class DesktopLive(PrepLink):
     def ready_battle(self, replay_state, *, screen_tasks=None):
         self._ready_failure = None
         self._failed_ready_hud = None
+        self._failed_ready_settle = None
         self.guard.check()
         if self.a.multi:
             # Model "end" and a repeated move can reach Ready without the

@@ -13,6 +13,7 @@ SUITES = {
     "drag_geometry": ["DragGeometry"],
     "ready_failure": ["ReadyFailureTests"],
     "shop_preview": ["ShopPreviewTests"],
+    "pc_settle": ["SettleTests"],
     "ready_dispatch": ["DispatchTests","NativeReadyStatusTests","ReadyNoticeTests","HudGapTests"],
     "clock": ["PcAttachTests"],
     "facing_scan": ["FacingScope"],
@@ -126,6 +127,7 @@ SUITES = {
         "test_066_rotated_native_input_identity_and_damage",
         "test_064_input_floor_recomputed_from_the_effective_deadline",
         "test_088_backdrop_requires_pc_ultimate_and_binding_to_both_inputs",
+        "test_093_ready_pc_delay_and_capture_must_fit",
         "test_completed_status_cannot_hold_failed_ready_messages",
         "test_065_scan_applied_is_boolean_or_absent",
         "test_065_recovery_cannot_lend_a_sale_to_another_round",
@@ -190,7 +192,7 @@ def main():
               "test_ark_spectator_review"]
     suite = unittest.defaultTestLoader.loadTestsFromNames(names)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 698)
+    return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun < 708)
 
 
 if __name__ == "__main__":

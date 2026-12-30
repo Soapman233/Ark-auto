@@ -514,6 +514,23 @@ def build():
              '标准模拟同一页的第 3 和第 5 格都能出现伪装服。队友回合里，第 1 和第 4 格被取走，'
              '不能据此推断本人已选或装备已入库。标注时保留格号和前后状态，另查本人轮次、选中、确认与装备栏变化。'
              '五段终极录像中加密筛查 26573 帧标题，仍缺标准模拟本人完整回执。',supply_turn)
+    low_cash=ROOT/'runs/desktop/assessment093/core/review.json'
+    if low_cash.is_file():
+        assert checksum(low_cash)=='ec11340812bb148fbc804ab1c31dc83a568faf4bef2dc664b1dd8848d7bedfae'
+        result=get(low_cash)
+        assert result['offline'] and not result['deviceInputs'] and not result['unseen']
+        assert (result['independentOpenings'],result['formedOpenings'],result['fullRuns'])==(6,1,21)
+        sales=result['sales']
+        assert len(sales)==8 and sum(t['immediate'] for t in sales)==5
+        assert sum(any(place=='board' for _,place in t['later']) for t in sales)==3
+        assert sum(t['sellType']=='sell+award' and t['name']=='伊桑' for t in sales)==2
+        other=result['otherFive']
+        assert [(other[a]['win'],other[a]['hidden']) for a in ('original','end')]==[(3,0),(2,1)]
+        fact('多人 四人终极 二本谢叙 低金 买牌 反售 伊桑 温蒂 补位',
+             '六个旧开局中，满编后首次买入非目标干员且仅余 0 至 2 金的 8 笔交易，有 5 笔下一步就卖出，'
+             '另外 3 张后来上场。两次卖伊桑还拿到另一张牌。先查奖励和实际补位，不能只按余钱拦买。'
+             '五个未成型开局改为遇此条件直接结束整备，主线通关从 3 次降到 2 次，隐藏胜从 0 次增至 1 次。'
+             '样本重复使用，暂不改线上策略。',low_cash)
     lessons=[]
     skills={s['id'] for s in ops['skills']}
     for s in ops['skills']:

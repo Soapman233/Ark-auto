@@ -808,6 +808,7 @@ def _install_ready(flow, guard):
         nested_marker = None
         dispatch = None
         diagnostic = None
+        settle = None
         if joint:
             import desktop_ready
             import desktop_ready_dispatch as inputs
@@ -851,6 +852,10 @@ def _install_ready(flow, guard):
         def before_input(floor):
             nonlocal deadline
             guard()
+            if settle is not None:
+                if dispatch is not None and dispatch.presses:
+                    settle.consumed = True
+                settle.check(session)
             if recheck is not None:
                 current = recheck()
                 if current is not None:
@@ -913,6 +918,10 @@ def _install_ready(flow, guard):
                                                   mode=mode, waiting=waiting, limit=limit, clock=panel_clock)
                     if joint:
                         before_input(_MIN_READY)
+                        # This verified panel close is itself an input. Later
+                        # steps still require both fresh Ready observations.
+                        if settle is not None:
+                            settle.consumed = True
                     closed.add(name)
                     closed_at = perf_counter()
                     return (0, 0, 1, 1)
@@ -1100,6 +1109,11 @@ def _install_ready(flow, guard):
         nav.analyze = check
         try:
             if joint:
+                if entry == "Battle.ReadyBattle" and diagnostic is not None:
+                    import desktop_pc_settle
+                    settle = desktop_pc_settle.prepare(session, options, expected, mode)
+                    if settle is not None:
+                        diagnostic.settle = settle.data
                 with inputs.watch(tasker, lambda: before_input(3), perf_counter) as dispatch:
                     if diagnostic is not None:
                         diagnostic.dispatch = dispatch
@@ -1127,6 +1141,12 @@ def _install_ready(flow, guard):
                 receipt = desktop_ready.receipt(flow, result, proof, expected)
                 if dispatch is not None:
                     dispatch.finish(result, receipt)
+                if settle is not None:
+                    if dispatch is None or not dispatch.presses:
+                        raise RuntimeError("无法核实本次就绪输入")
+                    settle.consumed = True
+                    settle.check(session)
+                    receipt["pcSettle"] = dict(settle.data)
                 check_terminal()
                 if prompt_gap is not None:
                     if receipt.get("confirmedPrompt") is not True or len(receipt.get("inputChecks", ())) != 2:
@@ -1136,6 +1156,8 @@ def _install_ready(flow, guard):
                 session.desktop_ready_proof = receipt
             return result
         finally:
+            if settle is not None:
+                settle.close()
             nav.analyze = analyze
 
     run._desktop_round_guard = True

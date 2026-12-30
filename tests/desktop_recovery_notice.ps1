@@ -206,6 +206,70 @@ $members.Add(@'
         const string swap="已发送手势，未核实同回合手牌移出、目标干员及场上人数";
         const string blocked="已阻止重复点选未确认的商店卡牌";
         const string popup="Purchase confirmation did not open for engine slot 2; no confirmation sent";
+        const string clock="两次整备倒计时与识别间隔不符，未提交就绪，请核对当前画面";
+        const string spectator="检测到正在观战，请手动点「返回战场」回到本人整备页后重新读取。";
+        const string timeout="多人就绪回执超时，未能核实本轮就绪，不重复提交";
+        const string focus="游戏窗口已失焦或变更，已停止";
+        foreach(string device in new[]{"pc","adb"}){
+            JsonObject Failure(string reason,string input,string stage){
+                var row=SupplyRow("error",reason,false,device);
+                row["round"]=9;row["modeId"]="mode_multi_abyss";row["unverifiedReady"]=1;
+                row["readyInterruption"]=new JsonObject{["game"]=1,["round"]=9,["mode"]="mode_multi_abyss",
+                    ["input"]=input,["stage"]=stage};
+                return row;
+            }
+            foreach(var (key,reason,why) in new[]{
+                ("clock",clock,"识别间隔不符"),("rise","整备倒计时回退，未提交就绪","倒计时回退"),
+                ("spectator",spectator,"观战画面"),("timeout",timeout,"就绪回执超时"),
+                ("reconnect","断线重连超时，未识别到对局画面","等待连接恢复"),
+                ("cancel","检测到本轮已就绪，未继续接管，请核对游戏画面","取消准备"),
+                ("waiting","本轮没有已核实的多人就绪回执，未进入战斗等待","未核实本人")}){
+                var context=SupplyRow("error",reason,false,device);
+                var ui=SupplyWindow(device);
+                ui.Tick(context);
+                var history=HistoryNotice(HistoryRow(context));
+                Check(device+"/"+key+"/no-proof",!ui.running&&ui.lamp=="请接手"&&ui.Desc.Text.Contains(why)&&
+                    history.Contains(why)&&history.Contains("勿重复点击")&&!ui.Desc.Text.Contains("重新接管")&&
+                    !ui.entries.Any(a=>a.Contains("手动点")||a.Contains("已发出")||a.Contains("点击前中止"))&&
+                    !history.Contains("手动点")&&ui.control.samples==0&&ui.closes==0);
+            }
+            foreach(var (key,reason,input,stage,why) in new[]{
+                ("aborted",clock,"not_sent","aborted","点击前中止"),
+                ("sent",timeout,"sent","click","已发出就绪点击，结果未确认"),
+                ("confirmed",timeout,"sent","confirm","已发出就绪和确认点击，结果未确认"),
+                ("conflict",clock,"sent","click","已发出就绪点击，结果未确认"),
+                ("observer",spectator,"not_sent","aborted","点击前中止"),
+                ("unknown",timeout,"unknown","action_started","就绪输入和回合结果待核对")}){
+                foreach(var stop in new[]{"error","requested","focus","unconfirmed"}){
+                    var row=Failure(reason,input,stage);
+                    if(stop is "requested" or "focus"){
+                        row["state"]="stopped";
+                        row["message"]=stop=="requested"?stopped:focus;
+                    }
+                    var r=RecoveryNotice(row,stop=="unconfirmed",sessionId,device,"joint",Program.Version,Program.BuildId(packageRoot));
+                    var history=HistoryNotice(HistoryRow(row));
+                    Check(device+"/"+key+"/"+stop,!r.Settle&&r.Label==(stop=="error"?"请接手":"已停止")&&
+                        r.Advice.Contains(why)&&history.Contains(why)&&r.Advice.Contains("勿重复点击")&&
+                        !r.Advice.Contains("重新接管")&&!history.Contains("手动点")&&
+                        (stop!="focus"||r.Advice.Contains(focus)&&history.Contains(focus))&&
+                        (stop!="unconfirmed"||r.Advice.Contains("未收到停止回执"))&&
+                        (input!="sent"||!r.Advice.Contains("未提交")&&!history.Contains("未提交")));
+                }
+            }
+            foreach(var key in new[]{"foreign","active","unverified","exitUnconfirmed","missing","extra","time-only"}){
+                var row=Failure(timeout,"sent","click");
+                var sample=new JsonObject{["hudSeconds"]=new JsonArray(83,20),["hudGapMs"]=250};
+                if(key=="foreign")row["session"]="other";
+                if(key is "active" or "unverified" or "exitUnconfirmed")row[key]=true;
+                if(key=="extra")row["readyInterruption"]!["rejectedHud"]=sample;
+                if(key is "missing" or "time-only"){row.Remove("readyInterruption");row["message"]="未知异常";}
+                if(key=="time-only")row["rejectedHud"]=sample;
+                var r=RecoveryNotice(row,false,sessionId,device,"joint",Program.Version,Program.BuildId(packageRoot));
+                Check(device+"/guard/"+key,!r.Settle&&!r.Advice.Contains("已发出")&&!r.Advice.Contains("点击前中止")&&
+                    !r.Advice.Contains("重新接管")&&!r.Advice.Contains("83")&&
+                    (key!="active"||r.Advice.Length==0));
+            }
+        }
         foreach(var (input,stage,tip) in new[]{
             ("not_sent","aborted","点击前中止"), ("not_sent","before_task","点击前中止"),
             ("sent","click","已发出就绪点击"), ("sent","confirm","已发出就绪和确认点击"),

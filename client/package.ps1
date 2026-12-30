@@ -108,7 +108,7 @@ function Add-EngineBundle {
                        'desktop_economy.py','desktop_hand_guard.py','desktop_fastview.py','desktop_portrait.py','desktop_funds.py','desktop_shop.py','desktop_shop_gate.py','desktop_reward.py',
                        'desktop_capture.py','desktop_supply_capture.py','desktop_supply_review.py','desktop_supply_scene.py',
                        'desktop_core_guard.py','desktop_final_guard.py','desktop_recovery.py','desktop_spectator.py','desktop_stop_channel.py','desktop_policy_receipt.py','desktop_solo_perf.py',
-                       'desktop_joint.py','desktop_briefing.py','desktop_terrain.py','desktop_roster.py','desktop_ready.py',
+                       'desktop_joint.py','desktop_briefing.py','desktop_terrain.py','desktop_roster.py','desktop_ready.py','desktop_pc_settle.py',
                        'desktop_facing.py','desktop_read_timing.py','desktop_board_evidence.py',
                        'desktop_shop_recovery.py','desktop_rescan_budget.py','desktop_shop_audit.py',
                        'desktop_ready_dispatch.py','desktop_ready_failure.py','desktop_round_order.py','desktop_obstruction.py','desktop_task_stop.py',

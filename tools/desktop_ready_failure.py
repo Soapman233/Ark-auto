@@ -21,6 +21,7 @@ class Attempt:
         self.entered = self.started = False
         self.result = self.dispatch = None
         self.hud = None
+        self.settle = None
         self.invalid = False
 
     def enter(self, rnd, mode):

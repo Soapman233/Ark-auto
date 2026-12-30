@@ -419,9 +419,15 @@ public partial class Shell
         }
         if(prefix.Length==0&&ReportText(record,"mode")=="joint"){
             if(state=="unknown")return "未收到结束回执。请核对本局记录，勿按旧提示操作。";
+            if(state is ("error" or "stopped")&&JointInterruption(record) is {Length:>0} readyNotice){
+                if(record["active"]!=null&&!Exited(record)||ReportFlag(record,"exitUnconfirmed"))
+                    return "历史就绪记录待核对，勿按旧提示操作。";
+                var stopped=state=="stopped"||record["stopReason"]!=null?StopDetails(record)+"\n":"";
+                if(state=="stopped"&&message.Length>0&&!RequestedStop(message)&&JointContext(message)=="")
+                    stopped+=message+"\n";
+                return "历史就绪记录 · "+stopped+readyNotice;
+            }
             if(PlainStop(record))return StopDetails(record);
-            if(state=="error"&&record["stopReason"]==null&&ReadyInterruption(record) is {Length:>0} readyNotice)
-                return "历史就绪记录 · "+readyNotice;
             if(state=="error"&&record["stopReason"]==null&&PreparationError(message) is {Length:>0} warning)
                 return warning;
         }
