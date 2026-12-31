@@ -1,5 +1,6 @@
 """Offline callbacks, no controller or third-party dependencies required."""
 from contextlib import contextmanager
+from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 APP = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", ROOT)).resolve()
 sys.path.insert(0, str(APP/"tools"))
 import desktop_rack_layout as rack
+import desktop_rack_pc as blue
+from desktop_clock import PrepClock
 import desktop_task_stop as stop
 
 
@@ -38,7 +41,8 @@ class Rack(unittest.TestCase):
         self.reader = NS(slots={"equipment": {"centersByView": {"shopExpanded": rack.CENTERS}}})
         cmd = dict(name="equip", itemUid=20, targetUid=2)
         self.live = NS(reader=self.reader, tasker=NS(screen_recognizers=self.session),
-                       req=dict(mode="joint"), state=NS(round=9, holdings_round=9, dirty_areas=[]),
+                       req=dict(mode="joint"), state=NS(round=9, clock_round=9, holdings_round=9, dirty_areas=[]),
+                       clock=PrepClock(), prep_deadline=Mock(return_value=rack.time.perf_counter()+60),
                        gd=NS(boss_round=14, hidden_round=15), command=cmd,
                        row=dict(command=cmd, decision="prep", round=9), facts={},
                        guard=Mock(), model_state={"self": dict(deployField="normal")})
@@ -147,6 +151,104 @@ class Rack(unittest.TestCase):
                 self.assertIsNone(self.call("ArkEquipmentRead", "before"))
         self.callback.analyze.assert_not_called()
 
+    def test_unknown_phase_requires_pc_abyss_owner_and_clear_button(self):
+        self.shop.shop_reward_phase.return_value = None
+        self.live.req["device"] = "pc"
+        self.live.guard.pc = True
+        self.live.state.mode_id = self.reader.mode_id_hint = "mode_multi_abyss"
+        self.frame.image.shape = (720, 1280, 3)
+        self.frame.image.dtype.name = "uint8"
+        self.frame.text = Mock(return_value="冻结")
+        def reason():
+            return rack._reason(self.live, self.callback, False, self.frame)
+        with patch.object(blue, "_button", return_value=True) as button, \
+                patch.object(blue, "_blocked", return_value=False) as blocked:
+            self.assertIsNone(reason())
+            self.frame.text.assert_called_once_with("Shop.FreezeText", min_score=.90)
+            self.shop.shop_reward_phase.return_value = True
+            self.assertEqual(reason(), "shop")
+            self.shop.shop_reward_phase.return_value = None
+            for obj, name, value in ((button, "return_value", False), (blocked, "return_value", True),
+                                     (self.frame.text, "return_value", "解冻"), (self.live.guard, "pc", False),
+                                     (self.reader, "mode_id_hint", ""), (self.live.state, "mode_id", "other"),
+                                     (self.live.state, "pending_equipment_reward", {})):
+                with self.subTest(name=name, value=value), patch.object(obj, name, value, create=True):
+                    self.assertEqual(reason(), "shop")
+                button.return_value, blocked.return_value = True, False
+                self.frame.text.return_value = "冻结"
+                self.assertIsNone(reason())
+            with patch.dict(self.live.req, device="adb"):
+                self.assertEqual(reason(), "shop")
+            for key in ("rewardVisible", "rewardPending", "equipmentReward", "levelPreview"):
+                with patch.dict(self.live.facts, {key: True}):
+                    self.assertEqual(reason(), "shop")
+            self.hits.add("Multi.Spectating")
+            self.assertEqual(reason(), "spectator")
+            self.hits.clear()
+            self.assertEqual(reason(), "obstructed")
+
+    if find_spec("numpy") is not None:  # Included in the shipped offline runtime.
+        def test_blue_keys_and_overflow_pixels(self):
+            import numpy as np
+            a = np.zeros((720, 1280, 3), dtype=np.uint8)
+            a[467:490, 1054:1066] = (112, 42, 20)
+            for x in (1015, 1034):
+                for y in (464, 480):
+                    a[y:y+8, x:x+8] = (247, 199, 44)
+            self.assertFalse(blue._button(a))
+            for x in (1065, 1200):
+                a[513:521, x-3:x+3] = 221
+            self.assertTrue(blue._button(a))
+            a[508:533, 430:455] = (18, 25, 148)
+            self.assertFalse(blue._blocked(a))
+            a[508:533, 430:852] = (18, 25, 148)
+            self.assertTrue(blue._blocked(a))
+            a[467:490, 1054:1066] = (114, 114, 114)
+            self.assertFalse(blue._button(a))
+
+    def test_deadline_cannot_be_extended_or_recovered_by_retry(self):
+        with patch.object(rack.time, "perf_counter", return_value=100), rack.monitor(self.live):
+            for deadline in (None, True, float("nan"), float("inf"), 99, 112):
+                self.live.prep_deadline.return_value = deadline
+                with self.assertRaisesRegex(RuntimeError, "deadline"), self.session.bind("ArkEquip", self.callback):
+                    self.live.prep_deadline.return_value = 160
+                    self.assertIsNone(self.call("ArkEquip", "before"))
+                    self.assertIsNone(self.call("ArkEquip", "before"))
+            with patch.object(self.live, "clock", None), self.assertRaisesRegex(RuntimeError, "deadline"), \
+                    self.session.bind("ArkEquip", self.callback):
+                self.assertIsNone(self.call("ArkEquip", "before"))
+            self.callback.analyze.assert_not_called()
+            self.live.prep_deadline.return_value = 112.01
+            with self.session.bind("ArkEquip", self.callback):
+                self.assertEqual(self.call("ArkEquip", "before"), "native")
+
+    def test_slow_callback_cannot_press_or_strand_a_held_item(self):
+        self.live.prep_deadline.return_value = 160
+        with patch.object(rack.time, "perf_counter") as now, rack.monitor(self.live):
+            for name, release in (("ArkEquip", "handHighlight"), ("ArkEquipmentRead", "name")):
+                now.return_value = 100
+                def stall(*args):
+                    now.return_value = 158
+                    return "native"
+                self.callback.analyze.side_effect = stall
+                with self.assertRaisesRegex(RuntimeError, "deadline"), self.session.bind(name, self.callback):
+                    if name == "ArkEquipmentRead":
+                        rack.options(self.session, "EquipmentRead.ScanSlot", overrides("EquipmentRead"))
+                    self.assertIsNone(self.call(name, "before"))
+                    self.assertEqual(self.call(name, release), "native")
+
+    def test_earlier_deadline_changed_round_or_stop_denies_press(self):
+        self.live.prep_deadline.return_value = 160
+        state = self.live.state
+        with patch.object(rack.time, "perf_counter", return_value=100), rack.monitor(self.live):
+            for target, key, value in ((self.live.prep_deadline, "return_value", 105), (state, "game", 2),
+                                       (state, "clock_round", 7), (state, "round", 10),
+                                       (self.live, "stop_event", NS(is_set=lambda: True))):
+                with self.assertRaisesRegex(RuntimeError, "deadline"), self.session.bind("ArkEquip", self.callback):
+                    with patch.object(target, key, value, create=True):
+                        self.assertIsNone(self.call("ArkEquip", "before"))
+        self.callback.analyze.assert_not_called()
+
     def test_reject_empty_source_or_stale_round_and_callback_error(self):
         self.rows[0]["occupied"] = False
         for hud, why in ((None, "hud"), ((8, 3), "hud"), ((9, 3), "empty")):
@@ -197,6 +299,49 @@ class Rack(unittest.TestCase):
                 self.assertEqual(self.call("ArkEquipmentRead", "empty"), "native")
         self.live.guard.check.assert_called_once()
 
+    def hand_config(self):
+        views = {"drag": [[100+i*100, 609] for i in range(10)],
+                 "shopExpanded": [[180+i*80, 482] for i in range(10)]}
+        self.reader.slots["hand"] = {"centersByView": views}
+        piece = NS(uid=2, id="operator", kind="chess")
+        self.live.track = NS(hand=[None]*9+[piece])
+        self.live._equipment = NS(target=dict(area="hand", idx=9, piece=piece), piece=piece,
+                                  rnd=9, slot=0, name="lens")
+        return {**overrides(), "Equip.Hover": {"target": views["drag"][9]},
+                "Equip.HoverExpandedHand": {"target": views["shopExpanded"][9]}}
+
+    def test_verify_recipient_before_lift_not_by_drag_color(self):
+        config = self.hand_config()
+        good = dict(screenSlot=9, status="occupied", source="bench", id="operator",
+                    candidateIds=["operator"], confidence=.98)
+        with rack.monitor(self.live), patch("desktop_bench.source_slot") as read:
+            for bad in (None, dict(status="empty"), dict(screenSlot=7), dict(id="other"),
+                        dict(candidateIds=["operator", "other"]), dict(confidence=.79)):
+                read.return_value = None if bad is None else {**good, **bad}
+                with self.assertRaisesRegex(RuntimeError, "recipient"), self.session.bind("ArkEquip", self.callback):
+                    rack.options(self.session, "Equip.Hand", config)
+                    self.assertIsNone(self.call("ArkEquip", "before"))
+            read.return_value = good
+            with self.assertRaisesRegex(RuntimeError, "recipient"), self.session.bind("ArkEquip", self.callback):
+                rack.options(self.session, "Equip.Hand", config)
+                piece = self.live.track.hand[9]
+                self.live.track.hand[9] = None
+                self.assertIsNone(self.call("ArkEquip", "before"))
+                self.live.track.hand[9] = piece
+            self.callback.analyze.assert_not_called()
+            with self.session.bind("ArkEquip", self.callback):
+                rack.options(self.session, "Equip.Hand", config)
+                self.assertEqual(self.call("ArkEquip", "before"), "native")
+                read.assert_called_with(self.reader, self.frame.image, 9, view="shopExpanded")
+
+    def test_inconsistent_hand_positions_cannot_start_task(self):
+        config = self.hand_config()
+        with rack.monitor(self.live), self.session.bind("ArkEquip", self.callback):
+            for target in (None, [740, 482], [900, 482.0], [0, 0]):
+                config["Equip.HoverExpandedHand"]["target"] = target
+                with self.assertRaises(RuntimeError):
+                    rack.options(self.session, "Equip.Hand", config)
+
     def test_only_bound_rack_tasks_receive_local_abort(self):
         runner = NS(_run=lambda port, name, cfg: cfg)
         stop._install(runner, self.live.guard)
@@ -208,7 +353,7 @@ class Rack(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 run("Equip.Destroy", config)
             with self.session.bind("ArkEquip", self.callback):
-                for name in ("Equip.Hand", "Equip.Board", "Equip.Destroy"):
+                for name in ("Equip.Board", "Equip.Destroy"):
                     task = run(name, config)
                     self.assertEqual(task["Desktop.RackBlocked"]["action"], "DoNothing")
                     self.assertEqual(task["Scene.RackAccess"]["next"], ["[Anchor]Scene.Command", "Desktop.RackBlocked"])

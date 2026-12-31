@@ -2,6 +2,8 @@
 from contextlib import contextmanager
 from functools import lru_cache
 import json
+from math import isfinite
+import time
 
 CENTERS = ((522, 402), (602, 402), (680, 402), (758, 402), (834, 402))
 ERROR = "装备栏位置或内容无法核实，已停止本次操作，请手动检查"
@@ -30,6 +32,41 @@ def intercept(live, *, boss, deployed, can_ready):
     return True
 
 
+def _hand_index(reader, override):
+    """Both native hover positions must refer to the same calibrated hand cell."""
+    views = reader.slots["hand"]["centersByView"]
+    index = None
+    for node, view in (("Equip.Hover", "drag"), ("Equip.HoverExpandedHand", "shopExpanded")):
+        target = override.get(node, {}).get("target")
+        centers = views[view]
+        if (not isinstance(target, list) or len(target) != 2 or any(type(x) is not int for x in target)
+                or len(centers) != 10 or centers.count(target) != 1):
+            raise RuntimeError(ERROR)
+        slot = centers.index(target)
+        if index is not None and slot != index:
+            raise RuntimeError(ERROR)
+        index = slot
+    return index
+
+
+def _recipient(live, probe, slot, image):
+    # During a drag the cyan rack can illuminate several empty hand ROIs.
+    # Check the actual recipient on the unobstructed shop before TouchDown.
+    from desktop_bench import source_slot
+    from desktop_shop_hand import _matches
+    equip = getattr(live, "_equipment", None)
+    if (equip is None or equip.rnd != live.state.round or equip.slot != probe.item_slot
+            or equip.name != probe.item_name or equip.target.get("area") != "hand"
+            or type(equip.target.get("idx")) is not int or equip.target["idx"] != slot):
+        return False
+    piece = equip.piece
+    if (piece is None or equip.target.get("piece") is not piece or len(live.track.hand) != 10
+            or live.track.hand[slot] is not piece or piece.kind != "chess"
+            or type(piece.uid) is not int or piece.uid <= 0 or not isinstance(piece.id, str) or not piece.id):
+        return False
+    return _matches(source_slot(live.reader, image, slot, view="shopExpanded"), slot, piece.id)
+
+
 def options(session, entry, override):
     """Limit navigation to this one task. Never close a panel to reach a rack."""
     slot = entry == "EquipmentRead.ScanSlot"
@@ -52,6 +89,8 @@ def options(session, entry, override):
         if (not slot or expected is not None) and (type(expected) is not int or index != expected):
             raise RuntimeError(ERROR)
         current.index = index
+        if entry == "Equip.Hand":
+            current.hand_slot = _hand_index(current.live.reader, override)
     # A successful DoNothing terminal fails the native Pick/Release receipt.
     # Its only purpose is to stop polling on this frame, before any TouchDown.
     abort = "Desktop.RackBlocked"
@@ -150,8 +189,11 @@ def _reason(live, probe, reading, frame):
             or frame.hit("Equip.DragHint")):
         return "obstructed"
     from harness.screen.read import shop_reward_phase
-    if shop_reward_phase(frame) is not False:
-        return "shop"
+    phase = shop_reward_phase(frame)
+    if phase is not False:
+        from desktop_rack_pc import ordinary
+        if phase is not None or not ordinary(live, frame):
+            return "shop"
     from desktop_recovery import _own_hud
     if frame.hit("Multi.Spectating") or frame.hit("Screen.ReturnToDecision"):
         return "spectator"
@@ -178,11 +220,43 @@ def _reason(live, probe, reading, frame):
     return None
 
 
+def _round_key(state):
+    return (getattr(state, "game", None), getattr(state, "mode_id", None),
+            getattr(state, "stage_id", None), state.round)
+
+
+def _deadline(live):
+    state = live.state
+    if (getattr(live, "clock", None) is None or type(state.round) is not int or state.round <= 0
+            or type(getattr(state, "clock_round", None)) is not int or state.clock_round != state.round):
+        return None
+    bound = live.prep_deadline()
+    return bound if type(bound) in (float, int) and isfinite(bound) else None
+
+
 class _Checked:
     def __init__(self, live, probe, reading):
         self.live, self.probe, self.reading = live, probe, reading
         self.denied = None
         self.index = None
+        self.hand_slot = None
+        self.round_key = _round_key(live.state)
+        self.deadline = _deadline(live)
+
+    def _may_press(self):
+        """Keep the original ceiling across native retries and clock corrections."""
+        live = self.live
+        stop = getattr(live, "stop_event", None)
+        if (self.deadline is None or _round_key(live.state) != self.round_key
+                or (stop is not None and stop.is_set())):
+            return False
+        current = _deadline(live)
+        if current is None:
+            return False
+        self.deadline = min(self.deadline, current)
+        # Leader rounds are excluded by _reason. Do not advance reserve()
+        # or teach the clock about a second, fictitious decision.
+        return self.deadline - time.perf_counter() > live.clock.layout_reserve(0, boss=False)
 
     def analyze(self, context, argv):
         from harness.screen.native import Frame
@@ -204,7 +278,13 @@ class _Checked:
                 return None
             else:
                 self.live.guard.check()
+                if kind == "before" and not self._may_press():
+                    self.denied = "deadline"
+                    return None
                 self.denied = _reason(self.live, self.probe, self.reading, Frame(context, argv.image))
+                if (not self.denied and self.hand_slot is not None
+                        and not _recipient(self.live, self.probe, self.hand_slot, argv.image)):
+                    self.denied = "recipient"
                 if self.reading and kind == "before" and not self.denied:
                     from harness.screen.equipment_read import empty_rack_slots
                     if self.index is None or self.index in empty_rack_slots(argv.image, self.probe.centers):
@@ -213,6 +293,9 @@ class _Checked:
                 result = self.probe.analyze(context, argv)
                 if result is not None:
                     self.live.guard.check()
+                    if kind == "before" and not self._may_press():
+                        self.denied = "deadline"
+                        return None
                 return result
         except Exception:
             # Never let an exception cross a foreign callback boundary.
