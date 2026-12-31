@@ -11,6 +11,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT",ROOT))/"tools"),str(ROOT/"tests")]
 from test_desktop_shop_debit import Session, Native, PREP, MODE, START, frame, after, match
+from test_desktop_shop_elite import build, complete, engine, hit, readout
 import desktop_shop_debit as debit
 
 
@@ -138,9 +139,7 @@ class HandTests(unittest.TestCase):
             self.assertFalse(audit(rows))
 
     def merged(self):
-        a = Session()
-        prior(a)
-        a.track.merge_chess_sources=lambda op:[NS()]
+        a = build()
         a.buy().io_read(PREP)
         self.assertFalse(audit(a.logs))
         return a
@@ -151,15 +150,8 @@ class HandTests(unittest.TestCase):
         for fn in (a.io_decide,a.io_ready,a.io_refresh,a.io_sell,a.io_move,a.io_buy):
             with self.assertRaises(RuntimeError):
                 fn()
-        def scan(*args,**kwargs):
-            a.state.dirty_areas.clear()
-            a.state.holdings_round=7
-            a.facts={"holdingsApplied":True}
-            return dict(reads=dict(hand="uncertain change in this area"))
-        with patch.object(Native,"refresh_holdings",scan,create=True):
-            result = a.refresh_holdings(a.observed,{})
+        complete(a,readout(hit()))
         debit.require_clear(a)
-        a.log(dict(screen="preparation",round=7,decision="holdings refresh",result=result))
         self.assertTrue(audit(a.logs))
         self.assertFalse(audit(a.logs+[a.logs[-1]]))
         for k,v in dict(purchaseHand="b",reads={},applied=False).items():
@@ -169,10 +161,9 @@ class HandTests(unittest.TestCase):
 
     def test_hidden_queue_full_hand_and_upgrade_require_rescan(self):
         for route in ("uncertain","queue","upgrade"):
-            a = Session()
+            a = build(upgrade=route=="upgrade")
             if route in ("queue","uncertain"):
-                # Hidden duplicates can trigger a merge without a visible copy.
-                a.track.merge_chess_sources=lambda op:[NS(area="temp")]
+                a.track.merge_chess_sources=lambda op:[]
             if route=="queue":
                 a.track._handslot=lambda kind:-1
                 for i in range(10):
@@ -182,11 +173,10 @@ class HandTests(unittest.TestCase):
                 actual=deepcopy(a.model_state)
                 actual["self"]["temp"].append(dict(kind="item",uid=17,id="X"))
                 a.track.to_screen=lambda **kw:actual
-            if route=="upgrade":
-                a.tactic_chess_purchase=lambda op:"A_b"
             a.buy().io_read(PREP)
             proof=a.logs[-1]["result"]["hand"]
-            self.assertEqual(proof,dict(route=route))
+            self.assertEqual(proof["route"],route)
+            self.assertEqual("elite" in proof,route=="upgrade")
             self.assertFalse(audit(a.logs))
             if route!="upgrade":
                 a.log(dict(screen="preparation",round=7,decision="holdings refresh",
@@ -202,13 +192,13 @@ class HandTests(unittest.TestCase):
             if invalid=="time": a.deadline=perf_counter()+5
             if invalid=="round": a.state.round=9
             if invalid=="actions": a.state.actions+=1
-            with patch.object(Native,"refresh_holdings",return_value={"applied":False},create=True) as scan:
+            with engine(a,readout(hit()),applied=False):
                 if invalid=="unapplied":
                     a.refresh_holdings(a.observed,{})
                 else:
                     with self.assertRaises(RuntimeError):
                         a.refresh_holdings(a.observed,{})
-                    scan.assert_not_called()
+                    self.assertEqual(a.commits,0)
                 with self.assertRaises(RuntimeError):
                     a.io_decide()
 

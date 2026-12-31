@@ -3166,7 +3166,8 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
                                       strict=release >= (0, 4, 5)))
     if joint and release >= (0, 10, 4):
         from desktop_shop_debit import audit
-        if not audit(rows, mode_id, end_t, require_hand=release >= (0, 10, 5)):
+        if not audit(rows, mode_id, end_t, require_hand=release >= (0, 10, 5),
+                     require_elite=release >= (0, 10, 6)):
             errors.add("shopDebit")
     if not _scan_evidence(rows, device, mode_id, release >= (0, 4, 4)):
         errors.add("scanClock")

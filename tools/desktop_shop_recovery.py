@@ -848,7 +848,9 @@ class ShopRecovery:
             if ticket is not None:
                 debit.before_scan(self,ticket,s)
             pair=_reserve_pair(self,s,kwargs.get("read_plan"))
-            result=super().refresh_holdings(s,board,**kwargs)
+            from desktop_shop_elite import monitor
+            with monitor(self,ticket):
+                result=super().refresh_holdings(s,board,**kwargs)
             if ticket is not None and result.get("applied") is not False:
                 debit.after_scan(self,ticket,result)
             if pair:

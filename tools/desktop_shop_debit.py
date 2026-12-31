@@ -223,9 +223,11 @@ def _time(value):
     return type(value) in (int,float) and isfinite(value) and value > 0
 
 
-def audit(rows, mode, end, *, require_hand=False):
+def audit(rows, mode, end, *, require_hand=False, require_elite=False):
     """Pair each paid submission with one ordered proof in the same session."""
-    pending = scan = own = None
+    from desktop_shop_elite import valid_receipt
+    require_hand = require_hand or require_elite
+    pending = scan = own = delivered = None
     used = set()
     previous = 0
     for row in rows:
@@ -240,9 +242,11 @@ def audit(rows, mode, end, *, require_hand=False):
                     or result.get("purchaseHand")!=scan["sourceCommandId"]
                     or result.get("applied",True) is not True or "hand" not in _obj(result.get("reads"))):
                 return False
+            if require_elite and not valid_receipt(own,scan,delivered,result):
+                return False
             scan = None
             continue
-        if require_hand and "purchaseHand" in result:
+        if (require_hand and "purchaseHand" in result) or (require_elite and "purchaseElite" in result):
             return False
         if pending is not None:
             if (not _time(t) or t < previous or not _time(end) or t > end
@@ -257,8 +261,11 @@ def audit(rows, mode, end, *, require_hand=False):
                 if require_hand and pending["kind"]=="chess":
                     if not hand.validate(own,pending,result.get("hand")):
                         return False
-                    if result["hand"]["route"]!="bench":
+                    delivered = result["hand"]
+                    if delivered["route"]!="bench":
                         scan = pending
+                    elif require_elite and "elite" in delivered:
+                        return False
                 elif require_hand and "hand" in result:
                     return False
                 pending = None

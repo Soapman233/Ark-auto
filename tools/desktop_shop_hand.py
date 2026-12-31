@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from math import isfinite
 
+import desktop_shop_elite as elite
 from desktop_bench import source_slot
 
 ERROR = "购买后未核实原空格内的新干员，已暂停，请核对手牌和余额"
@@ -33,6 +34,7 @@ class Hand:
     uids: set
     route: str
     prior: tuple
+    gain: object
     empty: bool = False
     uid: int = 0
     last_image: object = None
@@ -52,19 +54,21 @@ def plan(live,order):
         operator = live.tactic_chess_purchase(order["id"]) or order["id"]
         # A merge may consume cards on the board. Queued gains need the native
         # inventory scan and must never be certified from the expected cell.
+        sources = track.merge_chess_sources(operator)
+        gain = elite.plan(live,actual,order,operator,sources)
         if slot<0:
             route = "queue"
         elif any(actual["temp"][5:]):
             # Hidden copies can also participate in merges. The recorded
             # model state only contains the five visible item cells.
             route = "uncertain"
-        elif track.merge_chess_sources(operator):
+        elif sources:
             route = "merge"
         else:
             route = "bench"
         if route=="bench" and operator!=order["id"]:
             route = "upgrade"
-        return Hand(live.reader,track,operator,slot,uids,route,_copies(actual,operator))
+        return Hand(live.reader,track,operator,slot,uids,route,_copies(actual,operator),gain)
     except (KeyError,ValueError,TypeError,AttributeError,IndexError) as exc:
         raise RuntimeError("购买前手牌与本局记录不一致，未提交交易") from exc
 
@@ -128,7 +132,10 @@ def observe(live,ticket):
     if live.reader is not hand.reader or live.track is not hand.track:
         raise RuntimeError(ERROR)
     if hand.route!="bench":
-        return dict(route=hand.route)
+        proof = dict(route=hand.route)
+        if hand.gain:
+            proof["elite"] = dict(hand.gain.target)
+        return proof
     piece = hand.track.hand[hand.slot]
     if (not hand.empty or not hand.uid or piece is None or piece.kind!="chess"
             or piece.id!=hand.operator or piece.uid!=hand.uid):
@@ -164,7 +171,10 @@ def rescan(live,ticket,proof):
     """Leave ambiguous gains to the native dirty-hand route before a policy turn."""
     ticket.hand.last_image = None
     if proof["route"]!="bench":
-        live.mark_holdings_dirty("hand")
+        if ticket.hand.gain and ticket.hand.gain.target["area"]=="board":
+            live.mark_holdings_dirty("board","hand")
+        else:
+            live.mark_holdings_dirty("hand")
         live.save()
         live._debit_scan = ticket
 
@@ -176,6 +186,7 @@ def scanned(live,ticket,result,turn):
             or live.track is not ticket.hand.track or live.reader is not ticket.hand.reader
             or not isinstance(result.get("reads"),dict) or "hand" not in result["reads"]):
         raise RuntimeError(ERROR)
+    elite.finish(live,ticket,result)
     result["purchaseHand"] = ticket.cid
     live._debit_scan = None
 
