@@ -3,11 +3,12 @@
 A submitted click and a local tracking update do not establish a debit. This
 module sends no commands. Operator delivery has a separate visual check.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isfinite
 from time import perf_counter
 
 import desktop_shop_hand as hand
+import desktop_shop_cascade as cascade
 
 VERIFIED = "shop debit verified"
 _PREP = "Screen.ReadPreparation"
@@ -75,6 +76,23 @@ class Pending:
     actions: int
     reward: bool = False
     hand: object = None
+    picks: list = field(default_factory=list)
+
+
+def record_reward(live,row,receipt):
+    p = getattr(live,"_pending_debit",None)
+    if p is None or p.hand is None:
+        return
+    try:
+        item = cascade.pick(row,receipt,p.order,*p.turn[2:5])
+        if (not p.reward or p.turn!=_turn(live.state) or p.clock is not live.clock
+                or p.actions!=live.state.actions or live.track is not p.hand.track
+                or live.reader is not p.hand.reader or item["commandId"]==p.cid
+                or any(r["commandId"]==item["commandId"] for r in p.picks)):
+            raise ValueError("unbound order")
+        p.picks.append(item)
+    except (KeyError,ValueError,TypeError,AttributeError,IndexError) as exc:
+        raise RuntimeError(cascade.ERROR) from exc
 
 
 def require_clear(live):
@@ -203,6 +221,8 @@ def read(live,entry,native):
                              fundsAfter=live.observed["self"]["funds"],sold=True,reads=count,
                              rewardInterposed=p.reward)
                 if p.hand:
+                    if p.picks:
+                        proof["recruits"] = list(p.picks)
                     proof["hand"] = evidence
                     hand.rescan(live,p,evidence)
                 live.log(dict(screen="preparation",round=p.turn[1],decision=VERIFIED,result=proof))
@@ -223,10 +243,12 @@ def _time(value):
     return type(value) in (int,float) and isfinite(value) and value > 0
 
 
-def audit(rows, mode, end, *, require_hand=False, require_elite=False, require_gear=False):
+def audit(rows, mode, end, *, require_hand=False, require_elite=False, require_gear=False, require_cascade=False):
     """Pair each paid submission with one ordered proof in the same session."""
     from desktop_shop_elite import valid_receipt
+    require_gear = require_gear or require_cascade
     require_elite = require_elite or require_gear
+    picks,plan = [],None
     require_hand = require_hand or require_elite
     pending = scan = own = delivered = None
     used = set()
@@ -243,10 +265,20 @@ def audit(rows, mode, end, *, require_hand=False, require_elite=False, require_g
                     or result.get("purchaseHand")!=scan["sourceCommandId"]
                     or result.get("applied",True) is not True or "hand" not in _obj(result.get("reads"))):
                 return False
-            if require_elite and not valid_receipt(own,scan,delivered,result,require_gear=require_gear):
+            if require_cascade:
+                if plan is not None:
+                    if not cascade.valid(plan,result.get("purchaseReturns"),result):
+                        return False
+                    if "rack" in _obj(result.get("purchaseElite")):
+                        return False
+                elif "purchaseReturns" in result:
+                    return False
+            if require_elite and not valid_receipt(own,scan,delivered,result,require_gear=require_gear and plan is None):
                 return False
             scan = None
             continue
+        if require_cascade and "purchaseReturns" in result:
+            return False
         if (require_hand and "purchaseHand" in result) or (require_elite and "purchaseElite" in result):
             return False
         if pending is not None:
@@ -263,7 +295,14 @@ def audit(rows, mode, end, *, require_hand=False, require_elite=False, require_g
                     if not hand.validate(own,pending,result.get("hand")):
                         return False
                     delivered = result["hand"]
-                    if delivered["route"]!="bench":
+                    if require_cascade:
+                        if result.get("recruits",[])!=picks:
+                            return False
+                        try:
+                            plan = cascade.project(own,pending,delivered.get("elite"),picks)
+                        except (ValueError,TypeError,KeyError,AttributeError,IndexError,OSError):
+                            return False
+                    if delivered["route"]!="bench" or plan is not None:
                         scan = pending
                     elif require_elite and "elite" in delivered:
                         return False
@@ -276,8 +315,19 @@ def audit(rows, mode, end, *, require_hand=False, require_elite=False, require_g
                 if not _same(receipt,dict(price=0,round=pending["round"],submitted=True,
                                           fundsBefore=pending["fundsAfter"])):
                     return False
+                if require_cascade and pending["kind"]=="chess":
+                    try:
+                        item = cascade.pick(row,receipt,pending,mode,pending["stageId"],own["bandId"])
+                    except (ValueError,TypeError,KeyError,AttributeError,IndexError):
+                        return False
+                    if item["commandId"] in used:
+                        return False
+                    used.add(item["commandId"])
+                    picks.append(item)
                 pending["rewardInterposed"] = True
                 continue
+            if require_cascade and picks and kind=="holdings refresh":
+                return False
             if kind in ("shop observation warning","holdings refresh") and "command" not in row:
                 continue
             return False
@@ -300,6 +350,7 @@ def audit(rows, mode, end, *, require_hand=False, require_elite=False, require_g
         if q["price"] > 0:
             previous = t
             own = state["self"]
+            picks,plan = [],None
             pending = dict(q,screenSlot=result["screenSlot"],sourceCommandId=cid,modeId=mode,
                            stageId=stage,fundsAfter=q["fundsBefore"]-q["price"],
                            sold=True,rewardInterposed=False)

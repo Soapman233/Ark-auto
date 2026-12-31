@@ -4,6 +4,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[0.10.8 连续免费招募与装备返还](docs/多人免费招募与装备返还-v0.10.8.md) · [回执顺序与合成推演](tools/desktop_shop_cascade.py) · [离线测试](tests/test_desktop_shop_cascade.py)<!-- runs/desktop/assessment112/README.md -->
+
 [0.10.7 联合模拟合成装备返还](docs/多人合成装备返还-v0.10.7.md) · [装备核对](tools/desktop_shop_gear.py) · [回执测试](tests/test_desktop_shop_gear.py)<!-- runs/desktop/assessment111/README.md -->
 
 [0.10.6 联合模拟合成与精锐核对](docs/多人合成与精锐核对-v0.10.6.md) · [盘点保护](tools/desktop_shop_elite.py) · [离线测试](tests/test_desktop_shop_elite.py)<!-- runs/desktop/assessment110/README.md -->

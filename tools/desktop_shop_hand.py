@@ -1,8 +1,10 @@
 """Bind a joint operator purchase to the bench, without reusing the model's prediction."""
+from copy import deepcopy
 from dataclasses import dataclass
 from math import isfinite
 
 import desktop_shop_elite as elite
+import desktop_shop_cascade as cascade
 from desktop_bench import source_slot
 
 ERROR = "购买后未核实原空格内的新干员，已暂停，请核对手牌和余额"
@@ -38,6 +40,8 @@ class Hand:
     empty: bool = False
     uid: int = 0
     last_image: object = None
+    initial: dict = None
+    cascade: object = None
 
 
 def plan(live,order):
@@ -68,7 +72,11 @@ def plan(live,order):
             route = "bench"
         if route=="bench" and operator!=order["id"]:
             route = "upgrade"
-        return Hand(live.reader,track,operator,slot,uids,route,_copies(actual,operator),gain)
+        initial = {key:deepcopy(actual[key]) for key in ("hand","board","temp")}
+        if any((initial[key][:5] if key=="temp" else initial[key])!=state["self"].get(key) for key in ("board","temp")
+               for state in (live.model_state,live.row["state"])):
+            raise ValueError("unbound inventory")
+        return Hand(live.reader,track,operator,slot,uids,route,_copies(actual,operator),gain,initial=initial)
     except (KeyError,ValueError,TypeError,AttributeError,IndexError) as exc:
         raise RuntimeError("购买前手牌与本局记录不一致，未提交交易") from exc
 
@@ -170,8 +178,11 @@ def _confidence(value):
 def rescan(live,ticket,proof):
     """Leave ambiguous gains to the native dirty-hand route before a policy turn."""
     ticket.hand.last_image = None
-    if proof["route"]!="bench":
-        if ticket.hand.gain and ticket.hand.gain.target["area"]=="board":
+    cascade.prepare(live,ticket)
+    if proof["route"]!="bench" or ticket.hand.cascade:
+        if ticket.hand.cascade:
+            live.mark_holdings_dirty("board","hand","temp")
+        elif ticket.hand.gain and ticket.hand.gain.target["area"]=="board":
             live.mark_holdings_dirty("board","hand")
         else:
             live.mark_holdings_dirty("hand")
@@ -188,6 +199,7 @@ def scanned(live,ticket,result,turn):
             or live.track is not ticket.hand.track or live.reader is not ticket.hand.reader
             or not isinstance(result.get("reads"),dict) or "hand" not in result["reads"]):
         raise RuntimeError(ERROR)
+    cascade.finish(ticket,result)
     elite.finish(live,ticket,result)
     result["purchaseHand"] = ticket.cid
     live._debit_scan = None

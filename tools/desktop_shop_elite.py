@@ -7,6 +7,7 @@ from threading import Lock, get_ident
 from time import perf_counter
 
 import desktop_shop_gear as gear
+import desktop_shop_cascade as cascade
 
 ERROR = "合成或升级后未核实精锐数量与普通卡消耗，已暂停，请核对手牌和棋盘"
 _lock = Lock()
@@ -141,7 +142,7 @@ def _window(live,p,seconds):
     from desktop_recovery import _remaining, _ready_reserve
     from desktop_shop_debit import _turn
     left = _remaining(live,live.guard.check)
-    if p.hand.gain.hud_deadline is not None:
+    if p.hand.gain and p.hand.gain.hud_deadline is not None:
         left = min(left,p.hand.gain.hud_deadline-perf_counter())
     deadline = live.prep_deadline()
     if (live._debit_scan is not p or live.track is not p.hand.track or live.reader is not p.hand.reader
@@ -268,7 +269,7 @@ def monitor(live,p):
     Maa may call the two reader methods on a callback thread. Reconciliation
     itself runs synchronously on the owner thread after those callbacks.
     """
-    if p is None or p.hand.gain is None:
+    if p is None or (p.hand.gain is None and p.hand.cascade is None):
         yield
         return
     from harness.screen import holdings, hand
@@ -338,8 +339,8 @@ def monitor(live,p):
             if calls!=1 or target is not track or get_ident()!=owner:
                 raise RuntimeError(ERROR)
             _window(live,p,0)
-            proof = _evidence(p,scan)
-            if gain.collapsed or gain.inspected is not None:
+            proof = _evidence(p,scan) if gain else None
+            if gain and (gain.collapsed or gain.inspected is not None):
                 _restored(live,p)
                 proof["restoredSlot"] = gain.recover_slot
                 # Propagate a shorter HUD deadline only on the session thread.
@@ -347,21 +348,28 @@ def monitor(live,p):
                     now = perf_counter()
                     live.start_prep_timer(p.turn[1],now,max(0,gain.hud_deadline-now))
                     _window(live,p,0)
-            if gain.gear:
+            if p.hand.cascade:
+                returns = cascade.observe(p,scan,_eligible)
+                _window(live,p,0)
+                response = cascade.reconcile(original,target,scan,kwargs,p,returns)
+                if response.get("applied") is True:
+                    p.hand.cascade.proof = returns
+            elif gain.gear:
                 proof["rack"] = gear.observe(gain.gear,scan)
                 _window(live,p,0)
                 response = gear.reconcile(original,target,scan,kwargs,p,proof["rack"])
             else:
                 response = original(target,scan,**kwargs)
-            if response.get("applied") is True:
+            if gain and response.get("applied") is True:
                 gain.proof = proof
             return response
 
-        holdings.set_shop_open = change_view
         holdings.reconcile_holdings = commit
-        holdings.HoldingsRead.io_shop_frame = shop
-        hand.HandRead.consume_hand = bare
-        hand.run_task = task
+        if gain:
+            holdings.set_shop_open = change_view
+            holdings.HoldingsRead.io_shop_frame = shop
+            hand.HandRead.consume_hand = bare
+            hand.run_task = task
         try:
             yield
         finally:
@@ -388,7 +396,7 @@ def finish(live,p,result):
         if (counts[p.order["id"]]!=normal or not _keep(gain.prior[area],counts)
                 or counts[proof["id"]]!=gain.prior[area][proof["id"]]+int(area==proof["area"])):
             raise RuntimeError(ERROR)
-    if gain.gear:
+    if gain.gear and not p.hand.cascade:
         if "temp" not in result["reads"] or result.get("rackSlots") is not None:
             raise RuntimeError(gear.ERROR)
         gear.check_after(gain.gear,proof["rack"],own)

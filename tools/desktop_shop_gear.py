@@ -62,7 +62,10 @@ class Return:
 
 
 def _project(own,base,target,lookup=None):
-    rows = _sources(own,base,target)
+    return project_rows(own,_sources(own,base,target),lookup)
+
+
+def project_rows(own,rows,lookup):
     items = [item for p in rows for item in p.get("items",[])]
     if not items:
         return None
@@ -156,18 +159,28 @@ def reconcile(original,track,scan,kwargs,ticket,seen):
         raise RuntimeError(ERROR) from exc
     if current!=gain.gear:
         raise RuntimeError(ERROR)
+    return checked_commit(original,track,scan,kwargs,lambda own:check_after(gain.gear,seen,own))
+
+
+def checked_commit(original,track,scan,kwargs,check):
     # Only this uncommon route needs rollback if the native assignment loses
     # a different operator's gear. Share the immutable catalog.
     saved = deepcopy(vars(track),{id(track.gd):track.gd})
     try:
         result = original(track,scan,**kwargs)
         if result.get("applied") is True:
-            check_after(gain.gear,seen,track.to_screen(include_overflow=True)["self"])
+            check(track.to_screen(include_overflow=True)["self"])
         return result
     except Exception:
         vars(track).clear()
         vars(track).update(saved)
         raise
+
+
+def valid_rack(pending,seen):
+    return (isinstance(seen,list) and len(seen)==5
+            and all(x is None or isinstance(x,str) and x for x in seen)
+            and Counter(x for x in seen if x)==pending.expected)
 
 
 def valid(own,base,target,proof,result):
@@ -177,8 +190,6 @@ def valid(own,base,target,proof,result):
             return "rack" not in proof
         seen = proof.get("rack")
         return ("temp" in result["reads"] and result.get("rackSlots") is None
-                and isinstance(seen,list) and len(seen)==5
-                and all(x is None or isinstance(x,str) and x for x in seen)
-                and Counter(x for x in seen if x)==pending.expected)
+                and valid_rack(pending,seen))
     except (KeyError,ValueError,TypeError,AttributeError,IndexError,OSError):
         return False

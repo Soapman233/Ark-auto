@@ -203,7 +203,7 @@ def main():
     names = [f"test_desktop_{module}.{case}" for module, cases in SUITES.items() for case in cases]
     names += ["test_alpha_challenger", "test_alpha_tempo", "test_alpha_joint_series", "test_alpha040_distill",
               "test_alpha040_lineups", "test_alpha040_explore", "test_alpha040_credit", "test_alpha040_paired_review",
-              "test_desktop_shop_orders", "test_desktop_shop_debit", "test_desktop_shop_hand", "test_desktop_shop_elite", "test_desktop_shop_gear", "test_desktop_end_guard",
+              "test_desktop_shop_orders", "test_desktop_shop_debit", "test_desktop_shop_hand", "test_desktop_shop_elite", "test_desktop_shop_gear", "test_desktop_shop_cascade", "test_desktop_end_guard",
               "test_ladder_recovery.RecoveryTests.test_capacity_stop_requires_exact_input_free_trace",
               "test_ladder_recovery.RecoveryTests.test_full_banner_recovery_is_bounded_and_never_marks_a_receipt",
               "test_desktop_shop_audit.ShopAuditTests.test_full_notice_requires_its_own_passive_stop",

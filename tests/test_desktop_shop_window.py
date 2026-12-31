@@ -71,7 +71,9 @@ class Worker(PrepLink, Port):
         self.row["state"] = self.model_state
         self.track = NS(deployed_chess_count=lambda:7)
         if name == "buy":
-            self.model_state["self"].update(hand=[None]*10,temp=[None]*5)
+            pieces = [dict(kind="chess",id=f"unit{i}",uid=i+1,items=[],row=9,col=i)
+                      for i in range(self.model_state["self"]["deployCount"])]
+            self.model_state["self"].update(hand=[None]*10,temp=[None]*5,board=pieces)
             self.track.to_screen = lambda **kw:self.model_state
             self.track._handslot = lambda kind:9
             self.track.merge_chess_sources = lambda op:[]

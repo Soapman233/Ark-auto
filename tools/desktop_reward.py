@@ -116,6 +116,8 @@ def submit_joint(live, key, identity):
                 or any(type(receipt.get(k)) is not type(v) or receipt[k] != v for k, v in expected.items())
                 or not bound()):
             raise RuntimeError("免费招募缺少同一张卡的提交回执，已停止接管")
+        from desktop_shop_debit import record_reward
+        record_reward(live,row,receipt)
         if "board" in live.state.dirty_areas or not live.record_gain(action, model, expected["id"]):
             live.mark_holdings_dirty(*areas)
         live.reader.reward_kind_hint = None
