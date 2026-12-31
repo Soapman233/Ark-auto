@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", ROOT)).resolve()
@@ -112,10 +113,15 @@ class ShopAuditTests(unittest.TestCase):
             self.assertIn("shopRecoveryNative",self.check_run(rows,events))
         del rows[2]["result"]["operatorFull"]
         self.assertIn("shopRecoveryNative",self.check_run(rows,events))
-        for paid in (False,True):
-            rows,events=fixture(paid=paid)
-            rows[2]["result"]["operatorFull"]=True
-            self.assertIn("shopRecoveryNative",self.check_run(rows,events))
+        # The public test has no ArkHarness calibration. Supply the single
+        # fixture slot so both the mapping and the actual trace are checked.
+        slot = dict(engineIndex=3,screenIndex=4,kind="chess",center=[1013,617])
+        with patch("desktop_shop_audit._slots",return_value={"layouts":{"3":[slot]}}):
+            for paid in (False,True):
+                rows,events=fixture(paid=paid)
+                self.assertFalse(self.check_run(rows,events))
+                rows[2]["result"]["operatorFull"]=True
+                self.assertEqual(self.check_run(rows,events),{"shopRecoveryNative"})
 
     def test_legacy_skips_new_fields_and_unknown_new_reason_rejected(self):
         rows,events=fixture()
