@@ -88,6 +88,27 @@ class ClockTests(unittest.TestCase):
                               ("61", dict(clockWarning="unreadable")), ("", dict(clockWarning="unreadable"))):
             self.assertEqual(probe.pc_clock_reading(NS(text=Mock(return_value=raw)), mode, 1), expected)
 
+    def test_conflict_at_either_earlier_view_prevents_fallback(self):
+        def read(text, score):
+            row = NS(text=text, score=score, box=[0,0,6,3])
+            return NS(name=clock.NODE, algorithm="OCR", hit=True, best_result=row,
+                      filtered_results=[row], all_results=[row])
+
+        frame = NS(image=None, context=None)
+        reader = Mock()
+        crop = NS(shape=(3,6,3))
+        with patch.dict(sys.modules, {"harness.screen.native": NS(Frame=reader)}), \
+                patch.object(clock, "_crops", return_value=[crop]*3):
+            for first, second, accepted, calls in (
+                    (read("4", .30), read("94", .99), False, 1),
+                    (read("34", .99), read("94", .99), False, 1),
+                    (read("94", .94), read("4", .94), False, 2),
+                    (read("94", .94), read("94", .94), True, 3)):
+                reader.reset_mock()
+                reader.return_value.node.side_effect = [first, second, read("94", .95)]
+                self.assertIs(clock._confirmed(frame, 94), accepted)
+                self.assertEqual(reader.return_value.node.call_count, calls)
+
 
 def replay():
     kit = APP / ".runtime/ark-full/ArkHarness"
@@ -166,6 +187,14 @@ def replay():
         for prefix, t, value in (("444",439,"56"), ("444",1814,"108"), ("442",185,""),
                                  ("444",683,""), ("442",385,""), ("444",580,"")):
             expect(f"{prefix}-{t}", load(prefix,t), value)
+        for prefix, t, value in (("442",1392,"97"), ("444",685,"90"), ("444",1212,"99"),
+                                 ("444",1217,"94"), ("444",2278,"177"),
+                                 ("444",485,""), ("444",494,""), ("444",770,"")):
+            expect(f"{prefix}-{t}", load(prefix,t), value)
+        for t in (446,991,1613):
+            image = load("444",t)
+            assert clock._transition(image)
+            expect(f"transition-444-{t}", image, "")
         for name, prefix, t, rect in (
                 ("Screen.EnemyPanel", "442", 281, (728,64,1132,430)),
                 ("Battle.ReadyPrompt", "441", 506, (100,210,1280,505)),

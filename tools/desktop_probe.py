@@ -314,6 +314,9 @@ def recognize(image, pc, *, check_clock=False):
     from desktop_text import probe_ocr
     with probe_ocr(tasker):
         reader = Reader(CATALOG, slots)
+    if pc:
+        import desktop_pc_stage
+        desktop_pc_stage.install(reader)
 
     class Inspect(CustomRecognition):
         result, error = None, None

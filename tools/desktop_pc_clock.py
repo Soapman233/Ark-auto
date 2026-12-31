@@ -98,8 +98,24 @@ def _ocr_grid():
     return np.rint(59+x*.25+y).astype(int), np.rint(1184+x-.2*y).astype(int)
 
 
+@lru_cache(maxsize=1)
+def _contrast_grid():
+    # Align the slanted strokes, with a narrow margin on either side.
+    import numpy as np
+    y, x = np.mgrid[:60, :112] / 2
+    y -= 15
+    x -= 28
+    return np.rint(59+x*.25+y).astype(int), np.rint(1184+x-.3*y).astype(int)
+
+
 def _crops(image):
     import numpy as np
+    # A translucent white overlay can leave only faint strokes in the
+    # upper half of a digit. Stretch that range on every frame, independently
+    # of the shape prediction. A conflicting filtered digit still stops here.
+    light = image[_contrast_grid()][:, :, 1].astype("int16")
+    contrast = np.clip(250 - (236-light)*12, 0, 250).astype("uint8")
+    yield np.repeat(np.pad(contrast, 2, constant_values=250)[:, :, None], 3, axis=2)
     green = image[_ocr_grid()][:,:,1]
     yield np.repeat(np.pad(green,1,constant_values=245)[:,:,None],3,axis=2)
     b,g,_ = image[_grid()].astype("int16").transpose(2,0,1)
@@ -135,6 +151,26 @@ def _confirmed(frame, expected):
     return False
 
 
+def _transition(image):
+    # A fading operator panel can retain a faint cyan HP line. Require a
+    # long stripe with a blue excess over the pixels both above and below.
+    b, _, r = image[321:350, 90:310].astype("int16").transpose(2, 0, 1)
+    blue = b-r
+    line = blue[8:-8]
+    if ((line > 30) & (line-blue[:-16] > 20) & (line-blue[16:] > 20)).sum(1).max() >= 120:
+        return True
+    # The translucent bond panel darkens the inside of both vertical edges.
+    left, right = image[146:465, [287, 993], 1].astype("int16").T
+    if ((left-image[146:465, 291, 1] > 15).sum() >= 160
+            and (right-image[146:465, 989, 1] > 15).sum() >= 160):
+        return True
+    # During a move, both the shop toggle and the teammate borders can dim.
+    if (image[662:684, 1154:1233].min(2) > 120).sum() >= 50:
+        return False
+    return not any((image[t:t+4, 20:85].min(2) > 165).sum(1).max() >= 29
+                   for y in (160, 236, 312, 388) for t in (y-1, y+62))
+
+
 def supplement(frame):
     """Return a digit string or abstain. Never carry seconds across captures."""
     try:
@@ -144,7 +180,7 @@ def supplement(frame):
         if not (_badge(image) and _missing(frame) and _uncovered(image)):
             return ""
         seconds = _match(features(image), _model())
-        if (seconds is None or not _confirmed(frame, seconds) or is_spectator(frame)
+        if (seconds is None or not _confirmed(frame, seconds) or _transition(image) or is_spectator(frame)
                 or frame.node(TITLE).hit is not False
                 or frame.node("Screen.OperatorDetailsVisible").hit is not False
                 or not _label(frame, "Rest.Text", "休息一下")

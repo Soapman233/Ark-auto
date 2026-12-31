@@ -97,11 +97,12 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 > [!WARNING]
 > **Avoid public matchmaking.** Automation can put your account at risk and affect teammates. Supply picks still require manual input.
 
-| Check | Status for the 0.9.9 test build |
+| Check | Status for the 0.10.0 test build |
 | --- | --- |
 | [AlphaArk 0.4.0](docs/AlphaArk-0.4.0-v0.9.7.md) | Across 100 multiplayer positions, warm decision latency at P95 fell from 48 to 12 ms. Median working set grew by 180 MiB. With three fixed model teammates, both versions cleared 32/32 simulated hidden bosses. |
 | [PC replay tests](docs/多人回合识别与手牌出售-v0.9.6.md) | In 72 offline cases, the new round check blocked all 24 false Ready confirmations seen in the previous build. It also rejected two valid round 2 cases with heavy compression. |
-| [PC timer checks](docs/PC联合倒计时-v0.9.9.md) | The fallback read 119 of 222 unobstructed blue clocks in a separate recording. All 119 readings matched the labels. Another two readings came from transitions. Verification adds latency. |
+| [PC takeover](docs/PC联合地图与同帧核对-v0.10.0.md) | In 41 replay cases, 10 passed the initial map, commander and clock checks, up from 4. Startup time can still consume the remaining budget. |
+| [PC timer checks](docs/PC联合地图与同帧核对-v0.10.0.md) | The fallback read 206 of 222 unobstructed blue timers in the same regression set, up from 119. All 206 matched the labels. It abstained on 70 obstructed frames. |
 | [Training study](docs/AlphaArk训练与追赶实验.md) | On 128 paired simulations, the fine-tuned seat without teammate snapshots cleared 124 hidden bosses. The original cleared 118 without snapshots and 123 with them. The lead remains inconclusive. |
 | [Live multiplayer](RELEASING.md) | **0 of 3** consecutive runs verified. Each run must go from round one to results without intervention and pass human review. All three must use the same build, device type, and mode. |
 

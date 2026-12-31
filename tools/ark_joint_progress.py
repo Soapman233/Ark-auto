@@ -174,6 +174,15 @@ def assess(folder, version, build=None, *, check_entry=False):
                           for r in data if not r.get("accepted")])
 
 
+def _joint_number(version):
+    # Development series use a two-digit minor followed by a single
+    # patch digit. 0.9.9 -> 099, 0.10.0 -> 100. Do not alias 1.0.0.
+    match = re.fullmatch(r"0\.(0|[1-9][0-9]*)\.([0-9])", version)
+    if not match:
+        raise ValueError("Unknown joint build series")
+    return match[1].zfill(2) + match[2]
+
+
 def collect():
     command = (ROOT/"启动卫戍助手.cmd").read_bytes()
     release = re.search(rb"ArkAuto-Joint([0-9]+)-Alliance13-win-x64\.exe",command)
@@ -185,8 +194,7 @@ def collect():
     if (summary["passed"] is not True or summary["offline"] is not True or summary["verifiedLive"] is not False
             or type(summary["deviceInputs"]) is not int or summary["deviceInputs"] != 0
             or summary["exe"]!=release[0].decode("ascii")
-            or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", summary["version"])
-            or summary["version"].replace(".", "") != release[1].decode("ascii")
+            or _joint_number(summary["version"]) != release[1].decode("ascii")
             or any(smoke[k] is not True for k in ("passed","engine","native"))):
         raise ValueError("Unverified build")
     with (ROOT/"dist"/summary["exe"]).open("rb") as stream:

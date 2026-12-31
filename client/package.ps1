@@ -2,6 +2,7 @@
 # training task is started. Repack from a fresh staging area on every build.
 #   .\client\package.ps1
 #   .\client\package.ps1 -WithEngine   # folder + ZIP + self-extracting WinExe
+#   .\client\package.ps1 -WithEngine -Squad 10 -Phase valid -Name ArkAuto-Joint100-Alliance13-win-x64
 #   .\client\package.ps1 -WithEngine -Squad 4 -Phase valid -Name ArkAuto-Lab033-win-x64
 #   .\client\package.ps1 -FrameworkDependent -Name ArkAuto-Small-win-x64
 [CmdletBinding()]
@@ -18,6 +19,10 @@ Set-StrictMode -Version Latest
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $root = (Get-Item -LiteralPath "$PSScriptRoot\..").FullName
 $labData = Join-Path $root 'client\data'
+if ($Name -match '^ArkAuto-Joint[0-9]+-Alliance13-win-x64$' -and
+    (-not $WithEngine -or $Squad -ne '10' -or $Phase -ne 'valid')) {
+    throw 'The Alliance13 joint build requires -WithEngine -Squad 10 -Phase valid.'
+}
 if ($PSBoundParameters.ContainsKey('Squad')) {
     if (-not $WithEngine) { throw 'The offline scorer requires -WithEngine.' }
     if (-not $PSBoundParameters.ContainsKey('Name')) { $Name = 'ArkAuto-Lab033-win-x64' }
@@ -132,7 +137,7 @@ function Add-EngineBundle {
                        'desktop_economy.py','desktop_hand_guard.py','desktop_fastview.py','desktop_portrait.py','desktop_funds.py','desktop_shop.py','desktop_shop_gate.py','desktop_reward.py',
                        'desktop_capture.py','desktop_supply_capture.py','desktop_supply_review.py','desktop_supply_scene.py',
                        'desktop_core_guard.py','desktop_final_guard.py','desktop_recovery.py','desktop_spectator.py','desktop_stop_channel.py','desktop_policy_receipt.py','desktop_solo_perf.py',
-                       'desktop_joint.py','desktop_briefing.py','desktop_terrain.py','desktop_roster.py','desktop_ready.py','desktop_pc_settle.py','desktop_pc_timer.py','desktop_pc_clock.py','desktop_round_read.py',
+                       'desktop_joint.py','desktop_briefing.py','desktop_terrain.py','desktop_roster.py','desktop_ready.py','desktop_pc_settle.py','desktop_pc_timer.py','desktop_pc_clock.py','desktop_pc_stage.py','desktop_round_read.py',
                        'desktop_facing.py','desktop_read_timing.py','desktop_board_evidence.py',
                        'desktop_shop_recovery.py','desktop_rescan_budget.py','desktop_shop_audit.py',
                        'desktop_ready_dispatch.py','desktop_ready_failure.py','desktop_round_order.py','desktop_obstruction.py','desktop_task_stop.py',

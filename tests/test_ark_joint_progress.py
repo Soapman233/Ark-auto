@@ -7,7 +7,7 @@ import sys
 import json
 from hashlib import sha256
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
-from ark_joint_progress import series, assess, collect
+from ark_joint_progress import series, assess, collect, _joint_number
 
 
 def match(n, **extras):
@@ -20,6 +20,13 @@ def match(n, **extras):
 
 
 class JointProgress(unittest.TestCase):
+    def test_joint_100_is_minor_ten_and_cannot_be_reused_by_one_point_zero(self):
+        for version, number in (("0.9.9", "099"), ("0.10.0", "100"), ("0.10.1", "101")):
+            self.assertEqual(_joint_number(version), number)
+        for bad in ("1.0.0", "0.1.00", "0.010.0", "0.10", "v0.10.0"):
+            with self.assertRaises(ValueError):
+                _joint_number(bad)
+
     def test_ready_details_cover_only_last_consecutive_games(self):
         games=[match(n) for n in range(1,5)]
         for game in games:

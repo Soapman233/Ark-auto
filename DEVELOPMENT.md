@@ -4,6 +4,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[0.10.0 接管地图与倒计时](docs/PC联合地图与同帧核对-v0.10.0.md) · [PC 地形与身份复核](tools/desktop_pc_stage.py) · [回放验证](tests/test_desktop_pc_stage.py)<!-- runs/desktop/assessment100/README.md -->
+
 [0.9.9 联合模拟倒计时](docs/PC联合倒计时-v0.9.9.md) · [复奏席蒸馏与配对实验](docs/AlphaArk训练与追赶实验.md) · [动作头微调](tools/alpha040_distill.py) · [同局配对验证](tools/alpha040_pair.py)<!-- runs/desktop/assessment099/README.md -->
 
 [0.9.8 计时牌与等待复核](docs/多人计时牌与等待复核-v0.9.8.md) · [AlphaArk 训练与追赶实验](docs/AlphaArk训练与追赶实验.md) · [四席训练数据校验](tools/alpha040_rollout.py)<!-- runs/desktop/assessment098/README.md -->

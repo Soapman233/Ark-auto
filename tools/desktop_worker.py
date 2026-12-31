@@ -580,10 +580,21 @@ class DesktopLive(PrepLink):
             self._pc_attach_hud(entry)
         return super().io_shop_entry(entry)
 
+    def _read_checked(self, screen_tasks, entry):
+        # ReadScreen, ReadRoster and the first post-attach shop run on
+        # separate captures. Never trust a previous portrait or stage hint.
+        if self._pc_probe_deadline is not None and (
+                entry == "Screen.ReadPreparation" and self._pc_attach_clock is not None or
+                entry in ("ReadScreen", "Screen.ReadRoster") and self.facts.get("start") == "attach"):
+            from desktop_pc_stage import verify_identity
+            with verify_identity(self.reader, self.req):
+                return super().read_observation(screen_tasks=screen_tasks, entry=entry)
+        return super().read_observation(screen_tasks=screen_tasks, entry=entry)
+
     def read_observation(self, *, screen_tasks=None, entry="ReadScreen"):
         if self._pc_attach_clock is not None and entry == "Screen.ReadPreparation":
             self._pc_attach_hud()
-            observed = super().read_observation(screen_tasks=screen_tasks, entry=entry)
+            observed = self._read_checked(screen_tasks, entry)
             self._pc_attach_hud()
             match = observed["match"]
             self._check_pc_attach_clock(match.get("round"))
@@ -592,9 +603,10 @@ class DesktopLive(PrepLink):
                     or observed["self"].get("canReady") is not True):
                 raise RuntimeError("PC 接管后的商店与本局整备画面不一致，未更新阵容")
             self._pc_attach_clock = None
+            self._pc_probe_deadline = None
             return observed
         if self.reverse is None or entry!="Screen.ReadPreparation":
-            return super().read_observation(screen_tasks=screen_tasks,entry=entry)
+            return self._read_checked(screen_tasks, entry)
         self.reverse.free_view=self.reverse.paid_view=None
         with desktop_reverse.fresh_price(self.reader) as free:
             observed=super().read_observation(screen_tasks=screen_tasks,entry=entry)
@@ -649,7 +661,9 @@ class DesktopLive(PrepLink):
             if self.guard.pc:
                 self.tasker.screen_recognizers.desktop_pc_controller = self.controller
                 import desktop_pc_settle
+                import desktop_pc_stage
                 import desktop_pc_timer
+                self.report.doc["pcStageGuard"] = desktop_pc_stage.install(self.reader)
                 self.report.doc["pcTimerGuard"] = desktop_pc_timer.install(self.tasker.screen_recognizers.resource)
                 desktop_pc_settle.install(self)
             import desktop_joint
@@ -838,6 +852,7 @@ class DesktopLive(PrepLink):
                     and isinstance(link, tuple) and len(link) in (4, 5)
                     and type(link[0]) is int and type(link[2]) is int and link[:3] == (game, mode, rnd)):
                 self._pc_attach_clock = None
+                self._pc_probe_deadline = None
             else:
                 self._check_pc_attach_clock(rnd)
         if self.clock is not None and remaining is not None:

@@ -284,6 +284,33 @@ class PcAttachTests(unittest.TestCase):
                 self.assertEqual((app.armed, app.state.clock_round, app.prep_deadline()), ([1], 1, 110))
                 app.opened.assert_not_called()
 
+    def test_pc_identity_is_checked_on_three_reads_and_released_only_on_success(self):
+        app = self.attached()
+        app._pc_probe_deadline = 110
+        app.reader, app.facts, app.reverse = object(), {"start":"attach"}, None
+        with patch("desktop_pc_stage.verify_identity") as verify:
+            for i, entry in enumerate(("ReadScreen", "Screen.ReadRoster"), 1):
+                app.read_observation(entry=entry)
+                self.assertEqual(verify.call_count, i)
+                verify.assert_called_with(app.reader, app.req)
+                self.assertEqual(verify.return_value.__exit__.call_count, i)
+            app.facts["start"] = "current"
+            app.read_observation()
+            self.assertEqual(verify.call_count, 2)
+            verify.return_value.__enter__.side_effect = ValueError("地图不符")
+            with self.assertRaisesRegex(ValueError, "地图不符"):
+                app.read_observation(entry="Screen.ReadPreparation")
+            self.assertEqual(app.reader_mock.call_count, 3)
+            self.assertEqual(app._pc_probe_deadline, 110)
+            self.assertIsNotNone(app._pc_attach_clock)
+            verify.return_value.__enter__.side_effect = None
+            app.read_observation(entry="Screen.ReadPreparation")
+            self.assertIsNone(app._pc_probe_deadline)
+            self.assertIsNone(app._pc_attach_clock)
+            self.assertEqual(app.prep_deadline(), 110)
+            app.read_observation(entry="Screen.ReadPreparation")
+            self.assertEqual(verify.call_count, 4)
+
     def test_conflicting_first_shop_fails_before_apply(self):
         for key, change in (("match", dict(round=2)), ("match", dict(round=True)), ("match", dict(round=1.0)),
                             ("match", dict(round=None)), ("match", dict(stageId="other")),
