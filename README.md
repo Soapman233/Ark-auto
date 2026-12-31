@@ -103,7 +103,7 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 | [PC replay tests](docs/多人回合识别与手牌出售-v0.9.6.md) | In 72 offline cases, the new round check blocked all 24 false Ready confirmations seen in the previous build. It also rejected two valid round 2 cases with heavy compression. |
 | [PC takeover](docs/PC联合地图与同帧核对-v0.10.0.md) | In 41 replay cases, 10 passed the initial map, commander and clock checks, up from 4. Startup time can still consume the remaining budget. |
 | [PC timer checks](docs/PC联合地图与同帧核对-v0.10.0.md) | The fallback read 206 of 222 unobstructed blue timers in the same regression set, up from 119. All 206 matched the labels. It abstained on 70 obstructed frames. |
-| [Training study](docs/AlphaArk训练与追赶实验.md) | On 128 paired simulations, the fine-tuned seat without teammate snapshots cleared 124 hidden bosses. The original cleared 118 without snapshots and 123 with them. The lead remains inconclusive. |
+| [Training study](docs/AlphaArk训练与追赶实验.md) | The second candidate cleared 125 of 128 simulated hidden bosses. The original cleared 124 without teammate snapshots and 122 with them. The differences remain inconclusive. One placement fallback failed the acceptance check. |
 | [Live multiplayer](RELEASING.md) | **0 of 3** consecutive runs verified. Each run must go from round one to results without intervention and pass human review. All three must use the same build, device type, and mode. |
 
 If a log says a click was sent but the result is unknown, return to your own board and check your status before clicking again.
