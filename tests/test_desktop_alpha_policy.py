@@ -151,7 +151,9 @@ def prediction(worker, sc, catalog, name, device, enabled, model, path):
     result = instance.row["alphaArk"]
     assert result["ok"] and result["count"] > 1 and math.isfinite(result["value"])
     assert 0 <= result["probability"] <= 1
-    assert instance.command == decode(result["action"], data["state"]["self"])[1]
+    from test_desktop_squad import check_command
+    decoded = decode(result["action"], data["state"]["self"])[1]
+    check_command(instance, data, decoded)
     detail, preview = result.get("squad10"), result.get("alliance13")
     assert not (detail and preview)
     if not enabled:
@@ -173,7 +175,7 @@ def prediction(worker, sc, catalog, name, device, enabled, model, path):
     return dict(case=name, device=device, enabled=enabled, inputSha256=request_hash,
                 mode=req["modeId"], phase=data["kw"]["phase"], count=result["count"],
                 value=result["value"], probability=result["probability"], action=result["action"],
-                command=instance.command, squadAccepted=bool(detail and detail["accepted"]),
+                proposedCommand=decoded, command=instance.command, squadAccepted=bool(detail and detail["accepted"]),
                 alliancePreview=bool(preview))
 
 
@@ -303,7 +305,8 @@ def replay():
         assert all(a[k] == b[k] for k in ("case", "device", "enabled", "inputSha256", "count"))
         assert not math.isclose(a["value"], b["value"], abs_tol=1e-6)
         if a["case"] == "court-protect-yes" and a["enabled"]:
-            assert (a["command"]["name"], b["command"]["name"]) == ("sell", "equip")
+            assert (a["proposedCommand"]["name"], b["proposedCommand"]["name"]) == ("sell", "equip")
+            assert (a["command"]["name"], b["command"]["name"]) == ("sell", "ready")
     current = list(zip(versions[NEW]["records"], versions[LATEST]["records"], strict=True))
     for a, b in current:
         assert all(a[k] == b[k] for k in ("case","device","enabled","inputSha256","count"))

@@ -39,6 +39,7 @@ import desktop_squad
 import desktop_final_guard
 import desktop_reverse
 import desktop_shop_debit
+import desktop_rack_layout
 from desktop_probe import find_adb, local_token
 from desktop_core_guard import protect_core, observe_core_guard
 from desktop_prep_link import PrepLink
@@ -692,7 +693,8 @@ class DesktopLive(PrepLink):
         if desktop_briefing.requested(self.req):
             desktop_briefing.wait_for_briefing(self)
         try:
-            return super().run(1, **kw)
+            with desktop_rack_layout.monitor(self):
+                return super().run(1, **kw)
         finally:
             if self.a.multi:
                 from desktop_ready_dispatch import drain
@@ -1211,6 +1213,9 @@ class DesktopLive(PrepLink):
                 return
             force_ready = ((guarded is not None or seconds <= reserve) and deployed and can_ready
                            and self.command["name"] != "ready")
+        if not force_ready and desktop_rack_layout.intercept(self, boss=boss, deployed=deployed, can_ready=can_ready):
+            force_ready = True
+            ready_source = "rack-guard"
         if force_ready or policy.should_ready(self.command, seconds, deployed=deployed,
                                               can_ready=can_ready, boss=boss):
             if self.clock is not None:

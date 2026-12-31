@@ -28,6 +28,18 @@ def sample(name="court-buy-yes"):
         stageId=st["match"]["stageId"],round=st["match"]["round"],commander=st["self"]["bandId"],squad10=True)
     return data,style,req
 
+def check_command(live, data, decoded):
+    """Keep model output separate from a verified desktop override."""
+    own = data["state"]["self"]
+    if decoded["name"] == "equip" and own["deployField"] in ("bossLeft", "bossRight"):
+        from desktop_joint_audit import _rack_ready
+        assert live.row["proposedCommand"] == decoded
+        assert _rack_ready(live.row), (live.row.get("rackGuard"), live.row.get("decisionSource"))
+        assert live.command == {"name":"ready"} and live.action is None
+    else:
+        assert "rackGuard" not in live.row and live.command == decoded
+
+
 class Validation(unittest.TestCase):
     def test_wrong_match(self):
         _,s,req=sample()
@@ -169,7 +181,7 @@ def replay():
                     assert action==expected["proposed" if taken else "original"]
                     assert abs(prediction["probability"]-expected["chosenProbability" if taken else "probability"])<1e-8
                     assert prediction["count"]==expected["count"] and abs(prediction["value"]-expected["value"])<1e-8
-                    if condition!="short":assert live.command==decode(action,data["state"]["self"])[1]
+                    if condition!="short":check_command(live, data, decode(action,data["state"]["self"])[1])
                     for op,k in (("buy","buys"),("sell","sells"),("refresh","refreshes")):
                         assert live.backend.counts[k]==data["kw"]["stats"][k]+int(action["kind"]==op)
                     out["records"].append(dict(name=name,condition=condition,device=device,command=live.command,

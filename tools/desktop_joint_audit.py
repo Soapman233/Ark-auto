@@ -1151,6 +1151,33 @@ def _tactic_times(rows):
     return result
 
 
+def _rack_ready(row):
+    """Check the original equipment suggestion separately from the Ready receipt."""
+    state = obj(row.get("state"))
+    own = obj(state.get("self"))
+    rnd = row.get("round")
+    proposal = obj(row.get("proposedCommand"))
+    action = obj(obj(row.get("alphaArk")).get("action"))
+    field = own.get("deployField")
+    if (row.get("decisionSource") != "rack-guard" or not _is_ready(row)
+            or row["command"] != {"name": "ready"} or row.get("action") != "ready"
+            or row.get("actionId") is not None or row.get("proposedAction") != "equip"
+            or not positive(rnd) or obj(state.get("match")).get("round") != rnd
+            or rnd not in (14, 15) or field not in ("bossLeft", "bossRight")
+            or row.get("rackGuard") != dict(task="proposal", reason="leader", field=field)
+            or own.get("canReady") is not True or not positive(own.get("deployCount"))
+            or action.get("kind") != "equip" or not positive(action.get("item"))
+            or not positive(action.get("target")) or action["item"] == action["target"]
+            or proposal != dict(name="equip", itemUid=action["item"], targetUid=action["target"])):
+        return False
+    temp, hand, board = (own.get(k) for k in ("temp", "hand", "board"))
+    if not all(isinstance(area, list) for area in (temp, hand, board)):
+        return False
+    return (sum(obj(p).get("uid") == action["item"] and obj(p).get("kind") == "item" for p in temp[:5]) == 1
+            and sum(obj(p).get("uid") == action["target"] and obj(p).get("kind") == "chess"
+                    for p in hand + board) == 1)
+
+
 def _is_ready(row):
     return (row.get("decision") == "prep" and
             obj(row.get("command")).get("name") in ("ready", "end"))
@@ -1427,6 +1454,8 @@ def _candidate_evidence(row):
             return False
         if source in ("clock", hand_guard.SOURCE):
             return command == {"name": "ready"}
+        if source == "rack-guard":
+            return _rack_ready(row)
         if source == "facing-guard":
             return expected.get("name") == "move" and command == {"name": "ready"}
         if source == "shop-guard":
@@ -2489,6 +2518,8 @@ def _round(rnd, records, clicks, other, require_proof=False, mode=None, gestures
     if not _paid_guard_evidence(rows, strict=strict_shop, gestures=gestures):
         errors.add("shopRecovery")
     prep = [r for r in rows if r.get("decision") == "prep"]
+    if any(not _rack_ready(r) for r in prep if "rackGuard" in r or r.get("decisionSource") == "rack-guard"):
+        errors.add("rackGuard")
     changes = [r for r in prep if _candidate_marked(r)]
     if (any(not _candidate_evidence(r) for r in changes)
             or (require_candidates and any(_leaked_dice(r) for r in prep))):

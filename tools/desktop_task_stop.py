@@ -26,6 +26,9 @@ def _install(session, guard):
         # unbinds on refusal. In-flight native TouchUp, post_stop and passive
         # controller captures never enter this new-task boundary.
         guard.check()
+        if getattr(callbacks, "desktop_rack_owner", None) is not None:
+            from desktop_rack_layout import options
+            override = options(callbacks, entry, override)
         return run(tasker, entry, override)
 
     checked._desktop_task_stop = True
