@@ -16,6 +16,7 @@ _POPUP = "Desktop.VerifyShopPopup"
 _BLOCKED = "Desktop.ShopBlocked"
 _CAPACITY = "Desktop.OperatorFull"
 _PENDING = "Desktop.PriorPurchase"
+_HAND = "Desktop.HandUnavailable"
 
 
 def _joint(reader):
@@ -227,6 +228,8 @@ def _install(shop):
                 if getattr(self,"_prior_popup",False) is True:
                     return (0,0,1,1)
                 return None
+            if kind == _HAND:
+                return (0,0,1,1) if getattr(self,"_hand_blocked",False) is True else None
             if kind == _CAPACITY:
                 if (getattr(self, "_operator_full", False) is True
                         and not getattr(self, "_joint_selection", None)):
@@ -255,6 +258,17 @@ def _install(shop):
                 result = _popup(shop, native, self, shop.Frame(context, argv.image))
             else:
                 result = super().analyze(context, argv)
+            if (result is not None and kind=="target" and _joint(self.reader)
+                    and getattr(self,"reward_kind",None) is None):
+                from desktop_shop_hand import selection
+                try:
+                    accepted = selection(self,result.detail["purchase"],argv.image)
+                except Exception as exc:
+                    self._hand_error = exc
+                    accepted = False
+                if not accepted:
+                    self._hand_blocked = self._shop_blocked = True
+                    return None
             if result is not None and kind in (_POPUP, "target") and _joint(self.reader):
                 window = getattr(self, "_shop_clock", None)
                 if (not window or window[0] != self.reader.mode_id_hint or
@@ -385,13 +399,14 @@ def _install(shop):
                 # Keep the native navigation order, with a passive exit before
                 # generic detail dismissal. No prior prompt may be confirmed.
                 override["Scene.ShopChoice"] = {"next":[
-                    "[Anchor]Scene.ShopFirst","[Anchor]Scene.ShopSecond",_PENDING,
+                    "[Anchor]Scene.ShopFirst","[Anchor]Scene.ShopSecond",_PENDING,_HAND,
                     "Shop.SlotSold","Scene.ActionBoundary","[JumpBack]Scene.CloseMatchInfo",
                     "[JumpBack]Scene.CloseEnemyPreview","[JumpBack]Scene.CloseEquipmentFull",
                     "[JumpBack]Scene.CloseOperator","[JumpBack]Scene.CloseBond","[JumpBack]Scene.OpenRack"]}
                 override[_PENDING] = dict(recognition="Custom",custom_recognition="ArkShopBuy",
                                           custom_recognition_param=_PENDING,action="StopTask",
                                           pre_delay=0,post_delay=0,max_hit=1)
+                override[_HAND] = dict(override[_PENDING],custom_recognition_param=_HAND)
             ticket = getattr(order.reader, "_shop_copy", None)
             if ticket is not None:
                 if ticket.order is not None:
@@ -401,6 +416,8 @@ def _install(shop):
             order._shop_owner = owner
             try:
                 result = task(tasker, entry, override)
+                if getattr(order,"_hand_blocked",False) is True:
+                    raise RuntimeError("购买前无法核实预计的手牌空格，未提交交易") from getattr(order,"_hand_error",None)
                 if getattr(order,"_prior_popup",False) is True and getattr(result,"last",None)==_PENDING:
                     raise RuntimeError("商店已有待确认的购买，未点击或关闭，请手动核对")
                 window = getattr(order, "_shop_clock", None)

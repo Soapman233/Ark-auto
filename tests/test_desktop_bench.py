@@ -28,11 +28,14 @@ class SlotTests(unittest.TestCase):
 
             def recognize_bench(model, rgb, **kwargs):
                 self.assertIsNot(model, self.model)
-                self.assertEqual(model.hand, [[700, 609]])
-                self.assertEqual(kwargs, dict(include_empty=True, view="normal"))
+                self.assertEqual(kwargs, dict(include_empty=True, view=self.view))
+                self.assertEqual(model.hand, [[700, 609 if self.view=="normal" else 482]])
+                if self.view!="normal":
+                    self.assertEqual(model.hand_views[self.view],model.hand)
                 self.assertEqual(list(rgb[600, 700]), [3, 2, 1])
                 return self.rows
 
+        self.view = "normal"
         self.rows = [dict(slot=0, occupied=True, p_empty=.003, operator="X", confidence=.93)]
         self.model = FieldRecognizer()
         self.centers = deepcopy(self.model.hand)
@@ -59,6 +62,21 @@ class SlotTests(unittest.TestCase):
         self.assertEqual(self.read(), dict(screenSlot=6, status="empty"))
         self.assertEqual(self.model.hand, self.centers)
         self.hand.bench_matches.assert_not_called()
+
+    def test_expanded_geometry_is_copied_and_unknown_views_are_rejected(self):
+        self.view = "shopExpanded"
+        expanded = [[x,482] for x,_ in self.centers]
+        self.model.hand_views = {self.view:deepcopy(expanded)}
+        self.reader.slots["hand"]["centersByView"][self.view] = expanded
+        row = bench.source_slot(self.reader,self.frame,6,view=self.view)
+        self.assertEqual(row,dict(screenSlot=6,status="occupied",source="bench",id="x"))
+        self.assertEqual(self.model.hand,self.centers)
+        self.assertEqual(self.model.hand_views[self.view],expanded)
+        self.assertIsNone(bench.source_slot(self.reader,self.frame,6,view="invalid"))
+        self.hand.bench_matches.assert_not_called()
+        expanded[6][1] += 3
+        self.assertIs(bench.source_slot(self.reader,self.frame,6,view=self.view),self.full)
+        self.assertEqual(self.hand.bench_matches.call_args.kwargs,{"view":self.view})
 
     def test_weak_or_malformed_returns_only_the_full_decision(self):
         for changes in (dict(confidence=.7999), dict(confidence=.8001), dict(p_empty=.2),

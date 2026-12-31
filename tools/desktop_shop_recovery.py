@@ -844,8 +844,13 @@ class ShopRecovery:
     def refresh_holdings(self, s, board, **kwargs):
         desktop_shop_field.invalidate(self)
         if self._shop_rescan is None:
+            ticket = getattr(self,"_debit_scan",None)
+            if ticket is not None:
+                debit.before_scan(self,ticket,s)
             pair=_reserve_pair(self,s,kwargs.get("read_plan"))
             result=super().refresh_holdings(s,board,**kwargs)
+            if ticket is not None and result.get("applied") is not False:
+                debit.after_scan(self,ticket,result)
             if pair:
                 _carry_pair(self,s,pair,result)
             return result

@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", ROOT)) / "tools"),str(ROOT/"tests")]
 import desktop_shop_debit as debit
 from desktop_shop_recovery import ShopRecovery
+import desktop_shop_hand as hand
 from test_desktop_shop_guard62 import BOARD, START, Sink, view
 
 PREP = "Screen.ReadPreparation"
@@ -27,14 +28,31 @@ def after(amount=5, sold=True):
     return st
 
 
+def frame(status="empty", operator=None):
+    return NS(shape=(720,1280,3), hit=dict(screenSlot=9,status=status,id=operator,source="bench",
+                                             candidateIds=[operator] if operator else [],confidence=.96))
+
+
+def match(reader,image,index,*,view):
+    assert view=="shopExpanded"
+    return image.hit
+
+
 class Native(Sink):
     def io_buy(self):
+        order = NS(_shop_owner=self,reader=self.reader)
+        if not hand.selection(order,self._debit_order.order if self._debit_order else {},self.before):
+            raise RuntimeError("pre-buy hand")
         self.inputs += 1
+        if self.receipt.get("submitted"):
+            self.track.hand[9] = self.gain
         self._receipt(self.receipt)
 
     def io_read(self, entry):
         self.reads += 1
         self.observed = self.frames.pop(0)
+        image = self.images.pop(0) if self.images else frame("occupied","A")
+        self.reader.preparation_frame = (self.observed,image)
         if self.on_read:
             self.on_read()
         return self.reads
@@ -50,10 +68,17 @@ class Session(ShopRecovery,Native):
         self.stop_event = None
         self.deadline = perf_counter()+50
         self.observed = view(price=price)
+        self.reader, self.before, self.images = NS(),frame(),[]
+        self.state.dirty_areas = set()
+        self.gain = NS(id="A",uid=10,kind="chess")
+        self.tactic_chess_purchase = lambda cid:None
+        self.track = NS(hand=[None]*10,_handslot=lambda kind:9,merge_chess_sources=lambda op:[],
+                        to_screen=lambda **kw:self.model_state)
         if item:
             self.observed["self"]["shop"]["slots"][0]["kind"] = "item"
         self.command = dict(name="g.buy",slot=0)
         self.model_state = deepcopy(self.observed)
+        self.model_state["self"].update(hand=[None]*10,temp=[None]*5,board=[])
         self.row = dict(commandId="alpha",round=7,state=deepcopy(self.model_state),
                         command=self.command,decision="prep",t=START+1)
         self.receipt = dict(debit.quote(self.observed,0),screenSlot=0 if item else 1,submitted=True)
@@ -71,6 +96,7 @@ class Session(ShopRecovery,Native):
 
     def mark_holdings_dirty(self,*areas):
         self.dirty = areas
+        self.state.dirty_areas.update(areas)
 
     def buy(self):
         with patch("desktop_shop_window.dispatch"):
@@ -79,6 +105,11 @@ class Session(ShopRecovery,Native):
 
 
 class DebitTests(unittest.TestCase):
+    def setUp(self):
+        matcher = patch("desktop_shop_hand.source_slot",side_effect=match)
+        matcher.start()
+        self.addCleanup(matcher.stop)
+
     def test_normal_no_extra_capture_and_zero_screen_slot(self):
         for item in (True,False):
             a = Session(item=item).buy()

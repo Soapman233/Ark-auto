@@ -183,12 +183,19 @@ def _joint_number(version):
     return match[1].zfill(2) + match[2]
 
 
+def _bundle_dir(number):
+    # Old replay batches and joint release numbers no longer advance together.
+    root = ROOT/"runs/desktop"
+    folder = root/"builds"/("Joint"+number) if int(number)>=105 else root/("assessment"+number)
+    return folder/"bundle"
+
+
 def collect():
     command = (ROOT/"启动卫戍助手.cmd").read_bytes()
     release = re.search(rb"ArkAuto-Joint([0-9]+)-Alliance13-win-x64\.exe",command)
     if not release:
         raise ValueError("Missing default release")
-    evidence = ROOT/"runs/desktop"/("assessment"+release[1].decode("ascii"))/"bundle"
+    evidence = _bundle_dir(release[1].decode("ascii"))
     summary = json.loads((evidence/"summary.json").read_bytes())
     smoke = json.loads((evidence/"check.json").read_bytes())
     if (summary["passed"] is not True or summary["offline"] is not True or summary["verifiedLive"] is not False

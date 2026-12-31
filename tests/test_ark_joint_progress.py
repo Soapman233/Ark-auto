@@ -7,7 +7,7 @@ import sys
 import json
 from hashlib import sha256
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
-from ark_joint_progress import series, assess, collect, _joint_number
+from ark_joint_progress import series, assess, collect, _joint_number, _bundle_dir
 
 
 def match(n, **extras):
@@ -21,11 +21,15 @@ def match(n, **extras):
 
 class JointProgress(unittest.TestCase):
     def test_joint_100_is_minor_ten_and_cannot_be_reused_by_one_point_zero(self):
-        for version, number in (("0.9.9", "099"), ("0.10.0", "100"), ("0.10.1", "101"), ("0.10.2", "102"), ("0.10.3", "103"), ("0.10.4", "104")):
+        for version, number in (("0.9.9", "099"), ("0.10.0", "100"), ("0.10.1", "101"), ("0.10.2", "102"), ("0.10.3", "103"), ("0.10.4", "104"), ("0.10.5", "105")):
             self.assertEqual(_joint_number(version), number)
         for bad in ("1.0.0", "0.1.00", "0.010.0", "0.10", "v0.10.0"):
             with self.assertRaises(ValueError):
                 _joint_number(bad)
+
+    def test_bundle_paths_never_overwrite_old_training_evidence(self):
+        self.assertEqual(_bundle_dir("104").parts[-2:],("assessment104","bundle"))
+        self.assertEqual(_bundle_dir("105").parts[-3:],("builds","Joint105","bundle"))
 
     def test_ready_details_cover_only_last_consecutive_games(self):
         games=[match(n) for n in range(1,5)]

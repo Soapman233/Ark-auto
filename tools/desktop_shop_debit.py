@@ -1,11 +1,13 @@
 """Require the next ordinary shop read to reconcile an actual paid joint order.
 
 A submitted click and a local tracking update do not establish a debit. This
-module never sends a command or claims that a unit was added to the hand.
+module sends no commands. Operator delivery has a separate visual check.
 """
 from dataclasses import dataclass
 from math import isfinite
 from time import perf_counter
+
+import desktop_shop_hand as hand
 
 VERIFIED = "shop debit verified"
 _PREP = "Screen.ReadPreparation"
@@ -72,9 +74,12 @@ class Pending:
     observed: dict
     actions: int
     reward: bool = False
+    hand: object = None
 
 
 def require_clear(live):
+    if getattr(live, "_debit_scan", None) is not None:
+        raise RuntimeError(hand.ERROR)
     if getattr(live, "_pending_debit", None) is not None:
         raise RuntimeError(_UNRESOLVED)
 
@@ -89,7 +94,7 @@ def capture(live):
         raise RuntimeError("未核实购买前的价格、余额和货格，未提交交易")
     if order["price"]:
         return Pending(order,live.row["commandId"],_turn(live.state),live.clock,
-                       live.prep_deadline(),live.observed,live.state.actions+1)
+                       live.prep_deadline(),live.observed,live.state.actions+1,hand=hand.plan(live,order))
 
 
 def _invalidate(live):
@@ -108,6 +113,11 @@ def submitted(live, pending, receipt):
         _invalidate(live)
         raise RuntimeError(_UNRESOLVED)
     pending.order["screenSlot"] = receipt["screenSlot"]
+    try:
+        hand.submitted(live,pending)
+    except Exception:
+        _invalidate(live)
+        raise
 
 
 def _check(live,p):
@@ -121,6 +131,28 @@ def _check(live,p):
         raise RuntimeError(_UNRESOLVED)
     p.deadline = deadline
     return left
+
+
+def before_scan(live,p,view):
+    from desktop_recovery import _remaining, _ready_reserve
+    left = _remaining(live,live.guard.check)
+    deadline = live.prep_deadline()
+    if (live._debit_scan is not p or _turn(live.state)!=p.turn or live.clock is not p.clock
+            or view is not p.observed or view is not live.observed
+            or live.track is not p.hand.track or live.reader is not p.hand.reader
+            or live.state.actions!=p.actions or "hand" not in live.state.dirty_areas
+            or not _time(left) or not _time(deadline) or deadline>p.deadline or left<=_ready_reserve(live)):
+        raise RuntimeError(hand.ERROR)
+    p.deadline = deadline
+
+
+def after_scan(live,p,result):
+    from desktop_recovery import _remaining, _MIN_READY
+    left = _remaining(live,live.guard.check)
+    deadline = live.prep_deadline()
+    if not _time(left) or left<=_MIN_READY or not _time(deadline) or deadline>p.deadline:
+        raise RuntimeError(hand.ERROR)
+    hand.scanned(live,p,result,_turn(live.state))
 
 
 def _outcome(p,view):
@@ -151,6 +183,7 @@ def read(live,entry,native):
     try:
         from desktop_recovery import _ready_reserve
         _check(live,p)
+        failure = _UNRESOLVED
         for count in (1,2):
             started = perf_counter()
             result = native(entry)
@@ -159,17 +192,26 @@ def read(live,entry,native):
             if outcome == "reward":
                 p.reward = True
                 return result  # Keep the order open across free picks.
+            if outcome == "sold" and p.hand:
+                evidence = hand.observe(live,p)
+                left = _check(live,p)
+                if evidence is None:
+                    failure = hand.ERROR
+                    outcome = None
             if outcome == "sold":
                 proof = dict(p.order,sourceCommandId=p.cid,modeId=p.turn[2],stageId=p.turn[3],
                              fundsAfter=live.observed["self"]["funds"],sold=True,reads=count,
                              rewardInterposed=p.reward)
+                if p.hand:
+                    proof["hand"] = evidence
+                    hand.rescan(live,p,evidence)
                 live.log(dict(screen="preparation",round=p.turn[1],decision=VERIFIED,result=proof))
                 live._pending_debit = None
                 return result
             if count == 2 or left <= _ready_reserve(live) + max(4.5,perf_counter()-started+1):
                 break
             _check(live,p)
-        raise RuntimeError(_UNRESOLVED)
+        raise RuntimeError(failure)
     except Exception:
         # The native ledger may already contain a predicted gain. Invalidate
         # it even if the read, focus guard or stop check raised.
@@ -181,14 +223,27 @@ def _time(value):
     return type(value) in (int,float) and isfinite(value) and value > 0
 
 
-def audit(rows, mode, end):
+def audit(rows, mode, end, *, require_hand=False):
     """Pair each paid submission with one ordered proof in the same session."""
-    pending = None
+    pending = scan = own = None
     used = set()
     previous = 0
     for row in rows:
         kind, t = row.get("decision"), row.get("t")
         result, cmd = _obj(row.get("result")), _obj(row.get("command"))
+        if scan is not None:
+            if (not _time(t) or t<previous or not _time(end) or t>end or row.get("error")
+                    or not _same(row,dict(round=scan["round"])) or "command" in row or "commandId" in row):
+                return False
+            previous = t
+            if (kind!="holdings refresh" or row.get("screen")!="preparation"
+                    or result.get("purchaseHand")!=scan["sourceCommandId"]
+                    or result.get("applied",True) is not True or "hand" not in _obj(result.get("reads"))):
+                return False
+            scan = None
+            continue
+        if require_hand and "purchaseHand" in result:
+            return False
         if pending is not None:
             if (not _time(t) or t < previous or not _time(end) or t > end
                     or not _same(row,dict(round=pending["round"])) or row.get("error")):
@@ -198,6 +253,13 @@ def audit(rows, mode, end):
                 if (row.get("screen") != "preparation" or "commandId" in row or "command" in row
                         or not _same(result,pending) or type(result.get("reads")) is not int
                         or result["reads"] not in (1,2)):
+                    return False
+                if require_hand and pending["kind"]=="chess":
+                    if not hand.validate(own,pending,result.get("hand")):
+                        return False
+                    if result["hand"]["route"]!="bench":
+                        scan = pending
+                elif require_hand and "hand" in result:
                     return False
                 pending = None
                 continue
@@ -229,7 +291,8 @@ def audit(rows, mode, end):
         used.add(cid)
         if q["price"] > 0:
             previous = t
+            own = state["self"]
             pending = dict(q,screenSlot=result["screenSlot"],sourceCommandId=cid,modeId=mode,
                            stageId=stage,fundsAfter=q["fundsBefore"]-q["price"],
                            sold=True,rewardInterposed=False)
-    return pending is None
+    return pending is None and scan is None

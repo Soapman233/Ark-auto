@@ -70,6 +70,13 @@ class Worker(PrepLink, Port):
         self.observed = deepcopy(self.model_state)
         self.row["state"] = self.model_state
         self.track = NS(deployed_chess_count=lambda:7)
+        if name == "buy":
+            self.model_state["self"].update(hand=[None]*10,temp=[None]*5)
+            self.track.to_screen = lambda **kw:self.model_state
+            self.track._handslot = lambda kind:9
+            self.track.merge_chess_sources = lambda op:[]
+            self.reader = NS()
+            self.tactic_chess_purchase = lambda op:None
         self.routes, self.opened = [], []
         self.destination = "Scene.RackVisible"
         self.inside = lambda:None
