@@ -38,6 +38,7 @@ import desktop_replacement
 import desktop_squad
 import desktop_final_guard
 import desktop_reverse
+import desktop_shop_debit
 from desktop_probe import find_adb, local_token
 from desktop_core_guard import protect_core, observe_core_guard
 from desktop_prep_link import PrepLink
@@ -1099,6 +1100,7 @@ class DesktopLive(PrepLink):
             session.desktop_ready_deadline = session.desktop_ready_mode = session.desktop_ready_limit = None
 
     def ready_battle(self, replay_state, *, screen_tasks=None):
+        desktop_shop_debit.require_clear(self)
         self._ready_failure = None
         self._failed_ready_hud = None
         self._failed_ready_settle = None
@@ -1146,6 +1148,7 @@ class DesktopLive(PrepLink):
         self.guard.check()
 
     def _desktop_decide(self):
+        desktop_shop_debit.require_clear(self)
         self.guard.check()
         marks = {}
         counters_before = {}

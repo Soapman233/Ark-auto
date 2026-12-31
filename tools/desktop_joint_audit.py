@@ -2321,7 +2321,7 @@ def _worker_trace(rows):
                 MANUAL_ROSTER, "prep", "starting battle", "match end", "boss timing", "prep recovery",
                 "tactic draft", "tactic handoff", "supply draft", "supply handoff",
                 "waiting for battle result", "prep start", "calibration", "holdings refresh",
-                "shop refresh verified"}]
+                "shop refresh verified", "shop debit verified"}]
 
 
 def _same_tactic_projection(rows, worker, *, all_events=False):
@@ -3164,6 +3164,10 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
         from desktop_shop_audit import recovery_errors
         errors.update(recovery_errors(rows, root / "maa", status.get("pid"), zone, device,
                                       strict=release >= (0, 4, 5)))
+    if joint and release >= (0, 10, 4):
+        from desktop_shop_debit import audit
+        if not audit(rows, mode_id, end_t):
+            errors.add("shopDebit")
     if not _scan_evidence(rows, device, mode_id, release >= (0, 4, 4)):
         errors.add("scanClock")
     required = current or status.get("readyEvidence") == "same-round-v1" or (joint and fresh)

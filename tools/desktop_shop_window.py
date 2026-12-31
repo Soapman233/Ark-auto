@@ -91,6 +91,8 @@ def dispatch(live, operation):
     At this boundary changing Buy/Refresh into Ready would continue through
     the wrong native graph. Fail closed without recording a shop receipt.
     """
+    from desktop_shop_debit import require_clear
+    require_clear(live)
     if getattr(live,"clock",None) is None:
         return
     row = live.row

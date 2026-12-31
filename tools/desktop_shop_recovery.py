@@ -8,6 +8,7 @@ from math import isfinite
 from time import perf_counter
 
 from desktop_rescan_budget import full_window
+import desktop_shop_debit as debit
 import desktop_shop_field
 import desktop_shop_orders as orders
 import desktop_shop_window
@@ -776,6 +777,7 @@ class ShopRecovery:
             result = dict(result, shopRefresh=dict(sourceCommandId=proof[2], actions=self.state.actions,
                                                   view=_refresh_view(self.observed)))
         value = super()._receipt(result)
+        debit.submitted(self, getattr(self, '_debit_order', None), result)
         self._shop_withdraw = desktop_shop_field.withdrawn(self, result)
         if proof and self.state.actions == proof[1]:
             self._shop_refresh = proof
@@ -802,7 +804,7 @@ class ShopRecovery:
         desktop_shop_field.invalidate(self)
         fresh, self._order_refresh = getattr(self,"_order_refresh",None), None
         proof, self._shop_refresh = self._shop_refresh, None
-        result = super().io_read(entry)
+        result = debit.read(self, entry, super().io_read)
         self._check_shop_rescan(self.observed)
         if (entry == "Screen.ReadPreparation" and getattr(self, "_previous_paid", None)
                 and not self._refresh_seen and self._shop_rescan is None
@@ -887,6 +889,7 @@ class ShopRecovery:
         return result
 
     def io_decide(self):
+        debit.require_clear(self)
         self._shop_field_move = None
         self._shop_field_end = None
         if self._shop_rescan is not None:
@@ -925,7 +928,16 @@ class ShopRecovery:
         desktop_shop_field.bind_command(self)
         return result
 
+    def begin_end(self, *args, **kwargs):
+        debit.require_clear(self)
+        return super().begin_end(*args, **kwargs)
+
+    def io_sell(self):
+        debit.require_clear(self)
+        return super().io_sell()
+
     def io_move(self):
+        debit.require_clear(self)
         row = getattr(self, "row", None) or {}
         if getattr(self, "_shop_field_move", None) is not None or (row.get("alphaArk") or {}).get("shopField"):
             desktop_shop_field.before_move(self)
@@ -934,7 +946,11 @@ class ShopRecovery:
     def io_buy(self):
         desktop_shop_window.dispatch(self, "buy")
         orders.check(self)
-        return super().io_buy()
+        self._debit_order = debit.capture(self)
+        try:
+            return super().io_buy()
+        finally:
+            self._debit_order = None
 
     def _check_repeat_refresh(self):
         prior = self._previous_paid
@@ -972,6 +988,7 @@ class ShopRecovery:
         return super().io_destroy()
 
     def io_ready(self):
+        debit.require_clear(self)
         if (getattr(getattr(self, "_shop_field_end", None), "row", None) is not None
                 or "shopNoField" in (getattr(self, "row", None) or {})):
             desktop_shop_field.before_ready(self)

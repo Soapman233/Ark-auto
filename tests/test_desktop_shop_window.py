@@ -63,6 +63,10 @@ class Worker(PrepLink, Port):
         self.model_state = dict(match=dict(round=7,stageId=self.state.stage_id),
                                 config=dict(modeId=self.state.mode_id),
                                 self=dict(canReady=True,deployCount=7,deployCap=8))
+        if name == "buy":
+            self.state.band_id, self.state.actions, self.state.shop_level = "band_amiya", 2, 5
+            offer = dict(id="A", kind="chess", price=2, sold=False)
+            self.model_state["self"].update(funds=5, shop=dict(level=5, rewardPhase=False, slots=[None,offer]))
         self.observed = deepcopy(self.model_state)
         self.row["state"] = self.model_state
         self.track = NS(deployed_chess_count=lambda:7)
