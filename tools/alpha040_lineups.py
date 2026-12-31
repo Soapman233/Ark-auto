@@ -80,9 +80,7 @@ def check_seat(party, phase, seat):
             and PARTIES[party][seat] is not None, "No candidate at this seat")
 
 
-def run(root, party, phase, *, first=102100000, training=24, holdout=8, jobs=2, seat=None, commands=False):
-    first, count = schedule(party, phase, first, training, holdout)
-    require(jobs in (1, 2, 4), "jobs must be 1, 2 or 4")
+def settings(party, commands):
     config = read(CONFIG)
     env = config["environment"]
     for key, path in config["files"].items():
@@ -94,6 +92,13 @@ def run(root, party, phase, *, first=102100000, training=24, holdout=8, jobs=2, 
     env.update(ECON_COOP_BANDS=",".join(wanted), OPENBLAS_NUM_THREADS="1")
     if commands:
         env["ECON_CMD_CAND"] = "1"
+    return env
+
+
+def run(root, party, phase, *, first=102100000, training=24, holdout=8, jobs=2, seat=None, commands=False):
+    first, count = schedule(party, phase, first, training, holdout)
+    env = settings(party, commands)
+    wanted = bands(party)
     root = root.resolve()
     family = root/party
     target = family/phase
@@ -123,9 +128,14 @@ def run(root, party, phase, *, first=102100000, training=24, holdout=8, jobs=2, 
         train = read(family/"train/plan.json")
         require(first >= train["seed"]+train["count"] and train["settings"] == control["settings"],
                 "Incompatible collection settings or training seed overlap")
-    args = [str(ENGINE),str(target),"policy",str(count),str(first),str(ref.WEIGHTS),"0",str(jobs)]
+    launch(ENGINE, target, party, phase, first, count, jobs, env, nets)
+
+
+def launch(engine, target, party, phase, first, count, jobs, env, nets):
+    require(jobs in (1, 2, 4), "jobs must be 1, 2 or 4")
+    args = [str(engine),str(target),"policy",str(count),str(first),str(ref.WEIGHTS),"0",str(jobs)]
     plan = dict(party=party, styles=PARTIES[party], phase=phase, seed=first, count=count,
-                args=args, settings=env, engine=digest(ENGINE), config=digest(CONFIG),
+                args=args, settings=env, engine=digest(engine), config=digest(CONFIG),
                 catalog=digest(CATALOG), policies={b:digest(Path(v)) for b,v in nets.items()})
     target.mkdir(parents=True, exist_ok=False)
     (target/"plan.json").write_text(json.dumps(plan,indent=2)+"\n", encoding="utf8")

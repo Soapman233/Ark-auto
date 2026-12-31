@@ -4,6 +4,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[核心卡探索与复赛](docs/核心卡探索与复赛.md) · [四组并行采样和强化学习](tools/alpha040_explore_campaign.py) · [双核和主盟约留存](tools/alpha040_retention.py)<!-- runs/desktop/assessment104/README.md -->
+
 [15 流派 Rust 整局与 PPO 更新](docs/四席Rust整局与强化学习.md) · [并行采样、训练与单席复赛](tools/alpha040_campaign.py) · [训练结果与错例](docs/四席Rust整局与强化学习.md#逐席看哪种变化值得复查)<!-- runs/desktop/assessment102/README.md -->
 
 [0.10.1 断线重连和跨图检查](docs/PC联合重连与持续核图-v0.10.1.md) · [连续性检查](tools/desktop_pc_continuity.py) · [回归测试](tests/test_desktop_pc_continuity.py)<!-- runs/desktop/assessment101/client101.md -->
