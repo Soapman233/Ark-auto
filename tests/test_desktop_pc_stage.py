@@ -137,6 +137,10 @@ def replay():
     import desktop_probe
     import desktop_terrain
     import desktop_pc_timer
+    import desktop_pc_continuity as continuity
+    import desktop_recovery
+    from harness.screen import flow
+    from desktop_round_read import pc_joint
     import desktop_joint
     from desktop_text import warm_joint
 
@@ -190,6 +194,49 @@ def replay():
         assert desktop_pc_timer.install(res) and desktop_joint.install(res)
         assert all(warm_joint(port, pc=True).values())
         run_sequence(port, [check], name="ArkAuto.PcStageReplay")
+        replay_return(port, ctrl)
+
+    def replay_return(port, ctrl):
+        # Run the real navigation callbacks on two captures. The late R12
+        # response must survive the gap before Live.io_phase updates R4.
+        state = NS(game=1,stage_id=stage.M02,mode_id=stage.MODE,round=4,
+                   band_id="band_bonus",clock_round=None,_deadline=None,prep_expires_at=None)
+        owner = NS(req=dict(mode="joint",device="pc"),reader=reader,
+                   state=state,facts=dict(start="current"),report=NS(doc={}))
+        session = port.screen_recognizers
+        session.desktop_wait_owner = owner
+        reader.mode_id_hint, reader.stage_hint = stage.MODE, stage.M02
+        try:
+            with pc_joint(enabled=True), patch.object(flow, "run_task", flow.run_task):
+                desktop_recovery._install_ready(flow, lambda:None)
+                ctrl.image = load("444",1814)
+                nav = flow.NavigationRecognition({}, "recover-match", None, None, 4)
+                flow.run_navigation(port, nav)
+                pending = owner._desktop_pc_rejoin
+                assert pending.floor == 12 and state.round == 4
+                for prefix,t,error in (("444",418600,"回合"), ("442",430,"回合")):
+                    ctrl.image = load(prefix,t)
+                    try:
+                        flow.observe_snapshot(port)
+                    except ValueError as exc:
+                        assert error in str(exc), str(exc)
+                    else:
+                        raise AssertionError((prefix,t,"accepted an older round"))
+                    assert owner._desktop_pc_rejoin is pending
+                ctrl.image = load("444",1814)
+                assert flow.observe_snapshot(port)["round"] == 12
+                assert owner._desktop_pc_rejoin is None
+                ctrl.image = load("442",430)
+                try:
+                    flow.observe_snapshot(port)
+                except ValueError as exc:
+                    assert "地图" in str(exc), str(exc)
+                else:
+                    raise AssertionError("wrong board after rejoin")
+                print("navigation: R12 return, stale R4 blocked twice, R12 resumed, M06 blocked")
+        finally:
+            session.desktop_wait_owner = None
+            reader.mode_id_hint = reader.stage_hint = None
 
     cases = (("444",418600,stage.M02,4,76), ("444",1814,stage.M02,12,108),
              ("442",430,stage.M06,4,14), ("442",588,stage.M06,5,27),
@@ -197,6 +244,39 @@ def replay():
 
     def check(task):
         mode = reader.mode_records[stage.MODE]
+        def current(image, expected, rnd, *, reconnect=False, reject=False):
+            owner = NS(req=dict(mode="joint",device="pc",modeId=stage.MODE,stageId=expected),
+                       facts=dict(start="current"), reader=reader, report=NS(doc={}),
+                       state=NS(game=1,stage_id=expected,mode_id=stage.MODE,
+                                round=rnd,band_id="band_bonus"))
+            reader.mode_id_hint, reader.stage_hint = stage.MODE, expected
+            phase = "reconnect" if reconnect else "prep"
+            try:
+                with pc_joint(enabled=True):
+                    continuity.check(owner, native.Frame(task.context,image), phase,
+                                     resume=dict(round=rnd,screen="preparation") if reconnect else None)
+            except ValueError as exc:
+                if not reject or ("地图" not in str(exc) and "重连" not in str(exc)):
+                    raise
+            else:
+                assert not reject, (expected, rnd, phase)
+            finally:
+                assert reader.stage_hint == owner.state.stage_id == expected
+                reader.mode_id_hint = reader.stage_hint = None
+            return owner.report.doc["pcMapChecks"][phase]
+
+        for prefix,t,expected,rnd,_ in (*cases, ("444",128,stage.M02,1,0), ("442",185,stage.M06,2,0)):
+            shot = load(prefix,t)
+            opposite = stage.M06 if expected == stage.M02 else stage.M02
+            current(shot, expected, rnd)
+            assert current(shot, opposite, rnd, reject=True)["conflict"] == 1
+            current(shot, expected, rnd, reconnect=True, reject=t == 1223)
+            current(shot, opposite, rnd, reconnect=True, reject=True)
+            print("continuity", prefix, t, expected, "rejoin", t != 1223)
+        ambiguous = load("442",570)
+        assert current(ambiguous, stage.M02, 5)["unconfirmed"] == 1
+        current(ambiguous, stage.M02, 5, reconnect=True, reject=True)
+
         for prefix,t,expected,rnd,seconds in cases:
             image = load(prefix,t)
             f = native.Frame(task.context, image)

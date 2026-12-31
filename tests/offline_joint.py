@@ -29,6 +29,7 @@ SUITES = {
     "pc_timer": ["TimerTests", "TimerOrderTests"],
     "pc_clock": ["ClockTests"],
     "pc_stage": ["StageTests"],
+    "pc_continuity": ["ContinuityTests"],
     "pc_settle": ["SettleTests"],
     "round_read": ["RoundReadTests", "HandRoundTests"],
     "joint_warm": ["JointWarmTests"],

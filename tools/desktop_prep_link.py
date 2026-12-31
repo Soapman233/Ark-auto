@@ -97,6 +97,8 @@ def _draft_hud(owner, identity):
                         or frame.hit("Recovery.Notice")):
                     raise RuntimeError("选牌后整备回合或画面不一致，未打开商店")
                 _joint_mode(frame, mode)
+                from desktop_pc_continuity import check as check_map
+                check_map(owner, frame, "draft")
                 self.seconds = integer(frame.text("Screen.PrepSeconds", min_score=.95))
             except Exception as exc:
                 self.error = exc
@@ -206,6 +208,8 @@ class PrepLink:
             from harness.screen.read import integer
             _, mode, rnd, last = identity if shop else link
         reader = self.reader
+        import desktop_pc_continuity as continuity
+        map_key = continuity.binding(self) if prep else None
         local = "read" in vars(reader)
         original = reader.read
         observations = []
@@ -231,6 +235,8 @@ class PrepLink:
                         raise RuntimeError("多人整备画面无法唯一核实，未更新阵容")
                     _joint_mode(frame, mode)
                     observations.append(integer(frame.text("Screen.PrepSeconds", min_score=.95)))
+                if map_key is not None:
+                    continuity.check(self, frame, "shop" if shop else "prep", key=map_key)
             except Exception as exc:
                 rejected = exc
                 raise

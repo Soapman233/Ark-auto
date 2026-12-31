@@ -4,6 +4,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[0.10.1 断线重连和跨图检查](docs/PC联合重连与持续核图-v0.10.1.md) · [连续性检查](tools/desktop_pc_continuity.py) · [回归测试](tests/test_desktop_pc_continuity.py)<!-- runs/desktop/assessment101/client101.md -->
+
 [第二轮四人复奏蒸馏与独立筛查](docs/AlphaArk训练与追赶实验.md) · 退步样本复盘、补给录像识别与跨图连续性预研<sup>本机</sup><!-- runs/desktop/assessment101/README.md -->
 
 [0.10.0 接管地图与倒计时](docs/PC联合地图与同帧核对-v0.10.0.md) · [PC 地形与身份复核](tools/desktop_pc_stage.py) · [回放验证](tests/test_desktop_pc_stage.py)<!-- runs/desktop/assessment100/README.md -->

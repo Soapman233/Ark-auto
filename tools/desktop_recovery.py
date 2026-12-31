@@ -690,6 +690,9 @@ def _inspect_joint_info(flow, task, tasker, entry, override, owner, guard):
 
 def _observe_next_prep(flow, task, tasker, entry, override, owner, guard, *, check_folded=False):
     """Reuse the ordinary Observe.Scene capture, with no extra poll or input."""
+    import desktop_pc_continuity as continuity
+    key = continuity.binding(owner)
+    rejoined = None
     link = getattr(owner, "_desktop_after_battle", None)
     nav = tasker.screen_recognizers._recognizers["ArkNavigation"].active
     analyze = nav.analyze
@@ -698,11 +701,14 @@ def _observe_next_prep(flow, task, tasker, entry, override, owner, guard, *, che
     rejected = None
 
     def check(context, argv):
-        nonlocal checked, ended, rejected, second
+        nonlocal checked, ended, rejected, second, rejoined
         result = analyze(context, argv)
         if result and json.loads(argv.custom_recognition_param) == "snapshot":
             try:
                 snapshot = result.detail["snapshot"]
+                if rejoined is not None:
+                    raise ValueError("重连后整备核对出现多个画面，请重新检测")
+                rejoined = continuity.observe(owner, key, flow, context, argv, nav, result.detail)
                 # These exits must retain the native reconnect and result routes.
                 ended = snapshot.get("screen") in ("matchCompleted", "matchInterrupted")
                 if link is None and snapshot.get("screen") in desktop_spectator.PANELS:
@@ -720,6 +726,7 @@ def _observe_next_prep(flow, task, tasker, entry, override, owner, guard, *, che
         return result
 
     guard()
+    started_observing = perf_counter() if key is not None else None
     nav.analyze = check
     try:
         job = task(tasker, entry, override)
@@ -730,6 +737,10 @@ def _observe_next_prep(flow, task, tasker, entry, override, owner, guard, *, che
         # observe_snapshot converts RuntimeError to "unknown". Keep the exact
         # reason visible to Live.run and the desktop report.
         raise ValueError(str(rejected)) from rejected
+    if rejoined is not None:
+        if not job.finished("Observe.Observed"):
+            raise ValueError("重连后整备核对未完成，请重新检测")
+        continuity.finish_rejoin(owner, key, rejoined, started_observing)
     if link is not None and (checked or ended) and job.finished("Observe.Observed"):
         _, _, rnd, started, seconds = link
         if checked and seconds is not None:
@@ -753,6 +764,10 @@ def _install_ready(flow, guard):
 
     @wraps(task)
     def run(tasker, entry, override=None):
+        if entry == "Recovery.Route":
+            import desktop_pc_continuity as continuity
+            owner = getattr(getattr(tasker, "screen_recognizers", None), "desktop_wait_owner", None)
+            return continuity.recover(flow, task, tasker, entry, override, owner, guard)
         if entry == "Panel.InspectMatchInfo":
             owner = getattr(getattr(tasker, "screen_recognizers", None), "desktop_wait_owner", None)
             if (getattr(owner, "req", None) or {}).get("mode") == "joint":
