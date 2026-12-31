@@ -223,9 +223,10 @@ def _time(value):
     return type(value) in (int,float) and isfinite(value) and value > 0
 
 
-def audit(rows, mode, end, *, require_hand=False, require_elite=False):
+def audit(rows, mode, end, *, require_hand=False, require_elite=False, require_gear=False):
     """Pair each paid submission with one ordered proof in the same session."""
     from desktop_shop_elite import valid_receipt
+    require_elite = require_elite or require_gear
     require_hand = require_hand or require_elite
     pending = scan = own = delivered = None
     used = set()
@@ -242,7 +243,7 @@ def audit(rows, mode, end, *, require_hand=False, require_elite=False):
                     or result.get("purchaseHand")!=scan["sourceCommandId"]
                     or result.get("applied",True) is not True or "hand" not in _obj(result.get("reads"))):
                 return False
-            if require_elite and not valid_receipt(own,scan,delivered,result):
+            if require_elite and not valid_receipt(own,scan,delivered,result,require_gear=require_gear):
                 return False
             scan = None
             continue

@@ -175,6 +175,8 @@ def rescan(live,ticket,proof):
             live.mark_holdings_dirty("board","hand")
         else:
             live.mark_holdings_dirty("hand")
+        if ticket.hand.gain and ticket.hand.gain.gear:
+            live.mark_holdings_dirty("temp")
         live.save()
         live._debit_scan = ticket
 

@@ -69,7 +69,7 @@ def readout(*rows,board=None):
 
 
 @contextmanager
-def engine(a,raw,*,before=None,applied=True,wrong_commit=False):
+def engine(a,raw,*,before=None,applied=True,wrong_commit=False,omit_rack=False):
     a.commits=0
     class Expanded:
         def io_shop_frame(self):
@@ -85,6 +85,9 @@ def engine(a,raw,*,before=None,applied=True,wrong_commit=False):
             own["hand"] = [p if p["status"]=="occupied" else None for p in scan["hand"]]
             if scan["board"] is not None:
                 own["board"] = scan["board"]
+            if scan.get("temp") is not None and not omit_rack:
+                own["temp"] = [dict(p,kind="item") if p["status"]=="occupied" else None
+                               for p in sorted(scan["temp"],key=lambda p:p["screenSlot"])]
             if wrong_commit:
                 own["hand"]=[None]*10
             track.to_screen = lambda **kw:after
@@ -103,6 +106,8 @@ def engine(a,raw,*,before=None,applied=True,wrong_commit=False):
         reads={"hand":"dirty"}
         if raw.get("board") is not None:
             reads["board"]="dirty"
+        if raw.get("temp") is not None:
+            reads["temp"]="dirty"
         return dict(reads=reads,boardSource=raw["boardSource"],**rec)
     with patch.dict(sys.modules,{"harness.screen":fake}),patch.object(Native,"refresh_holdings",refresh,create=True):
         try:

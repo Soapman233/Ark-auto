@@ -6,6 +6,8 @@ from math import isfinite
 from threading import Lock, get_ident
 from time import perf_counter
 
+import desktop_shop_gear as gear
+
 ERROR = "合成或升级后未核实精锐数量与普通卡消耗，已暂停，请核对手牌和棋盘"
 _lock = Lock()
 
@@ -24,6 +26,7 @@ class Gain:
     recover_slot: int = None
     seconds: int = None
     hud_deadline: float = None
+    gear: object = None
 
 
 def plan(live,own,order,operator,sources):
@@ -53,7 +56,7 @@ def plan(live,own,order,operator,sources):
     area = "board" if used["board"] else "hand"
     target = dict(id=golden,area=area,before=prior[area][golden],hand=used["hand"],
                   board=used["board"],hidden=used["temp"])
-    return Gain(target,prior)
+    return Gain(target,prior,gear=gear.plan(live,own,base,target,sources))
 
 
 def _origin(row,area):
@@ -344,7 +347,12 @@ def monitor(live,p):
                     now = perf_counter()
                     live.start_prep_timer(p.turn[1],now,max(0,gain.hud_deadline-now))
                     _window(live,p,0)
-            response = original(target,scan,**kwargs)
+            if gain.gear:
+                proof["rack"] = gear.observe(gain.gear,scan)
+                _window(live,p,0)
+                response = gear.reconcile(original,target,scan,kwargs,p,proof["rack"])
+            else:
+                response = original(target,scan,**kwargs)
             if response.get("applied") is True:
                 gain.proof = proof
             return response
@@ -380,10 +388,14 @@ def finish(live,p,result):
         if (counts[p.order["id"]]!=normal or not _keep(gain.prior[area],counts)
                 or counts[proof["id"]]!=gain.prior[area][proof["id"]]+int(area==proof["area"])):
             raise RuntimeError(ERROR)
+    if gain.gear:
+        if "temp" not in result["reads"] or result.get("rackSlots") is not None:
+            raise RuntimeError(gear.ERROR)
+        gear.check_after(gain.gear,proof["rack"],own)
     result["purchaseElite"] = proof
 
 
-def valid_receipt(own,order,delivered,result):
+def valid_receipt(own,order,delivered,result,*,require_gear=False):
     """Reconstruct the expected delta from the original model input, not the post-buy track."""
     q = delivered.get("elite")
     proof = result.get("purchaseElite")
@@ -433,5 +445,7 @@ def valid_receipt(own,order,delivered,result):
         locations.add(spot)
     restored = proof.get("restoredSlot")
     if "restoredSlot" in proof and (area!="hand" or type(restored) is not int or restored not in locations):
+        return False
+    if require_gear and not gear.valid(own,order["id"],q,proof,result):
         return False
     return detail is None or detail==restored and detail in locations
