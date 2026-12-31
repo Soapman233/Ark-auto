@@ -10,19 +10,20 @@ from alpha040_explore import PARTIES, run, schedule
 from alpha040_explore_build import build
 from alpha040_explore_parity import parity
 from alpha040_explore_ppo import train
-from alpha040_explore_report import evaluate
+from alpha040_explore_report import evaluate, campaign_arms
 from alpha040_retention import review
 
 
-def campaign(root, first, training=24, holdout=16, device="cpu", workers=4, preview=False):
+def campaign(root, first, training=24, holdout=16, device="cpu", workers=4, preview=False, delayed=False):
     plan = {p:dict(train=schedule(p, "train", first, training, holdout),
                    test=schedule(p, "base", first, training, holdout), seats=ids)
             for p, ids in PARTIES.items()}
     # Reserve a separate part of A's seed block for the sanity check.
     pilot = first+6000
-    info = dict(groups=plan, workers=workers, device=device, offline=True, deviceInputs=0,
+    arms = campaign_arms(delayed)
+    info = dict(groups=plan, arms=arms, workers=workers, device=device, offline=True, deviceInputs=0,
                 deployed=False, verifiedLive=False, pilotSeed=pilot, pilotSimulations=6,
-                training=training*4, testOpenings=holdout*4, simulations=4*(training+3*holdout))
+                training=training*4, testOpenings=holdout*4, simulations=4*(training+len(arms)*holdout))
     if preview:
         print(json.dumps(info, indent=2))
         return
@@ -44,9 +45,12 @@ def campaign(root, first, training=24, holdout=16, device="cpu", workers=4, prev
     with ThreadPoolExecutor(max_workers=workers) as pool:
         list(pool.map(sample, PARTIES))
         train(root, PARTIES, device)
-        list(pool.map(lambda p:simulate(p, "trial"), PARTIES))
-    evaluate(root, device)
-    review(root)
+        if delayed:
+            train(root, PARTIES, device, delayed=True)
+        for arm in arms[2:]:
+            list(pool.map(lambda p:simulate(p, arm), PARTIES))
+    evaluate(root, device, delayed=delayed)
+    review(root, delayed=delayed)
 
 
 if __name__ == "__main__":
@@ -58,4 +62,5 @@ if __name__ == "__main__":
     cli.add_argument("--workers", type=int, choices=(1,2,3,4), default=4)
     cli.add_argument("--device", choices=("cpu","cuda"), default="cpu")
     cli.add_argument("--preview", action="store_true")
+    cli.add_argument("--delayed", action="store_true", help="Also fit round-end credit on the same training split")
     campaign(**vars(cli.parse_args()))

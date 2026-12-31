@@ -15,10 +15,32 @@ from desktop_shop_gate import obstruction
 _POPUP = "Desktop.VerifyShopPopup"
 _BLOCKED = "Desktop.ShopBlocked"
 _CAPACITY = "Desktop.OperatorFull"
+_PENDING = "Desktop.PriorPurchase"
 
 
 def _joint(reader):
     return (getattr(reader, "mode_id_hint", None) or "").startswith("mode_multi_")
+
+
+def _prior_popup(shop, order, context, image):
+    # A previous round's prompt can also pass the generic operator details
+    # check. Check the union of calibrated centers before relying on the HUD.
+    if (getattr(order,"reward_kind",None) is not None or
+            getattr(image,"shape",None)!=(720,1280,3)):
+        return False
+    layouts = (getattr(order.reader,"slots",{}) or {}).get("shop",{}).get("layouts",{})
+    centers = {tuple(pos["center"]) for layout in layouts.values() for pos in layout}
+    owner = getattr(order,"_shop_owner",None)
+    dy = 87 if getattr(getattr(owner,"guard",None),"pc",False) else 95
+    for x,y in centers:
+        # The pinned ColorMatch needs at least 300 pixels with green >= 190.
+        # A positive result must still pass the native color check.
+        if (image[y+dy:y+dy+4,x-50:x+50,1]>=190).sum()<300:
+            continue
+        frame = shop.Frame(context,image)
+        if frame.hit("InScene.PurchaseConfirmation",roi=[x-50,y+dy,100,4],roi_offset=[0,0,0,0]):
+            return True
+    return False
 
 
 def _capacity_veto(order, image):
@@ -201,6 +223,10 @@ def _install(shop):
             if getattr(self, "_copy_closed", False):
                 return None
             kind = json.loads(argv.custom_recognition_param)
+            if kind == _PENDING:
+                if getattr(self,"_prior_popup",False) is True:
+                    return (0,0,1,1)
+                return None
             if kind == _CAPACITY:
                 if (getattr(self, "_operator_full", False) is True
                         and not getattr(self, "_joint_selection", None)):
@@ -219,6 +245,9 @@ def _install(shop):
             if kind in (_POPUP, "target") and _joint(self.reader):
                 self._shop_started = perf_counter()
                 if _capacity_veto(self, argv.image):
+                    return None
+                if kind=="target" and _prior_popup(shop,self,context,argv.image):
+                    self._prior_popup = self._shop_blocked = True
                     return None
             if kind == _POPUP:
                 if argv.image.shape != (720, 1280, 3):
@@ -352,6 +381,17 @@ def _install(shop):
                                        pre_delay=0, post_delay=0, max_hit=1),
                         _POPUP: {"recognition": "Custom", "custom_recognition": "ArkShopBuy",
                                  "custom_recognition_param": _POPUP}}
+            if getattr(order,"reward_kind",None) is None:
+                # Keep the native navigation order, with a passive exit before
+                # generic detail dismissal. No prior prompt may be confirmed.
+                override["Scene.ShopChoice"] = {"next":[
+                    "[Anchor]Scene.ShopFirst","[Anchor]Scene.ShopSecond",_PENDING,
+                    "Shop.SlotSold","Scene.ActionBoundary","[JumpBack]Scene.CloseMatchInfo",
+                    "[JumpBack]Scene.CloseEnemyPreview","[JumpBack]Scene.CloseEquipmentFull",
+                    "[JumpBack]Scene.CloseOperator","[JumpBack]Scene.CloseBond","[JumpBack]Scene.OpenRack"]}
+                override[_PENDING] = dict(recognition="Custom",custom_recognition="ArkShopBuy",
+                                          custom_recognition_param=_PENDING,action="StopTask",
+                                          pre_delay=0,post_delay=0,max_hit=1)
             ticket = getattr(order.reader, "_shop_copy", None)
             if ticket is not None:
                 if ticket.order is not None:
@@ -361,6 +401,8 @@ def _install(shop):
             order._shop_owner = owner
             try:
                 result = task(tasker, entry, override)
+                if getattr(order,"_prior_popup",False) is True and getattr(result,"last",None)==_PENDING:
+                    raise RuntimeError("商店已有待确认的购买，未点击或关闭，请手动核对")
                 window = getattr(order, "_shop_clock", None)
                 if (owner is not None and window and owner.state.mode_id == window[0]
                         and owner.state.round == order.expected_round):

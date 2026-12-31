@@ -31,6 +31,14 @@ def banner(y=522, *, color=AMBER, icon=True, centers=(562, 738)):
 
 
 class CapacityTests(unittest.TestCase):
+    def test_vertical_drift_needs_both_complete_glyphs(self):
+        for anchor in (522,677):
+            for y in (anchor-2,anchor+2):
+                self.assertEqual(position(banner(y),moving=False),y)
+                self.assertIsNone(position(banner(y,icon=False)))
+                self.assertIsNone(position(banner(y,centers=(562,))))
+                self.assertIsNone(position(banner(y,centers=(738,))))
+
     def test_standard_bgr_open_and_closed_repeat_without_mutation(self):
         for y in (522, 677):
             with self.subTest(y=y):

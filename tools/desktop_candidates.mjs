@@ -16,9 +16,10 @@ const expected='a6750a6c713d4201b69691caeaee679bc59a996a0332da6c51fc192fc40aefdf
 
 // The JS enumerator admits a third copy even with no free slot. The engine
 // checks handSlot before merging, so that purchase would fail with HAND_FULL.
-export function hasPurchaseSpace(req,ps,slot){
-  if(req.phase!=='econ'||!req.state.config?.modeId?.startsWith('mode_multi_')
-      ||slot?.kind!=='chess')return true;
+export function hasPurchaseSpace(req,ps,slot,index){
+  if(req.phase!=='econ'||!req.state.config?.modeId?.startsWith('mode_multi_'))return true;
+  if(req.jointCandidateGuard===true && req.jointSpentSlots?.includes(index))return false;
+  if(slot?.kind!=='chess')return true;
   const room=ps.handSlot('chess');
   return Number.isInteger(room)&&room>=0;
 }
@@ -150,7 +151,7 @@ if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===entry.href){
       JSON.stringify(new URL('./desktop_alpha040.mjs', import.meta.url).href) + ';\n';
     const code = source.toString().replace(original,extension)
       .replace('return prices.has(ps.shop.slots[act.idx]);',
-        'return prices.has(ps.shop.slots[act.idx]) && hasPurchaseSpace(req,ps,ps.shop.slots[act.idx]);')
+        'return prices.has(ps.shop.slots[act.idx]) && hasPurchaseSpace(req,ps,ps.shop.slots[act.idx],act.idx);')
       .replace('net: A.loadAttn(path)', 'net: modern(path) ? null : A.loadAttn(path)')
       .replace('export async function predict(', 'async function evaluate(')
       .replace('A.forward(net, ti, tf, ptr, candidates)',

@@ -1160,7 +1160,9 @@ class DesktopLive(PrepLink):
             ensure_clear(self)
             economy.check_once(self)
             hand_guard.check_once(self)
-        with desktop_first_field.decision(self), desktop_squad.decision(self), desktop_replacement.decision(self):
+        import desktop_shop_orders
+        with (desktop_first_field.decision(self), desktop_squad.decision(self),
+              desktop_replacement.decision(self), desktop_shop_orders.decision(self)):
             super().io_decide()
         self.guard.check()
         if self.reverse is not None:

@@ -164,6 +164,11 @@ def replay(prior=False):
                 assert len(ctrl.inputs)==1
                 status="selectedOnly"
                 blocked=getattr(exc,"blocked",False)
+            except RuntimeError as exc:
+                if label!="priorPopup" or "商店已有待确认的购买" not in str(exc):
+                    raise
+                assert not ctrl.inputs
+                status="pending"
             finally:
                 tasker.screen_recognizers.desktop_wait_owner=None
             cases[label]=dict(before=before,after=after,expectedMode=mode,inputs=ctrl.inputs,
@@ -200,6 +205,9 @@ def replay(prior=False):
                 assert equipment=="noInput"
                 assert test("equipmentOnly","startEquipment","buyEquipment")==equipment
                 assert test("cleanAfterFull","start","buy")=="submitted"
+                if hasattr(desktop_shop,"_PENDING"):
+                    assert test("priorPopup","buy","buy")=="pending"
+                    assert cases["priorPopup"]["captures"]==1 and not cases["priorPopup"]["inputs"]
         ctrl.before,ctrl.after,ctrl.inputs="start","buy",[]
         recovery={}
         for mode in (MODE,"mode_multi_normal"):

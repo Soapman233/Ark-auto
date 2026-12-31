@@ -4,6 +4,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[0.10.3 联合商店重单与四组强化学习](docs/多人商店重单与强化学习-v0.10.3.md) · [商店记录](tools/desktop_shop_orders.py) · [离线奖励](tools/alpha040_credit.py)<!-- runs/desktop/assessment106/README.md -->
+
 [0.10.2 满员提示与收尾换人](docs/多人满员与收尾保护-v0.10.2.md) · [现阵核对](tools/desktop_end_guard.py) · [回归测试](tests/test_desktop_end_guard.py)<!-- runs/desktop/assessment105/README.md -->
 
 [核心卡探索与复赛](docs/核心卡探索与复赛.md) · [四组并行采样和强化学习](tools/alpha040_explore_campaign.py) · [双核和主盟约留存](tools/alpha040_retention.py)<!-- runs/desktop/assessment104/README.md -->

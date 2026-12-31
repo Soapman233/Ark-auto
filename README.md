@@ -97,10 +97,12 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 > [!WARNING]
 > **Avoid public matchmaking.** Automation can put your account at risk and affect teammates. Supply picks still require manual input.
 
-| Check | Status for the 0.10.2 test build |
+| Check | Status for the 0.10.3 test build |
 | --- | --- |
 | [AlphaArk 0.4.0](docs/AlphaArk-0.4.0-v0.9.7.md) | Across 100 multiplayer positions, warm decision latency at P95 fell from 48 to 12 ms. Median working set grew by 180 MiB. With three fixed model teammates, both versions cleared 32/32 simulated hidden bosses. |
 | [PC replay tests](docs/多人回合识别与手牌出售-v0.9.6.md) | In 72 offline cases, the new round check blocked all 24 false Ready confirmations seen in the previous build. It also rejected two valid round 2 cases with heavy compression. |
+| [Duplicate purchases](docs/多人商店重单与强化学习-v0.10.3.md) | In PC and ADB replays, changing the command ID no longer triggered a second purchase of the same listing. One simulated PC confirmation was unreadable. |
+| [Round-end rewards](docs/多人商店重单与强化学习-v0.10.3.md) | On 128 new paired openings, both PPO variants won 126 main battles and cleared 113 hidden bosses. AlphaArk won 125 and cleared 114. The default stays unchanged. |
 | [Full hand and final swaps](docs/多人满员与收尾保护-v0.10.2.md) | On 127 archived positions, the client kept the current board in 43 cases where facing was unknown. The remaining 84 plans were unchanged. Live multiplayer review is still pending. |
 | [PC reconnect](docs/PC联合重连与持续核图-v0.10.1.md) | Offline replays stopped 18 conflicting map cases and 10 round regressions. Reconnecting still needs a readable timer. A heavily loaded PC missed an 11-second window. |
 | [PC timer checks](docs/PC联合地图与同帧核对-v0.10.0.md) | The fallback read 206 of 222 unobstructed blue timers in the same regression set, up from 119. All 206 matched the labels. It abstained on 70 obstructed frames. |

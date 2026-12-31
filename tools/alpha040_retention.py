@@ -8,7 +8,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from alpha040_lineups import PARTIES, CATALOG, checked, digest, read, require, styles
 from alpha040_ppo import VOCAB, core_ids
-from alpha040_explore_report import ARMS, validate_splits
+from alpha040_explore_report import campaign_arms, validate_splits
 from alpha040_lineup_report import outcomes, compare
 
 
@@ -97,26 +97,27 @@ def scan(root, party, phase, catalog, lookup, bonds, np):
     return matches, rows, layout_failures(matches,done["stats"]["gen"])
 
 
-def review(root):
+def review(root, *, delayed=False):
+    arms = campaign_arms(delayed)
     import numpy as np
 
     catalog = styles()
     lookup = core_ids(catalog)
     bonds = read(VOCAB)["bonds"]
-    by_arm = {k:{} for k in ARMS}
-    games = {k:{} for k in ARMS}
+    by_arm = {k:{} for k in arms}
+    games = {k:{} for k in arms}
     fallbacks = {}
     seen = set()
     for party in PARTIES:
         tests = {}
-        for arm in ARMS:
+        for arm in arms:
             tests[arm],rows,fallback = scan(root,party,arm,catalog,lookup,bonds,np)
             games[arm].update(outcomes(tests[arm]))
             by_arm[arm].update(rows)
             if fallback:
                 fallbacks[party+"/"+arm] = fallback
         train = read(root/party/"train"/"plan.json")
-        seen = validate_splits(range(train["seed"],train["seed"]+train["count"]), tests, seen)
+        seen = validate_splits(range(train["seed"],train["seed"]+train["count"]), tests, seen, delayed=delayed)
     common = sorted(set.intersection(*(set(rows) for rows in by_arm.values())))
     reports = {}
     for arm, rows in by_arm.items():
@@ -133,7 +134,7 @@ def review(root):
         print(arm, len(common), {k:v for k,v in reports[arm].items() if k not in ("failures","recovered")})
     excluded = {event["seed"] for events in fallbacks.values() for event in events}
     clean = {k:{s:v for s,v in group.items() if s not in excluded} for k,group in games.items()}
-    sensitivity = {k:compare(clean[k],clean["trial"]) for k in ("base","guide") if clean[k]}
+    sensitivity = {k:compare(clean[k],clean[arms[-1]]) for k in arms[:-1] if clean[k]}
     report = dict(offline=True, deviceInputs=0, deployed=False, verifiedLive=False,
                   allLayoutsApplied=not fallbacks, excludingFallbackSeeds=sensitivity,
                   pairedSeats=len(common), placementFallbacks=fallbacks, arms=reports)
@@ -143,4 +144,5 @@ def review(root):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("root", type=Path)
-    review(cli.parse_args().root)
+    cli.add_argument("--delayed",action="store_true")
+    review(**vars(cli.parse_args()))

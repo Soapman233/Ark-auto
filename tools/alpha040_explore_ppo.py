@@ -15,6 +15,7 @@ from alpha040_explore import KEY, NAMES, initial, profiles, verified
 from alpha040_lineups import (PARTIES, CATALOG, CONFIG, bands, checked, digest, read,
                               ref, require, settings, styles)
 from alpha040_ppo import core_ids, proxy, visible
+import alpha040_credit as credit
 
 
 def labels(run, step, target):
@@ -167,8 +168,17 @@ def terminal_rows(run,games,style,lookup,np):
     return rows
 
 
-def update(run,games,style,lookup,records,start,torch,np):
+def update(run,games,style,lookup,records,start,torch,np,*,delayed=False):
     rows=terminal_rows(run,games,style,lookup,np)
+    if delayed:
+        for game,r in zip(games,rows):
+            bonus,streak,stats=credit.targets(run,game,style,lookup)
+            # Hidden wins receive more credit than entry alone. Keep the
+            # underlying proxy and the changes separate in the audit.
+            r["originalReward"]=r["reward"]
+            r["reward"]+=.60*r["cleared"]
+            r["credit"]=dict(steps=bonus,streak=streak,stats=stats,
+                             eligibleSteps=sorted(set(bonus).intersection(records)))
     rewards=np.asarray([r["reward"] for r in rows])
     centered=(rewards-rewards.mean())*(len(rows)/(len(rows)-1))
     values=[]
@@ -179,7 +189,15 @@ def update(run,games,style,lookup,records,start,torch,np):
             elsewhere=[other["position"][rnd] for other in rows
                        if other is not r and rnd in other["position"]]
             dense=r["position"][rnd]-float(np.mean(elsewhere)) if elsewhere else 0.
-            values.append((*records[s],centered[i]+dense,1/len(active)))
+            value=centered[i]+dense
+            if delayed:
+                value+=r["credit"]["steps"].get(s,0.)
+                if rnd in r["credit"]["streak"]:
+                    peers=[other["credit"]["streak"][rnd] for other in rows
+                           if other is not r and rnd in other["credit"]["streak"]]
+                    if peers:
+                        value+=.50*(r["credit"]["streak"][rnd]-float(np.mean(peers)))
+            values.append((*records[s],value,1/len(active)))
     require(values,"No legal core-card decision for "+style["id"])
     mass,gap,selected,returns,weight=(torch.tensor(np.asarray(x),dtype=torch.float64)
                                      for x in zip(*values))
@@ -223,7 +241,7 @@ def update(run,games,style,lookup,records,start,torch,np):
     return theta.tolist(),report
 
 
-def train(root,parties,device):
+def train(root,parties,device,*,delayed=False):
     import numpy as np
     import torch
     catalog=styles()
@@ -239,12 +257,14 @@ def train(root,parties,device):
             if not sid:
                 continue
             games=[m[seat] for m in matches.values()]
-            weights[sid],reports[sid]=update(run,games,catalog[sid],lookup,records,init[sid],torch,np)
+            weights[sid],reports[sid]=update(run,games,catalog[sid],lookup,records,init[sid],torch,np,delayed=delayed)
         report=dict(engine=plan["engine"],training=digest(source/"games.json"),
                     trainPlan=digest(source/"plan.json"),trainer=digest(Path(__file__)),names=NAMES,
                     audit=audit,init=init,weights=weights,seats=reports,offline=True,deviceInputs=0,
                     deployed=False,verifiedLive=False)
-        with (family/"policy.json").open("x",encoding="utf8") as out:
+        if delayed:
+            report["credit"]=credit.signature()
+        with (family/("credit-policy.json" if delayed else "policy.json")).open("x",encoding="utf8") as out:
             json.dump(report,out,indent=2,ensure_ascii=False,allow_nan=False)
         print(party,audit,[(sid,item["support"]) for sid,item in reports.items()],flush=True)
 
@@ -254,4 +274,5 @@ if __name__=="__main__":
     parser.add_argument("root",type=Path)
     parser.add_argument("parties",choices=PARTIES,nargs="+")
     parser.add_argument("--device",choices=["cpu","cuda"],default="cpu")
+    parser.add_argument("--delayed",action="store_true")
     train(**vars(parser.parse_args()))

@@ -9,6 +9,7 @@ from time import perf_counter
 
 from desktop_rescan_budget import full_window
 import desktop_shop_field
+import desktop_shop_orders as orders
 import desktop_shop_window
 
 _AREAS = {"board", "hand", "temp"}
@@ -592,6 +593,27 @@ def _verified_refresh(live, proof):
             and all(_quote(view, i) for i in range(len(current))))
 
 
+def _complete_rack(state, view, level):
+    read = _refresh_read(state,view,level)
+    if read is None or None in read:
+        return False
+    # The HUD normally omits per-slot frozen flags and free-refresh counters.
+    # Only fields needed for the verified transaction may veto this proof.
+    for field in view.get("unread") or ():
+        if (not isinstance(field,str) or field in ("self.shop","self.shop.level","self.shop.rewardPhase")
+                or (field.startswith("self.shop.slots[") and not field.endswith("].frozen"))):
+            return False
+    return True
+
+
+def _order_refresh(live, receipt):
+    if not orders.active(live) or not isinstance(receipt,dict) or receipt.get("action")!="refresh":
+        return None
+    proof = _submitted_refresh(live,receipt)
+    if proof and all(_complete_rack(live.state,view,proof[4]) for view in (live.observed,live.model_state)):
+        return proof
+
+
 def _rescan_conflicts(live, before, view, result):
     """Keep an existing disputed location across a second tracker assignment."""
     from desktop_recovery import _record_conflicts
@@ -741,6 +763,7 @@ class ShopRecovery:
 
     def _receipt(self, result):
         desktop_shop_field.invalidate(self)
+        self._order_refresh = _order_refresh(self,result)
         carry = _carry_paid(self, result)
         self._shop_refresh = None
         self._previous_paid = None
@@ -777,6 +800,7 @@ class ShopRecovery:
 
     def io_read(self, entry):
         desktop_shop_field.invalidate(self)
+        fresh, self._order_refresh = getattr(self,"_order_refresh",None), None
         proof, self._shop_refresh = self._shop_refresh, None
         result = super().io_read(entry)
         self._check_shop_rescan(self.observed)
@@ -800,6 +824,9 @@ class ShopRecovery:
                         or not all(type(t) in (int, float) and isfinite(t) for t in (deadline, current))
                         or current > deadline or _remaining(self, self.guard.check) <= 0):
                     raise RuntimeError("刷新重读期间商店或时限已变化，请手动核对")
+        if (fresh and entry=="Screen.ReadPreparation" and _complete_rack(self.state,self.observed,fresh[4])
+                and _verified_refresh(self,fresh)):
+            self._spent_listings = None
         if proof and entry == "Screen.ReadPreparation" and _verified_refresh(self, proof):
             self.log(dict(screen="preparation", round=self.state.round, decision="shop refresh verified",
                           result=dict(sourceCommandId=proof[2], actions=self.state.actions,
@@ -906,6 +933,7 @@ class ShopRecovery:
 
     def io_buy(self):
         desktop_shop_window.dispatch(self, "buy")
+        orders.check(self)
         return super().io_buy()
 
     def _check_repeat_refresh(self):
@@ -950,6 +978,12 @@ class ShopRecovery:
         return super().io_ready()
 
     def _buy(self, a, st, *, slot=None):
+        ticket = orders.order(self,st,slot)
+        result = self._send_purchase(a,st,slot=slot)
+        orders.record(self,ticket,result)
+        return result
+
+    def _send_purchase(self, a, st, *, slot=None):
         if self._shop_rescan is not None:
             raise RuntimeError("已阻止重复点选未确认的商店卡牌")
         prior = getattr(self, "_unconfirmed_card", None)

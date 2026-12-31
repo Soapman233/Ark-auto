@@ -4,6 +4,14 @@ import {projected,rerank,applyProjected} from '../tools/joint_executable_candida
 import {chooseForDesktop,hasPurchaseSpace} from '../tools/desktop_candidates.mjs';
 const checks=['projection','missing','empty','placement','mandatory','dice'];
 const reqFull={phase:'econ',state:{config:{modeId:'mode_multi_abyss'}}};
+const spent={...reqFull,jointCandidateGuard:true,jointSpentSlots:[0]};
+for(const kind of ['chess','item']){
+  const room={handSlot:()=>3};
+  assert.equal(hasPurchaseSpace(spent,room,{kind},0),false);
+  assert.equal(hasPurchaseSpace(spent,room,{kind},1),true);
+  assert.equal(hasPurchaseSpace({...spent,phase:'offer'},room,{kind},0),true);
+  assert.equal(hasPurchaseSpace({...spent,jointCandidateGuard:false},room,{kind},0),true);
+}
 const noRoom={handSlot:kind=>{assert.equal(kind,'chess');return -1;},completesChessMerge:()=>true};
 assert.equal(hasPurchaseSpace(reqFull,noRoom,{kind:'chess'}),false);
 assert.equal(hasPurchaseSpace(reqFull,{handSlot:()=>0},{kind:'chess'}),true);

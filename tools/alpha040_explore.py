@@ -40,14 +40,17 @@ def initial(party):
 def run(root, party, phase, first=103200000, training=24, holdout=16, jobs=2):
     train = phase=="train"
     start,count = schedule(party,"train" if train else "base",first,training,holdout)
-    require(phase in ("train","base","guide","trial","original"),"Unknown split")
+    require(phase in ("train","base","guide","trial","credit","original"),"Unknown split")
     folder = root.resolve()/party
     engine = ENGINE if phase=="original" else verified()
     env = settings(party,True)
-    if phase in ("train","guide","trial"):
+    if phase in ("train","guide","trial","credit"):
         weights = initial(party)
-        if phase=="trial":
-            policy = read(folder/"policy.json")
+        if phase in ("trial","credit"):
+            from alpha040_credit import signature
+            policy = read(folder/("credit-policy.json" if phase=="credit" else "policy.json"))
+            require(policy.get("credit")== (signature() if phase=="credit" else None),
+                    "Mismatched reward function")
             plan = read(folder/"train/plan.json")
             require(policy["training"] == digest(folder/"train/games.json") and plan["seed"]+plan["count"]<=start
                     and plan["seed"]==schedule(party,"train",first,training,holdout)[0]
@@ -62,7 +65,7 @@ if __name__ == "__main__":
     parser=ArgumentParser(description=__doc__)
     parser.add_argument("root",type=Path)
     parser.add_argument("party",choices=PARTIES)
-    parser.add_argument("phase",choices=["train","base","guide","trial","original"])
+    parser.add_argument("phase",choices=["train","base","guide","trial","credit","original"])
     parser.add_argument("--first",type=int,default=103200000)
     parser.add_argument("--training",type=int,default=24)
     parser.add_argument("--holdout",type=int,default=16)

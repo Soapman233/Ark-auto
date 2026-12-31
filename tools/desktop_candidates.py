@@ -10,6 +10,7 @@ from harness.sidecar import ENGINE, Sidecar, SidecarError
 import desktop_first_field
 import desktop_replacement
 import desktop_shop_field
+import desktop_shop_orders
 import desktop_squad
 
 
@@ -87,6 +88,7 @@ class DesktopSidecar(Sidecar):
         self.ms: dict[str, list] = {}
 
     def request(self, op: str, state: dict, **kw) -> dict:
+        kw.pop("jointSpentSlots", None)
         kw.pop("jointCandidateGuard", None)
         kw.pop("jointOpeningMs", None)
         kw.pop("jointOpeningBudget", None)
@@ -97,6 +99,9 @@ class DesktopSidecar(Sidecar):
         joint = kw.get("phase") == "econ" and isinstance(mode, str) and mode.startswith("mode_multi_")
         if joint:
             kw["jointCandidateGuard"] = True
+            spent = desktop_shop_orders.exclude(self,state)
+            if spent:
+                kw["jointSpentSlots"] = spent
             left = desktop_first_field.remaining_ms(self, state)
             plan = None
             if left is not None:

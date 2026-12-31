@@ -79,14 +79,16 @@ def _stem(green, x, y):
     return offset, int(contrast.max()) / (30 * 11)
 
 
-def _operator_notice(image, y):
-    if not _amber_notice(image, y):
-        return False
+def _operator_text(image, y):
     green = image[:, :, 1]
     if not all(_has_crossbars(green, x, y) for x in _GLYPHS):
         return False
     (left, a), (right, b) = (_stem(green, x, y) for x in _GLYPHS)
     return abs(left - right) <= 1 and min(a, b) >= 8 and a + b >= 30
+
+
+def _operator_notice(image, y):
+    return _amber_notice(image,y) and _operator_text(image,y)
 
 
 def position(image, *, moving=True):
@@ -99,11 +101,21 @@ def position(image, *, moving=True):
 
     if not isinstance(image, np.ndarray) or image.shape != (720, 1280, 3) or image.dtype != np.uint8:
         return None
+    retry = []
     for y in (_OPEN, _CLOSED):
-        if _operator_notice(image, y):
+        if not _amber_notice(image,y):
+            continue
+        if _operator_text(image,y):
             return y
+        retry.append(y)
     if moving:
         for y in _moving_rows(image):
             if _operator_notice(image, y):
+                return y
+    # Normalization can shift a stationary banner by two pixels. Recheck
+    # both wings, the icon and the full text at the same physical height.
+    for center in retry:
+        for y in (center-2,center+2):
+            if _operator_notice(image,y):
                 return y
     return None
