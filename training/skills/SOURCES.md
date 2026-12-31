@@ -129,17 +129,17 @@
 | [站位生成器](https://github.com/Archettto/alpha-ark/blob/v0.3.2/training/train/gen/export_gen_rs.py) | — | 标题、目录或未核实的引用 | [AlphaArk-0.3.2接入评估.md L20](../../docs/AlphaArk-0.3.2接入评估.md#L20) |
 | [前端适配说明](https://github.com/Archettto/alpha-ark/blob/v0.4.0/engine/FRONTEND.md) | — | 标题、目录或未核实的引用 | [AlphaArk-0.4.0-v0.9.7.md L42](../../docs/AlphaArk-0.4.0-v0.9.7.md#L42) |
 | [prepfin](https://github.com/Archettto/alpha-ark/blob/v0.4.0/engine/PREPFIN.md) | — | 标题、目录或未核实的引用 | [AlphaArk-0.4.0-v0.9.7.md L45](../../docs/AlphaArk-0.4.0-v0.9.7.md#L45) |
-| [Rust 引擎](https://github.com/Archettto/alpha-ark/blob/v0.4.0/engine/src/coop.rs) | — | 标题、目录或未核实的引用 | [AlphaArk训练与追赶实验.md L7](../../docs/AlphaArk训练与追赶实验.md#L7) |
-| [经济模型](https://github.com/Archettto/alpha-ark/blob/v0.4.0/training/econ/full/attn/model.py) | — | 标题、目录或未核实的引用 | [AlphaArk训练与追赶实验.md L8](../../docs/AlphaArk训练与追赶实验.md#L8) |
-| [PPO 训练器](https://github.com/Archettto/alpha-ark/blob/v0.4.0/training/econ/full/attn/ppo_attn.py) | — | 标题、目录或未核实的引用 | [AlphaArk训练与追赶实验.md L9](../../docs/AlphaArk训练与追赶实验.md#L9) |
-| [Token 读取器](https://github.com/Archettto/alpha-ark/blob/v0.4.0/training/econ/full/attn/tokens.py) | — | 标题、目录或未核实的引用 | [AlphaArk训练与追赶实验.md L32](../../docs/AlphaArk训练与追赶实验.md#L32) |
-| [多人奖励函数](https://github.com/Archettto/alpha-ark/blob/v0.4.0/training/econ/full/real_reward.py) | — | 标题、目录或未核实的引用 | [AlphaArk训练与追赶实验.md L10](../../docs/AlphaArk训练与追赶实验.md#L10) |
-| [站位生成器](https://github.com/Archettto/alpha-ark/blob/v0.4.0/training/train/gen/rl_gen.py) | — | 标题、目录或未核实的引用 | [AlphaArk训练与追赶实验.md L11](../../docs/AlphaArk训练与追赶实验.md#L11) |
+| [Rust 引擎](https://github.com/Archettto/alpha-ark/blob/v0.4.0/engine/src/coop.rs) | — | 标题、目录或未核实的引用 | [AlphaArk训练与追赶实验.md L29](../../docs/AlphaArk训练与追赶实验.md#L29) |
+| [经济模型](https://github.com/Archettto/alpha-ark/blob/v0.4.0/training/econ/full/attn/model.py) | — | 标题、目录或未核实的引用 | [AlphaArk训练与追赶实验.md L30](../../docs/AlphaArk训练与追赶实验.md#L30) |
+| [PPO 训练器](https://github.com/Archettto/alpha-ark/blob/v0.4.0/training/econ/full/attn/ppo_attn.py) | — | 标题、目录或未核实的引用 | [AlphaArk训练与追赶实验.md L31](../../docs/AlphaArk训练与追赶实验.md#L31) |
+| [Token 读取器](https://github.com/Archettto/alpha-ark/blob/v0.4.0/training/econ/full/attn/tokens.py) | — | 标题、目录或未核实的引用 | [AlphaArk训练与追赶实验.md L54](../../docs/AlphaArk训练与追赶实验.md#L54) |
+| [多人奖励函数](https://github.com/Archettto/alpha-ark/blob/v0.4.0/training/econ/full/real_reward.py) | — | 标题、目录或未核实的引用 | [AlphaArk训练与追赶实验.md L32](../../docs/AlphaArk训练与追赶实验.md#L32) |
+| [站位生成器](https://github.com/Archettto/alpha-ark/blob/v0.4.0/training/train/gen/rl_gen.py) | — | 标题、目录或未核实的引用 | [AlphaArk训练与追赶实验.md L33](../../docs/AlphaArk训练与追赶实验.md#L33) |
 | [Archettto/alpha-ark v0.3.1](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.1) | — | 标题、目录或未核实的引用 | [执行计划.md L5](../../docs/执行计划.md#L5)<br>[第十一阶段连续训练与原版对照.md L82](../../docs/第十一阶段连续训练与原版对照.md#L82) |
 | [官方发布页](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.2) | — | 标题、目录或未核实的引用 | [AlphaArk-0.3.2接入评估.md L11](../../docs/AlphaArk-0.3.2接入评估.md#L11)<br>[AlphaArk-0.3.2接入评估.md L18](../../docs/AlphaArk-0.3.2接入评估.md#L18)<br>[AlphaArk-0.3.2接入评估.md L67](../../docs/AlphaArk-0.3.2接入评估.md#L67) |
-| [上游发布页](https://github.com/Archettto/alpha-ark/releases/tag/v0.4.0) | — | 标题、目录或未核实的引用 | [AlphaArk-0.4.0-v0.9.7.md L9](../../docs/AlphaArk-0.4.0-v0.9.7.md#L9)<br>[AlphaArk训练与追赶实验.md L13](../../docs/AlphaArk训练与追赶实验.md#L13) |
+| [上游发布页](https://github.com/Archettto/alpha-ark/releases/tag/v0.4.0) | — | 标题、目录或未核实的引用 | [AlphaArk-0.4.0-v0.9.7.md L9](../../docs/AlphaArk-0.4.0-v0.9.7.md#L9)<br>[AlphaArk训练与追赶实验.md L35](../../docs/AlphaArk训练与追赶实验.md#L35) |
 | [v0.4.0 固定提交](https://github.com/Archettto/alpha-ark/tree/74913c77c39fb62aa1d7f22954b843c08bc1e6d1) | — | 标题、目录或未核实的引用 | [AlphaArk-0.4.0-v0.9.7.md L51](../../docs/AlphaArk-0.4.0-v0.9.7.md#L51) |
-| [上游说明](https://github.com/Archettto/alpha-ark/tree/v0.4.0)<br>[示例](https://github.com/Archettto/alpha-ark/tree/v0.4.0#联合模拟终极模拟) | — | 标题、目录或未核实的引用 | [AlphaArk-0.4.0-v0.9.7.md L9](../../docs/AlphaArk-0.4.0-v0.9.7.md#L9)<br>[AlphaArk训练与追赶实验.md L11](../../docs/AlphaArk训练与追赶实验.md#L11) |
+| [上游说明](https://github.com/Archettto/alpha-ark/tree/v0.4.0)<br>[示例](https://github.com/Archettto/alpha-ark/tree/v0.4.0#联合模拟终极模拟) | — | 标题、目录或未核实的引用 | [AlphaArk-0.4.0-v0.9.7.md L9](../../docs/AlphaArk-0.4.0-v0.9.7.md#L9)<br>[AlphaArk训练与追赶实验.md L33](../../docs/AlphaArk训练与追赶实验.md#L33) |
 | [ArkHarness](https://github.com/ArkStrongholdRL/ArkHarness) | — | 标题、目录或未核实的引用 | [自动化与训练.md L28](../../docs/自动化与训练.md#L28)<br>[自动化与训练.md L42](../../docs/自动化与训练.md#L42) |
 | [使用指南](https://github.com/ArkStrongholdRL/ArkHarness/blob/main/guide/README.md) | — | 标题、目录或未核实的引用 | [MuMu实机与多人计时.md L43](../../docs/MuMu实机与多人计时.md#L43) |
 | [ArkHarness v0.4.0](https://github.com/ArkStrongholdRL/ArkHarness/releases/tag/v0.4.0) | — | 标题、目录或未核实的引用 | [MuMu实机与多人计时.md L43](../../docs/MuMu实机与多人计时.md#L43)<br>[MuMu控制与性能复盘.md L14](../../docs/MuMu控制与性能复盘.md#L14) |

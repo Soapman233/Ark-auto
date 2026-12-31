@@ -3997,7 +3997,7 @@
       "references": [
         {
           "file": "docs/AlphaArk训练与追赶实验.md",
-          "line": 7,
+          "line": 29,
           "title": "Rust 引擎",
           "url": "https://github.com/Archettto/alpha-ark/blob/v0.4.0/engine/src/coop.rs",
           "styleIds": [],
@@ -4020,7 +4020,7 @@
       "references": [
         {
           "file": "docs/AlphaArk训练与追赶实验.md",
-          "line": 8,
+          "line": 30,
           "title": "经济模型",
           "url": "https://github.com/Archettto/alpha-ark/blob/v0.4.0/training/econ/full/attn/model.py",
           "styleIds": [],
@@ -4043,7 +4043,7 @@
       "references": [
         {
           "file": "docs/AlphaArk训练与追赶实验.md",
-          "line": 9,
+          "line": 31,
           "title": "PPO 训练器",
           "url": "https://github.com/Archettto/alpha-ark/blob/v0.4.0/training/econ/full/attn/ppo_attn.py",
           "styleIds": [],
@@ -4066,7 +4066,7 @@
       "references": [
         {
           "file": "docs/AlphaArk训练与追赶实验.md",
-          "line": 32,
+          "line": 54,
           "title": "Token 读取器",
           "url": "https://github.com/Archettto/alpha-ark/blob/v0.4.0/training/econ/full/attn/tokens.py",
           "styleIds": [],
@@ -4089,7 +4089,7 @@
       "references": [
         {
           "file": "docs/AlphaArk训练与追赶实验.md",
-          "line": 10,
+          "line": 32,
           "title": "多人奖励函数",
           "url": "https://github.com/Archettto/alpha-ark/blob/v0.4.0/training/econ/full/real_reward.py",
           "styleIds": [],
@@ -4112,7 +4112,7 @@
       "references": [
         {
           "file": "docs/AlphaArk训练与追赶实验.md",
-          "line": 11,
+          "line": 33,
           "title": "站位生成器",
           "url": "https://github.com/Archettto/alpha-ark/blob/v0.4.0/training/train/gen/rl_gen.py",
           "styleIds": [],
@@ -4217,7 +4217,7 @@
         },
         {
           "file": "docs/AlphaArk训练与追赶实验.md",
-          "line": 13,
+          "line": 35,
           "title": "上游对照",
           "url": "https://github.com/Archettto/alpha-ark/releases/tag/v0.4.0",
           "styleIds": [],
@@ -4272,7 +4272,7 @@
         },
         {
           "file": "docs/AlphaArk训练与追赶实验.md",
-          "line": 11,
+          "line": 33,
           "title": "示例",
           "url": "https://github.com/Archettto/alpha-ark/tree/v0.4.0#联合模拟终极模拟",
           "styleIds": [],
