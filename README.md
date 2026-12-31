@@ -103,6 +103,7 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 | [PC replay tests](docs/多人回合识别与手牌出售-v0.9.6.md) | In 72 offline cases, the new round check blocked all 24 false Ready confirmations seen in the previous build. It also rejected two valid round 2 cases with heavy compression. |
 | [PC reconnect](docs/PC联合重连与持续核图-v0.10.1.md) | Offline replays stopped 18 conflicting map cases and 10 round regressions. Reconnecting still needs a readable timer. A heavily loaded PC missed an 11-second window. |
 | [PC timer checks](docs/PC联合地图与同帧核对-v0.10.0.md) | The fallback read 206 of 222 unobstructed blue timers in the same regression set, up from 119. All 206 matched the labels. It abstained on 70 obstructed frames. |
+| [15 lineup policies](docs/四席Rust整局与强化学习.md) | With active commands enabled, both policies won 61 of 64 paired main battles. The new policies cleared 56 hidden bosses against 59 for AlphaArk 0.4.0. The client keeps the original. |
 | [Training study](docs/AlphaArk训练与追赶实验.md) | The second candidate cleared 125 of 128 simulated hidden bosses. The original cleared 124 without teammate snapshots and 122 with them. The differences remain inconclusive. One placement fallback failed the acceptance check. |
 | [Live multiplayer](RELEASING.md) | **0 of 3** consecutive runs verified. Each run must go from round one to results without intervention and pass human review. All three must use the same build, device type, and mode. |
 

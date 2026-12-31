@@ -132,7 +132,7 @@ def reference_model(device, torch, np):
     return restore(torch, np).to(device)
 
 
-def load_run(directory, np):
+def load_run(directory, np, target_band="band_bonus"):
     """Validate a complete four-seat trajectory after loading the reference model."""
     from tokens import Run
     run = Run(str(directory), obs=False)
@@ -144,7 +144,7 @@ def load_run(directory, np):
     require((directory/"cd.f16").stat().st_size == run.K*92*2, "Missing dynamics. Disable SH_LITE.")
     run.cd = np.fromfile(directory/"cd.f16","<f2").reshape(run.K,92)
     run.cY = np.fromfile(directory/"cY.u8","u1").reshape(run.K)
-    seeds, bonus = {}, np.zeros(run.N, bool)
+    seeds, target = {}, np.zeros(run.N, bool)
     cursor = 0
     for g in run.games:
         co = g["real"]["coop"]
@@ -153,13 +153,13 @@ def load_run(directory, np):
         seats = seeds.setdefault(g["seed"], set())
         require(co["seat"] not in seats, "Duplicate seat")
         seats.add(co["seat"])
-        bonus[cursor:cursor+g["n"]] = g["band"] == "band_bonus"
+        target[cursor:cursor+g["n"]] = g["band"] == target_band
         cursor += g["n"]
     require(cursor == run.N and all(seats == set(range(4)) for seats in seeds.values()), "Incomplete match")
     ids = np.flatnonzero(run.kc > 1)
-    require(len(ids) and bonus[ids].any() and np.all((run.a[ids] >= 0) & (run.a[ids] < run.kc[ids])),
-            "No bonus decisions or invalid actions")
-    return run, ids, bonus
+    require(len(ids) and target[ids].any() and np.all((run.a[ids] >= 0) & (run.a[ids] < run.kc[ids])),
+            "No requested seat decisions or invalid actions")
+    return run, ids, target
 
 
 def audit(directory, device):
