@@ -23,7 +23,7 @@ _ENTRY = {"match start","match attached"}
 _ACTION = {"prep", "prep recovery", "recruitment reward", "holdings refresh", "prep start"}
 _PURCHASE = {"Shop.Buy", "Scene.ShopChoice", "Shop.BuySlot", "Shop.BuyPopup", "Shop.Submitted",
              "Scene.ReopenPurchase", "Scene.ConfirmPurchase", "__ScenePrivate.Shop.OpenSlot",
-             "Shop.ConfirmationUnavailable", "Desktop.ShopBlocked", "Observe.UnexpectedScreen",
+             "Shop.ConfirmationUnavailable", "Desktop.ShopBlocked", "Desktop.OperatorFull", "Observe.UnexpectedScreen",
              "Reward.Submit", "Prep.Buy"}
 _ROUTE = ("Live.Step", "Live.Snapshot", "Prep.Entry", "Prep.Read", "Prep.State")
 _TRACK = _PURCHASE | set(_ROUTE) | set(_AREAS.values()) | {
@@ -128,6 +128,9 @@ def _failed(events, row, device):
     reward = result["command"]["name"]=="reward"
     selected = result["reason"]=="shop_confirmation"
     blocked = "shopBlocked" in result
+    capacity = "operatorFull" in result
+    if capacity and (reward or selected or result["operatorFull"] is not True):
+        return False
     if blocked and (not selected or result["shopBlocked"] is not True):
         return False
     trace = [v for v in events if v["name"] in _PURCHASE]
@@ -141,7 +144,7 @@ def _failed(events, row, device):
         expected.extend([("Shop.BuySlot","Click" if device=="adb" else "LongPress"),
                          ("Desktop.ShopBlocked" if blocked else "Shop.ConfirmationUnavailable","StopTask")])
     else:
-        expected.append(("Observe.UnexpectedScreen","StopTask"))
+        expected.append(("Desktop.OperatorFull" if capacity else "Observe.UnexpectedScreen","StopTask"))
     expected.append(("Reward.Submit" if reward else "Prep.Buy","Custom"))
     if ([(v["name"],v["action"]) for v in trace] != expected
             or any(v["success"] is not True for v in trace[:-1]) or trace[-1]["success"] is not False):

@@ -1,5 +1,5 @@
 // Narrow extension for the joint controller's dedicated Node process only.
-// Keep the exact original candidate set, feature vectors and score distribution.
+// Remove unexecutable full-hand purchases before tokenizing the remaining moves.
 // The bridge on disk and the solo backend are unchanged.
 import {registerHooks} from 'node:module';
 import {createHash} from 'node:crypto';
@@ -13,6 +13,15 @@ const kit=new URL('../.runtime/ark-full/ArkHarness/',import.meta.url);
 const adapter=new URL('bridge/alpha_ark.mjs',kit);
 const entry=new URL('bridge/sidecar.mjs',kit);
 const expected='a6750a6c713d4201b69691caeaee679bc59a996a0332da6c51fc192fc40aefdf';
+
+// The JS enumerator admits a third copy even with no free slot. The engine
+// checks handSlot before merging, so that purchase would fail with HAND_FULL.
+export function hasPurchaseSpace(req,ps,slot){
+  if(req.phase!=='econ'||!req.state.config?.modeId?.startsWith('mode_multi_')
+      ||slot?.kind!=='chess')return true;
+  const room=ps.handSlot('chess');
+  return Number.isInteger(room)&&room>=0;
+}
 
 // The same function is used by the four-seat comparison. The caller has
 // already checked that scores are finite and in original candidate order.
@@ -136,10 +145,12 @@ if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===entry.href){
     const source=Buffer.from(result.source);
     if(createHash('sha256').update(source).digest('hex')!==expected||source.toString().split(original).length!==2)
       throw Error('Joint candidate adapter and local AlphaArk bridge differ');
-    const prelude='import {chooseForDesktop,squadProposal,shopField} from '+JSON.stringify(import.meta.url)+';\n';
+    const prelude='import {chooseForDesktop,squadProposal,shopField,hasPurchaseSpace} from '+JSON.stringify(import.meta.url)+';\n';
     const native = 'import {modern,run040,score040} from ' +
       JSON.stringify(new URL('./desktop_alpha040.mjs', import.meta.url).href) + ';\n';
     const code = source.toString().replace(original,extension)
+      .replace('return prices.has(ps.shop.slots[act.idx]);',
+        'return prices.has(ps.shop.slots[act.idx]) && hasPurchaseSpace(req,ps,ps.shop.slots[act.idx]);')
       .replace('net: A.loadAttn(path)', 'net: modern(path) ? null : A.loadAttn(path)')
       .replace('export async function predict(', 'async function evaluate(')
       .replace('A.forward(net, ti, tf, ptr, candidates)',

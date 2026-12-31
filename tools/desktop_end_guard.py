@@ -1,0 +1,195 @@
+"""Keep AlphaArk 0.4.0's end-of-turn swaps consistent with the protected roster."""
+from desktop_core_guard import STYLES, JOINT_STYLES, SOURCE, _formed, _name, _variant
+
+
+def _pending_guard(live, current):
+    row = live.end.row
+    guard = getattr(live, "_core_guard", None)
+    pending = guard and guard.get("status") == "pending"
+    if not pending and row.get("decisionSource") != SOURCE:
+        return False
+    state = live.state
+    if (not pending or guard["action"] != "end" or guard["game"] != state.game
+            or guard["mode"] != state.mode_id or guard["stage"] != state.stage_id
+            or guard["round"] != state.round or guard["id"] != row.get("commandId")
+            or row.get("decisionSource") != SOURCE
+            or guard["board"] != sorted(p["uid"] for p in current)):
+        raise ValueError("核心保护与当前整备不一致，已停止阵容调整")
+    return True
+
+
+def _ranks(style, chess, board):
+    strongest = {}
+    for piece in board:
+        name = _name(chess, piece)
+        if name in style["core"]:
+            variant = _variant(chess, piece)
+            strongest[name] = max(strongest.get(name, 0), int(bool(variant and variant[1])))
+    return strongest
+
+
+def _loss(style, chess, before, after, hand, future_hand, observed, derive):
+    """Only compare whole final rosters. Temporary removals in a swap chain do not count."""
+    current = _ranks(style, chess, before)
+    if len(current) < 2:
+        return None
+    main = style["main"]
+    visible = [b for b in observed if b and b.get("bondId") == main]
+    if (len(visible) != 1 or visible[0].get("active") is not True or visible[0].get("layerReadFailed")):
+        return None
+    active = {b["bondId"]:b for b in derive(before,hand) if b["active"]}
+    if main not in active or any(visible[0].get(k) != active[main][k] for k in ("count","tier")):
+        return None
+    future = {b["bondId"]:b for b in derive(after,future_hand) if b["active"]}
+    if main not in future:
+        return "mainBond"
+    if future[main]["tier"] < active[main]["tier"]:
+        return "mainTier"
+    with_hand = style["id"] == "vision"
+    if (_formed(style, before+hand if with_hand else before, chess, active)
+            and not _formed(style, after+future_hand if with_hand else after, chess, future)):
+        return "formation"
+    remaining = _ranks(style, chess, after)
+    if current.keys() == set(style["core"]) and remaining.keys() != current.keys():
+        return "completeCore"
+    if len(remaining) < 2:
+        return "lastPair"
+    if any(rank and not remaining.get(name) for name,rank in current.items()):
+        return "eliteCore"
+    return None
+
+
+def _late_loss(live, current, proposed):
+    end = live.end
+    own = end.st["self"]
+    style = live.style
+    if (live.req.get("mode") != "joint" or not live.a.multi or not 10 <= end.rnd <= 15
+            or style.get("status") != "rules" or style["id"] not in STYLES | JOINT_STYLES
+            or len(current) != own.get("deployCount") or len(current) != own.get("deployCap")
+            or len(current) != len(proposed)):
+        return None
+    from harness.core.bond_derive import can_derive_bonds, derive_bonds
+    hand = list(own["hand"])
+    if not can_derive_bonds(current, hand, live.gd):
+        return None
+    board = {p["uid"]:p for p in current}
+    for entering, leaving in end.plan["adapterLayout"]["swaps"]:
+        slot, = [i for i,p in enumerate(hand) if p and p["uid"] == entering and p["kind"] == "chess"]
+        board[entering], hand[slot] = hand[slot], board.pop(leaving)
+    if set(board) != {p["uid"] for p in proposed}:
+        raise ValueError("收尾换人清单与目标阵容不一致")
+    return _loss(style, live.gd.raw["chess"], current, proposed, own["hand"], hand, own["bonds"],
+                 lambda cards,held:derive_bonds(cards,live.gd,held))
+
+
+def protect(live):
+    """Run after planning and before the native roster, layout and Ready steps."""
+    end = live.end
+    plan = end.plan
+    meta = plan.get("adapterLayout") or {}
+    if not (meta.get("native040") and meta.get("swaps") and meta.get("source") == "alpha-ark"):
+        return
+    own = end.st["self"]
+    current = [p for p in own["board"] if p and p["kind"] == "chess"]
+    state = live.state
+    tracked = live.track.to_screen(include_overflow=True)["self"]
+    if (plan["ops"] != [] or not current or end.rnd != state.round or end.stage != state.stage_id
+            or end.st["config"]["modeId"] != state.mode_id or end.st["match"]["round"] != end.rnd
+            or end.st["match"]["stageId"] != end.stage
+            or any(tracked[k] != own[k] for k in ("board","hand"))):
+        raise ValueError("换人前阵容与当前回合不一致，未执行换人")
+    reason = "pendingCore" if _pending_guard(live,current) else _late_loss(live,current,plan["board"])
+    if not reason:
+        return
+    live.guard.check()
+    # Preserve real current coordinates. The normal layout preflight and Ready
+    # receipt still run. Do not carry links from the discarded plan forward.
+    plan["board"] = current
+    live.backend.policy.preparation.links = []
+    meta.update(retained=True, endGuard=reason, proposedSwaps=meta["swaps"], swaps=[], links=[])
+
+
+def skip_unknown_facing(live):
+    """An unchanged roster needs no input. Never invent a direction to pass preflight."""
+    end = live.end
+    meta = end.plan.get("adapterLayout") or {}
+    if (not meta.get("native040") or meta.get("source") != "alpha-ark" or meta.get("retained") is not True
+            or all(p.get("dir") in ("UP","DOWN","LEFT","RIGHT") for p in end.final)):
+        return False
+    current = [p for p in live.track.to_screen(include_overflow=True)["self"]["board"]
+               if p and p["kind"] == "chess"]
+    if (end.rnd != live.state.round or end.stage != live.state.stage_id or not current
+            or end.st["match"]["round"] != end.rnd or end.st["match"]["stageId"] != end.stage
+            or end.st["config"]["modeId"] != live.state.mode_id or end.projected
+            or current != end.final or end.plan["ops"] or meta.get("swaps") or meta.get("links")
+            or live.backend.policy.preparation.links):
+        raise ValueError("收尾阵容已变化，未跳过站位检查")
+    live.guard.check()
+    end.receipts.update(adapterLayout=meta, rosterSource="alpha-ark", rosterUids=[p["uid"] for p in current],
+                        layout=dict(actions=[],skipped="retainedUnknownFacing"))
+    return True
+
+
+def _full_roster(live):
+    e = live.end
+    own = e.st["self"]
+    match = e.st["match"]
+    if (live.req.get("mode") != "joint" or not live.a.multi or live.income_rules
+            or live.state.round != e.rnd or live.state.stage_id != e.stage
+            or match["round"] != e.rnd or match["stageId"] != e.stage
+            or live.state.mode_id != e.st["config"]["modeId"] or live.state.reconnecting
+            or e.tokens or e.equipment or e.projected or e.plan["ops"]
+            or own.get("canReady") is not True or any(own["temp"][5:])
+            or len(own["hand"]) != 10 or not all(p and p["kind"] == "chess" for p in own["hand"])):
+        return None
+    current = [p for p in own["board"] if p and p["kind"] == "chess"]
+    uids = [p["uid"] for p in current+own["hand"]]
+    if (not current or len(set(uids)) != len(uids) or len(current) != len(e.final)
+            or len(current) != own["deployCount"] or len(current) != own["deployCap"]
+            or len(current) != live.track.deployed_chess_count()):
+        return None
+    tracked = live.track.to_screen(include_overflow=True)["self"]
+    if any(tracked[k] != own[k] for k in ("board","hand","temp")):
+        return None
+    return current
+
+
+def skip_unplaceable(live):
+    """Probe only the native, data-only preflight. Never catch an execution failure."""
+    e = live.end
+    meta = e.plan.get("adapterLayout") or {}
+    if not meta.get("native040") or meta.get("source") != "alpha-ark":
+        return False
+    current = _full_roster(live)
+    if not current:
+        return False
+    try:
+        live.choose_end_layout(e.st,e.plan,e.board,e.final,{})
+    except ValueError as error:
+        if str(error) != "The layout needs a compatible empty board tile or a free hand slot":
+            raise
+    else:
+        return False
+    from copy import deepcopy
+    live.guard.check()
+    live.backend.policy.preparation.links = []
+    e.retained_full = deepcopy(live.track.to_screen(include_overflow=True)["self"])
+    e.receipts.update(rosterSource="alpha-ark", rosterUids=[p["uid"] for p in current],
+                      adapterLayout=dict(meta, retained=True, proposedSwaps=meta.get("swaps",[]),
+                                         links=[], swaps=[]),
+                      layout=dict(actions=[],skipped="noFreeSlot"))
+    return True
+
+
+def keep_full_tail(live):
+    """Do not make a speculative sale to compensate for a layout that never ran."""
+    e = live.end
+    saved = getattr(e,"retained_full",None)
+    if saved is None:
+        return False
+    if (not _full_roster(live) or e.queue or e.receipts.get("layout") != dict(actions=[],skipped="noFreeSlot")
+            or any(e.st["self"][k] != saved[k] for k in ("board","hand","temp"))):
+        raise ValueError("满手保阵后棋盘或手牌已变化，未提交出售")
+    live.guard.check()
+    e.receipts["tailSkipped"] = "noFreeSlot"
+    return True

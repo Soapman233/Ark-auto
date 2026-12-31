@@ -1,9 +1,11 @@
 # Validate the exact single-file release using an isolated offline extraction.
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$name='ArkAuto-Joint101-Alliance13-win-x64'
+$name='ArkAuto-Joint102-Alliance13-win-x64'
 $exe="$root/dist/$name.exe"
-$replaysDir="$root/runs/desktop/assessment101"
+if ($name -notmatch '^ArkAuto-Joint([0-9]+)-Alliance13-win-x64$') { throw 'Invalid joint bundle name' }
+# Keep the verifier in sync with ark_joint_progress.collect even when a training batch has a different ID.
+$replaysDir="$root/runs/desktop/assessment$($Matches[1])"
 $output="$replaysDir/bundle"
 $null=New-Item -ItemType Directory -Path $output -Force
 $check=New-Item -ItemType Directory -Path "$root/.runtime/verify-alliance-$([guid]::NewGuid().ToString('N'))"
@@ -55,8 +57,8 @@ try {
         $modules.Name -notcontains 'desktop_final_guard.py' -or
         $modules.Name -notcontains 'desktop_reverse.py' -or
         $modules.Name -notcontains 'desktop_tactic_clock.py' -or
-        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.10.1') {throw 'Wrong build or missing recovery module'}
-    foreach ($module in 'control','supply_capture','supply_review','supply_scene','shop_gate','shop_window','shop_field','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
+        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.10.2') {throw 'Wrong build or missing recovery module'}
+    foreach ($module in 'control','capacity_notice','end_guard','supply_capture','supply_review','supply_scene','shop_gate','shop_window','shop_field','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
                         'pc_settle','pc_timer','pc_clock','pc_stage','pc_continuity','round_read','ready_dispatch','ready_failure','tactic_dispatch','round_order','obstruction','task_stop','replacement','spectator','policy_receipt','stop_channel','sale_guard',
                         'mumu_supply_view','mumu_supply_policy','phase_watch') {
         if ($modules.Name -notcontains "desktop_$module.py") {throw "Missing desktop_$module.py"}
@@ -99,7 +101,7 @@ try {
         'supply_model','supply_model --policy','supply_clock','supply_audit','supply_native',
         'supply_rack','supply_rack --replay','supply','supply --replay','supply_route','supply_route --replay',
         'shop_window','shop_window --native','shop_folded','shop_folded --native','core_carry','shop_field',
-        'shop_identity','shop_identity --frames',
+        'capacity_notice','end_guard','shop_identity','shop_identity --frames',
         'prep_link','prep_link --shop','prep_link --frames','draft_round','draft_round --record',
         'tactic_clock','tactic_dispatch','draft --timing','scan56','scan56 --frames','reward_chain','reward_chain --record','reverse',
         'reward57','reward57 --record','clock57','clock57 --record','core57','core57 --record','skillful_pair',
@@ -302,6 +304,14 @@ try {
     $clocks=Get-Content "$output/shop-clock/bundle.json" -Raw -Encoding utf8|ConvertFrom-Json
     $final=Get-Content "$output/final-guard.json" -Raw -Encoding utf8|ConvertFrom-Json
     $shopProof=Get-Content "$output/shop/bundle.json" -Raw -Encoding utf8|ConvertFrom-Json
+    $veto=$shopProof.cases.fullBefore
+    $popup=$shopProof.cases.fullAtPopup
+    if ($veto.status -ne 'operatorFull' -or $veto.inputs.Count -ne 0 -or $veto.captures -ne 1 -or
+        $popup.status -ne 'selectedOnly' -or !$popup.blocked -or $popup.inputs.Count -ne 1 -or $popup.captures -ne 2 -or
+        $shopProof.cases.equipmentBaseline.status -ne 'noInput' -or $shopProof.cases.equipmentOnly.status -ne 'noInput' -or
+        $shopProof.cases.cleanAfterFull.status -ne 'submitted' -or $shopProof.cases.cleanAfterFull.inputs.Count -ne 2) {
+        throw 'Unverified operator capacity veto or subsequent shop order'
+    }
     foreach ($revoked in $shopProof.cases.trainingAtPopup,$shopProof.cases.clockJump) {
         if ($shopProof.deviceInputs -ne 0 -or $revoked.blocked -ne $true -or $revoked.status -ne 'selectedOnly' -or
             $revoked.captures -ne 2 -or $revoked.targetReads -ne 2 -or $revoked.inputs.Count -ne 1) {

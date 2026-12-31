@@ -2,8 +2,8 @@
 
 This is a desktop rule, never a prediction. AlphaArk v0.3.0 adds END first
 for every non-offer economy decision (training/econ/full/cands.mjs), and
-bridge/alpha_ark.mjs retains it. Its Python plan_end keeps the deployed
-roster and returns no economy operations. No device calls are made here.
+bridge/alpha_ark.mjs retains it. desktop_end_guard checks the final roster
+again after 0.4.0 proposes its swaps. No device calls are made here.
 """
 from collections import Counter
 from functools import lru_cache

@@ -66,7 +66,7 @@ def log(event, idx, origin=T):
                                      "Holdings.Start","Holdings.Done") else "Custom"
     if name in ("Shop.BuySlot","Shop.BuyPopup","Battle.ClickReady"):
         action="Click"
-    if name in ("Shop.ConfirmationUnavailable","Observe.UnexpectedScreen","Desktop.ShopBlocked"):
+    if name in ("Shop.ConfirmationUnavailable","Observe.UnexpectedScreen","Desktop.ShopBlocked","Desktop.OperatorFull"):
         action="StopTask"
     info = dict(name=name,action=action,action_id=idx+1,success=name not in ("Reward.Submit","Prep.Buy"))
     if name=="Shop.BuySlot":
@@ -99,6 +99,22 @@ class ShopAuditTests(unittest.TestCase):
                 rows[2]["result"]["shopBlocked"]=flag
                 self.assertIn("shopRecoveryNative",self.check_run(rows,events))
             del rows[2]["result"]["shopBlocked"]
+            self.assertIn("shopRecoveryNative",self.check_run(rows,events))
+
+    def test_full_notice_requires_its_own_passive_stop(self):
+        rows,events=fixture(paid=True,pre=True)
+        rows[2]["result"]["operatorFull"]=True
+        self.assertIn("shopRecoveryNative",self.check_run(rows,events))
+        events[3]=(4,"Desktop.OperatorFull")
+        self.assertFalse(self.check_run(rows,events))
+        for value in (False,1,None):
+            rows[2]["result"]["operatorFull"]=value
+            self.assertIn("shopRecoveryNative",self.check_run(rows,events))
+        del rows[2]["result"]["operatorFull"]
+        self.assertIn("shopRecoveryNative",self.check_run(rows,events))
+        for paid in (False,True):
+            rows,events=fixture(paid=paid)
+            rows[2]["result"]["operatorFull"]=True
             self.assertIn("shopRecoveryNative",self.check_run(rows,events))
 
     def test_legacy_skips_new_fields_and_unknown_new_reason_rejected(self):

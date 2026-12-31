@@ -202,7 +202,10 @@ def main():
     sys.path.insert(0, str(Path.cwd() / "tests"))
     names = [f"test_desktop_{module}.{case}" for module, cases in SUITES.items() for case in cases]
     names += ["test_alpha_challenger", "test_alpha_tempo", "test_alpha_joint_series", "test_alpha040_distill",
-              "test_alpha040_lineups", "test_alpha040_explore",
+              "test_alpha040_lineups", "test_alpha040_explore", "test_desktop_end_guard",
+              "test_ladder_recovery.RecoveryTests.test_capacity_stop_requires_exact_input_free_trace",
+              "test_ladder_recovery.RecoveryTests.test_full_banner_recovery_is_bounded_and_never_marks_a_receipt",
+              "test_desktop_shop_audit.ShopAuditTests.test_full_notice_requires_its_own_passive_stop",
               "test_ark_recording_inventory", "test_alpha_clock_series", "test_alpha_clock_policy.Quotes.test_one_based",
               "test_alpha_clock_policy.Quotes.test_ambiguous_or_absent",
               "test_ark_joint_progress", "test_joint_review", "test_ark_branch_rank.RecordTests",

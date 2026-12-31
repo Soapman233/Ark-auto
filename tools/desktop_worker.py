@@ -344,7 +344,8 @@ class Report:
                 self.doc["keptRosterReady"] = self.doc.get("keptRosterReady",0) + 1
             if reason == "shop_confirmation":
                 self.doc["shopInterruptions"] = self.doc.get("shopInterruptions", 0) + 1
-            messages = {"shop_preflight": "购卡前校验未通过，未点击，重新读取商店",
+            messages = {"shop_preflight": ("干员已满，未点击购买，重新核对手牌" if result.get("operatorFull")
+                                           else "购卡前校验未通过，未点击，重新读取商店"),
                         "deployment_not_sent": "未拖动手牌，已复核在场人数并保留阵容就绪",
                         "shop_confirmation": ("未确认卡牌到账，复核满员后已就绪" if result.get("continuation") == "ready"
                                               else "未收到选卡确认，正在重读棋盘、手牌和道具"),
@@ -1292,6 +1293,22 @@ class DesktopLive(PrepLink):
                         action=name, actionId=action, command=command)
         self.command, self.action = command, action
         self.facts.update(command=command["name"], moveVisits=0)
+
+    def io_end_plan(self):
+        from desktop_end_guard import protect
+        result = super().io_end_plan()
+        protect(self)
+        return result
+
+    def io_end_layout(self):
+        from desktop_end_guard import skip_unknown_facing, skip_unplaceable
+        if not skip_unknown_facing(self) and not skip_unplaceable(self):
+            return super().io_end_layout()
+
+    def io_end_tail(self):
+        from desktop_end_guard import keep_full_tail
+        if not keep_full_tail(self):
+            return super().io_end_tail()
 
     def execute_end_layout(self, st, board, final, state, layout, receipts):
         deadline = self.prep_deadline()

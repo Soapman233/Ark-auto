@@ -14,10 +14,28 @@ from desktop_shop_gate import obstruction
 
 _POPUP = "Desktop.VerifyShopPopup"
 _BLOCKED = "Desktop.ShopBlocked"
+_CAPACITY = "Desktop.OperatorFull"
 
 
 def _joint(reader):
     return (getattr(reader, "mode_id_hint", None) or "").startswith("mode_multi_")
+
+
+def _capacity_veto(order, image):
+    """This is only a veto. It cannot prove a free slot, a merge or a purchase."""
+    if (order.reward_kind is not None or not _joint(order.reader)
+            or order.reader.offer_kinds.get(order.expected_id) != "chess"):
+        return False
+    if getattr(order, "_operator_full", False) is True:
+        return True
+    from desktop_capacity_notice import position
+    if position(image) is None:
+        return False
+    order._operator_full = order._shop_blocked = True
+    ticket = getattr(order, "_shop_copy", None)
+    if ticket is not None:
+        ticket.revoked = True
+    return True
 
 
 def _shop_window(order, frame, popup):
@@ -183,10 +201,16 @@ def _install(shop):
             if getattr(self, "_copy_closed", False):
                 return None
             kind = json.loads(argv.custom_recognition_param)
+            if kind == _CAPACITY:
+                if (getattr(self, "_operator_full", False) is True
+                        and not getattr(self, "_joint_selection", None)):
+                    return (0, 0, 1, 1)
+                return None
             if kind == _BLOCKED:
                 # Only a permanently revoked order gets a passive StopTask.
                 # Missing text, a slow popup or a mismatched card still wait.
-                if getattr(self, "_shop_blocked", False) is True and getattr(self, "_joint_selection", None):
+                if (getattr(self, "_joint_selection", None) and
+                        (getattr(self, "_shop_blocked", False) is True or _capacity_veto(self, argv.image))):
                     return (0, 0, 1, 1)
                 return None
             if getattr(self, "_shop_owner", None) is not None and not _joint(self.reader):
@@ -194,6 +218,8 @@ def _install(shop):
                 return None
             if kind in (_POPUP, "target") and _joint(self.reader):
                 self._shop_started = perf_counter()
+                if _capacity_veto(self, argv.image):
+                    return None
             if kind == _POPUP:
                 if argv.image.shape != (720, 1280, 3):
                     return None
@@ -309,6 +335,12 @@ def _install(shop):
             # the same column, including another round's card or a paid offer
             # after a free reward. Preserve both native checks and click limits.
             override = {**(override or {}),
+                        "Shop.Buy": {**(override or {}).get("Shop.Buy", {}),
+                                     "anchor": {"Scene.ShopFirst": "Shop.BuySlot",
+                                                "Scene.ShopSecond": _CAPACITY}},
+                        _CAPACITY: dict(recognition="Custom", custom_recognition="ArkShopBuy",
+                                        custom_recognition_param=_CAPACITY, action="StopTask",
+                                        pre_delay=0, post_delay=0, max_hit=1),
                         "Scene.ReopenPurchase": {"enabled": False},
                         "Scene.ConfirmPurchase": {"enabled": False},
                         "Shop.BuySlot": {**(override or {}).get("Shop.BuySlot", {}),

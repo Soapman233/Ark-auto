@@ -1,5 +1,6 @@
 """Proof of joint shop identity on in-memory screenshots. Never issue device input."""
 import json
+from hashlib import sha256
 import os
 from pathlib import Path
 import sys
@@ -91,6 +92,16 @@ def replay(prior=False):
     for name in ("start","buy"):
         images[name+"Training"]=substitute(name,"tutorial",120,10,144,50)
     images["clockJump"]=substitute("buy","early",1096,21,101,54)
+    if not prior and hasattr(desktop_shop,"_CAPACITY"):
+        for label, filename, sha in (
+              ("Full","1404500.jpg","753a31007eddce6d36c1184fe40c065492d4ea4253dc4448654d13bcf3bb7b87"),
+              ("Equipment","2408500.jpg","66a47459ab4d9b54bba6609b001f6c99784fcbb93b040dadf4d00687fee81ba0")):
+            path=ROOT/"runs/desktop/assessment101/coverage-guard/44208031153"/filename
+            assert sha256(path.read_bytes()).hexdigest()==sha
+            files[label]=filename
+            images[label]=decode_frame(path)
+            for base in ("start","buy"):
+                images[base+label]=substitute(base,label,430,500,420,45)
 
     class Static(OfflineController):
         captures=0
@@ -146,9 +157,9 @@ def replay(prior=False):
                                           expected_price=2,expected_round=1)
                 assert receipt["submitted"] is True and len(ctrl.inputs)==2
                 status="submitted"
-            except ladder_recovery._NoPurchaseInput:
+            except ladder_recovery._NoPurchaseInput as exc:
                 assert not ctrl.inputs
-                status="noInput"
+                status="operatorFull" if getattr(ladder_recovery,"_OperatorFull",None) is type(exc) else "noInput"
             except ladder_recovery._SelectedOnly as exc:
                 assert len(ctrl.inputs)==1
                 status="selectedOnly"
@@ -178,6 +189,17 @@ def replay(prior=False):
                 assert {name for name,c in cases.items() if c["blocked"]}=={"trainingAtPopup","clockJump"}
                 for name in ("trainingAtPopup","clockJump"):
                     assert cases[name]["targetReads"]==2 and cases[name]["captures"]==2,cases[name]
+            if hasattr(desktop_shop,"_CAPACITY"):
+                assert test("fullBefore","startFull","buy")=="operatorFull"
+                assert cases["fullBefore"]["captures"]==1 and not cases["fullBefore"]["inputs"]
+                assert test("fullAtPopup","start","buyFull")=="selectedOnly"
+                assert cases["fullAtPopup"]["captures"]==2 and cases["fullAtPopup"]["blocked"]
+                # The existing equipment obstruction check is independent of the new veto.
+                with patch.object(desktop_shop,"_capacity_veto",return_value=False):
+                    equipment=test("equipmentBaseline","startEquipment","buyEquipment")
+                assert equipment=="noInput"
+                assert test("equipmentOnly","startEquipment","buyEquipment")==equipment
+                assert test("cleanAfterFull","start","buy")=="submitted"
         ctrl.before,ctrl.after,ctrl.inputs="start","buy",[]
         recovery={}
         for mode in (MODE,"mode_multi_normal"):
@@ -189,7 +211,7 @@ def replay(prior=False):
     out.mkdir(exist_ok=True,parents=True)
     target=out/("prior.json" if prior else "source.json" if APP==ROOT else "bundle.json")
     target.write_text(json.dumps(dict(deviceInputs=0,offline=True,live=False,cases=cases,files=files,recovery=recovery,
-                injected="Training suffix copies the archived training label. ClockJump copies R10 timer. Local budgets and cached modes are injected. All transitions are scripted."),indent=2,ensure_ascii=False)+"\n",encoding="utf8")
+                injected="Training copies the training label. ClockJump copies R10 timer. Full and Equipment paste real archived warning bands into scripted views. Budgets, modes and all transitions are scripted."),indent=2,ensure_ascii=False)+"\n",encoding="utf8")
 
 
 if __name__=="__main__":

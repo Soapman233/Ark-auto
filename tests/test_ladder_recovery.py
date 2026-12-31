@@ -57,6 +57,38 @@ class RecoveryTests(unittest.TestCase):
     def step(self, live):
         return self.bridge.dispatch(live, "Live.Step", live.facts)
 
+    def test_capacity_stop_requires_exact_input_free_trace(self):
+        order = Obj(_operator_full=True, _shop_blocked=True, reward_kind=None)
+        job = selected_trace()
+        del job.nodes[2:4]
+        job.nodes[-1].name = "Desktop.OperatorFull"
+        self.assertTrue(recovery._capacity_stop(job,order))
+        self.assertFalse(recovery._unsent(job))
+        for obj, key, value in ((order,"_operator_full",1),(order,"_shop_blocked",False),
+                                (order,"reward_kind","chess"),(order,"_joint_selection",(1,)),
+                                (job,"succeeded",False),(job.nodes[0],"completed",False),
+                                (job.nodes[1],"recognition",None),(job.nodes[-1].action,"success",False),
+                                (job.nodes[-1].action.action,"value","Click")):
+            with patch.object(obj,key,value,create=True):
+                self.assertFalse(recovery._capacity_stop(job,order))
+        job.nodes.insert(2,node("Shop.BuySlot","Click"))
+        self.assertFalse(recovery._capacity_stop(job,order))
+
+    def test_full_banner_recovery_is_bounded_and_never_marks_a_receipt(self):
+        live=sample("buy")
+        err=recovery._OperatorFull("no input")
+        self.bridge.dispatch.__wrapped__.side_effect=err
+        self.assertEqual(self.step(live),"Live.Yield")
+        proof=live.log.call_args.args[0]["result"]
+        self.assertIs(proof["operatorFull"],True)
+        self.assertIs(proof["inputReplayed"],False)
+        self.assertNotIn("receipt",proof)
+        with self.assertRaises(recovery._OperatorFull):
+            self.step(live)
+        live.observe.assert_called_once()
+        with self.assertRaises(recovery._OperatorFull):
+            self.step(sample("reward"))
+
     def test_revoked_popup_requires_single_selection_and_irreversible_block(self):
         order = Obj(expected_round=7, expected_id="black", slot=3, expected_price=2, reward_kind=None)
         purchase = dict(slot=3, id="black", kind="chess", round=7, shopLevel=3, price=2, fundsBefore=2)

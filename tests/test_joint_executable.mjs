@@ -1,8 +1,15 @@
 // No simulator, GPU or device needed. Exercise both sides of the score boundary.
 import assert from 'node:assert/strict';
 import {projected,rerank,applyProjected} from '../tools/joint_executable_candidates.mjs';
-import {chooseForDesktop} from '../tools/desktop_candidates.mjs';
+import {chooseForDesktop,hasPurchaseSpace} from '../tools/desktop_candidates.mjs';
 const checks=['projection','missing','empty','placement','mandatory','dice'];
+const reqFull={phase:'econ',state:{config:{modeId:'mode_multi_abyss'}}};
+const noRoom={handSlot:kind=>{assert.equal(kind,'chess');return -1;},completesChessMerge:()=>true};
+assert.equal(hasPurchaseSpace(reqFull,noRoom,{kind:'chess'}),false);
+assert.equal(hasPurchaseSpace(reqFull,{handSlot:()=>0},{kind:'chess'}),true);
+assert.equal(hasPurchaseSpace(reqFull,noRoom,{kind:'item'}),true);
+assert.equal(hasPurchaseSpace({...reqFull,phase:'offer'},noRoom,{kind:'chess'}),true);
+assert.equal(hasPurchaseSpace({phase:'econ',state:{config:{modeId:'mode_single_20'}}},noRoom,{kind:'chess'}),true);
 
 const make=(kind,fields={})=>({act:{kind,...fields},dyn:new Float32Array([4,7])});
 const dice='chess_item_5_06_e_a',item=(uid,id)=>({uid,id,kind:'item'});
