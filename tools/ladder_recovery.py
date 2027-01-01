@@ -22,12 +22,20 @@ class _OperatorFull(_NoPurchaseInput):
     """A paid operator selection was vetoed on its pre-click frame."""
 
 
+class _BuyWindowClosed(_NoPurchaseInput):
+    """A paid order lost its dispatch budget before the first press."""
+
+
 def _capacity_stop(job, order):
-    if (getattr(order, "_operator_full", None) is not True or order.reward_kind is not None
+    return _passive_stop(job, order, "_operator_full", "Desktop.OperatorFull")
+
+
+def _passive_stop(job, order, flag, last):
+    if (getattr(order, flag, None) is not True or order.reward_kind is not None
             or getattr(order, "_shop_blocked", None) is not True or getattr(order, "_joint_selection", None)
             or job.succeeded is not True or len(job.nodes) != 3):
         return False
-    expected = (*_SHOP_PREFLIGHT[:2], ("Desktop.OperatorFull", "StopTask"))
+    expected = (*_SHOP_PREFLIGHT[:2], (last, "StopTask"))
     return all(node.name == name and node.completed is True and node.recognition is not None
                and getattr(node.action, "success", None) is True
                and getattr(getattr(node.action, "action", None), "value", None) == action
@@ -156,6 +164,8 @@ def _recover(live, error, guard):
               "dirtyAreas": list(state.dirty_areas)}
     if isinstance(error, _OperatorFull):
         result["operatorFull"] = True
+    if isinstance(error, _BuyWindowClosed):
+        result["buyWindowClosed"] = True
     live.log({"decision": "prep recovery", "round": rnd, "screen": "preparation", "result": result})
     return True
 
@@ -180,6 +190,8 @@ def _install(bridge, shop, guard, *, pc=False):
                          "Scene.ConfirmPurchase": {"enabled": False}},)
         job = task(tasker, name, *args, **kwargs)
         if order is not None:
+            if _passive_stop(job, order, "_buy_window_closed", "Desktop.BuyWindowClosed"):
+                raise _BuyWindowClosed("选卡前的时限或订单已变化，未点击购买")
             if _capacity_stop(job, order):
                 raise _OperatorFull("干员已满，已在点击前取消本次购买")
             purchase = _selected(job, order, shop.completed_data, pc=pc)

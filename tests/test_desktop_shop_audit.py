@@ -67,7 +67,8 @@ def log(event, idx, origin=T):
                                      "Holdings.Start","Holdings.Done") else "Custom"
     if name in ("Shop.BuySlot","Shop.BuyPopup","Battle.ClickReady"):
         action="Click"
-    if name in ("Shop.ConfirmationUnavailable","Observe.UnexpectedScreen","Desktop.ShopBlocked","Desktop.OperatorFull"):
+    if name in ("Shop.ConfirmationUnavailable","Observe.UnexpectedScreen","Desktop.ShopBlocked","Desktop.OperatorFull",
+                "Desktop.BuyWindowClosed"):
         action="StopTask"
     info = dict(name=name,action=action,action_id=idx+1,success=name not in ("Reward.Submit","Prep.Buy"))
     if name=="Shop.BuySlot":
@@ -101,6 +102,18 @@ class ShopAuditTests(unittest.TestCase):
                 self.assertIn("shopRecoveryNative",self.check_run(rows,events))
             del rows[2]["result"]["shopBlocked"]
             self.assertIn("shopRecoveryNative",self.check_run(rows,events))
+
+    def test_window_expiry_cannot_hide_a_selection(self):
+        rows,events=fixture(paid=True,pre=True)
+        rows[2]["result"]["buyWindowClosed"]=True
+        self.assertIn("shopRecoveryNative",self.check_run(rows,events))
+        events[3]=(4,"Desktop.BuyWindowClosed")
+        self.assertFalse(self.check_run(rows,events))
+        rows[2]["result"]["operatorFull"]=True
+        self.assertIn("shopRecoveryNative",self.check_run(rows,events))
+        del rows[2]["result"]["operatorFull"]
+        events.insert(3,(2,"Shop.BuySlot"))
+        self.assertIn("shopRecoveryNative",self.check_run(rows,events))
 
     def test_full_notice_requires_its_own_passive_stop(self):
         rows,events=fixture(paid=True,pre=True)

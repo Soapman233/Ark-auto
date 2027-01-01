@@ -421,12 +421,42 @@ def _visible_refresh(frame, expected):
 
 
 def _standard_refresh(live):
-    return (live.clock is not None and live.state.mode_id == "mode_multi_funny"
-            and live.req.get("mode") == "joint" and live.req.get("device") == "adb")
+    """Native RequestRefresh, distinct from the reverse-economy change_shop path."""
+    if live.clock is None or live.req.get("mode") != "joint":
+        return False
+    mode, device = live.state.mode_id, live.req.get("device")
+    return ((mode == "mode_multi_funny" and device in ("adb", "pc"))
+            or (mode == "mode_multi_abyss" and device == "pc"))
+
+
+def _pending_key(live):
+    """An approved D key may have fired even if Maa never returned Submitted."""
+    key = getattr(live, "_refresh_key", None)
+    if key and key[0][:2] == (live.state.game, live.state.round):
+        return key
+    return None
+
+
+def _key_receipt(live, result):
+    key = _pending_key(live)
+    if not key:
+        return None
+    turn, actions, command, quote = key
+    rnd, level, funds, price = quote
+    before = dict(round=rnd, level=level, funds=funds)
+    if (turn != _shop_turn(live.state) or actions != live.state.actions
+            or command != live.row.get("commandId") or live.row.get("command") != live.command
+            or live.command.get("name") not in ("refresh", "g.refresh")
+            or not isinstance(result, dict) or result.get("action") != "refresh"
+            or result.get("clicked") is not True or result.get("before") != before
+            or result.get("after") != dict(before, funds=funds - price)
+            or any(type(n) is not int for side in ("before", "after") for n in result[side].values())):
+        raise RuntimeError("刷新按键回执与当前指令不符，未确认扣费，请核对商店")
+    return key
 
 
 class _RefreshQuote:
-    """One standard MuMu refresh. The callback shares the native click frame."""
+    """One refresh. The callback shares the native input frame."""
     def __init__(self, live, tasker):
         self._shop_owner, self.reader, self.tasker = live, live.reader, tasker
         self.turn, self.expected_round = _shop_turn(live.state), live.state.round
@@ -467,7 +497,7 @@ class _RefreshQuote:
             return None
         self.attempted = True
         self._shop_started = perf_counter()
-        if argv.image.shape != (720, 1280, 3) or not self._current():
+        if argv.image.shape != (720, 1280, 3) or not self._current() or _pending_key(self._shop_owner):
             return None
         frame = Frame(context, argv.image)
         if not _shop_window(self, frame, False) or not _visible_refresh(frame, self.quote):
@@ -479,6 +509,10 @@ class _RefreshQuote:
         left = min(self._shop_clock[2], live.prep_deadline()) - perf_counter()
         if left <= 5 or (left <= self.reserve and not self.empty):
             return None
+        if live.req.get("device") == "pc":
+            # Keep this barrier across exceptions and even a new command ID.
+            # Only a matching native receipt can replace it with the debit check.
+            live._refresh_key = self.turn, live.state.actions, self.command, self.quote
         self.approved = True
         return (0, 0, 1, 1)
 
@@ -542,7 +576,8 @@ def _paid_snapshot(live, receipt):
 
     Never use this weaker record to release a disputed purchase.
     """
-    if (getattr(live, "clock", None) is None or live.state.mode_id != "mode_multi_funny"
+    if (getattr(live, "clock", None) is None
+            or (live.state.mode_id != "mode_multi_funny" and not _standard_refresh(live))
             or receipt.get("action") != "refresh" or receipt.get("clicked") is not True):
         return None
     state, row = live.state, live.row
@@ -764,6 +799,7 @@ class ShopRecovery:
     _previous_paid = None
 
     def _receipt(self, result):
+        key = _key_receipt(self, result)
         desktop_shop_field.invalidate(self)
         self._order_refresh = _order_refresh(self,result)
         carry = _carry_paid(self, result)
@@ -788,6 +824,10 @@ class ShopRecovery:
         elif carry and self.state.actions == carry[1]:
             self._previous_paid = carry
             self._refresh_seen = True
+        if key:
+            if self.state.actions != key[1] + 1 or (key[3][3] and self._previous_paid is None):
+                raise RuntimeError("刷新按键未能关联扣费记录，请手动核对商店")
+            self._refresh_key = None
         return value
 
     def _check_shop_rescan(self, view):
@@ -983,6 +1023,8 @@ class ShopRecovery:
             self._debit_order = None
 
     def _check_repeat_refresh(self):
+        if _pending_key(self):
+            raise RuntimeError("前一次刷新按键回执未核实，已阻止再次刷新，请核对商店")
         prior = self._previous_paid
         if not prior or _shop_turn(self.state)[:2] != prior[0][:2] or self.state.actions != prior[1]:
             return
@@ -996,8 +1038,7 @@ class ShopRecovery:
         _check_refresh_quote(self)
         desktop_shop_window.dispatch(self, "refresh")
         session = getattr(getattr(self, "tasker", None), "screen_recognizers", None)
-        if (_standard_refresh(self) and session is not None
-                and getattr(session, "desktop_wait_owner", None) is not self):
+        if _standard_refresh(self) and getattr(session, "desktop_wait_owner", None) is not self:
             raise RuntimeError("未能绑定当前多人刷新任务，未提交交易")
         return super().io_refresh()
 

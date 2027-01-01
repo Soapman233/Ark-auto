@@ -216,6 +216,55 @@ class EquipWindowTests(unittest.TestCase):
 
 
 class ShopWindowTests(unittest.TestCase):
+    def armed(self, empty=False):
+        import desktop_shop
+        w=Guarded(name="buy")
+        w.facts["previous"]="Prep.ShopNext"
+        if empty:
+            w.track.deployed_chess_count=lambda:0
+            for view in (w.model_state,w.observed):
+                view["self"]["deployCount"]=0
+        with patch("desktop_shop_window.perf_counter",return_value=102):
+            window.dispatch(w,"buy")
+        order=NS(_shop_owner=w,_paid_window=w._desktop_buy_budget,reward_kind=None)
+        return w,order,desktop_shop
+
+    def test_paid_rechecks_before_selection_and_confirmation(self):
+        w,order,shop=self.armed()
+        with patch.object(shop,"perf_counter",return_value=102):
+            self.assertTrue(shop._time_available(order,120))
+            self.assertFalse(shop._time_available(order,118.5))
+            w.state._deadline=106.9
+            self.assertFalse(shop._time_available(order,120))
+        w,order,shop=self.armed()
+        with patch.object(shop,"perf_counter",return_value=103.5):
+            self.assertFalse(shop._time_available(order,120))
+
+    def test_paid_no_order_revival(self):
+        for change in (lambda o,w:setattr(o,"_paid_window",None),
+                       lambda o,w:setattr(w,"clock",None),
+                       lambda o,w:setattr(w.state,"_deadline",121),
+                       lambda o,w:setattr(w.state,"_deadline",float("nan")),
+                       lambda o,w:setattr(w.state,"stage_id","different"),
+                       lambda o,w:setattr(w.state,"reconnecting",True),
+                       lambda o,w:setattr(w,"row",dict(w.row)),
+                       lambda o,w:w.row.update(commandId="changed"),
+                       lambda o,w:w.command.update(slot=2),
+                       lambda o,w:w.row.update(reserveSec=5),
+                       lambda o,w:w._desktop_shop_submitted.clear()):
+            w,order,shop=self.armed()
+            change(order,w)
+            with patch.object(shop,"perf_counter",return_value=102):
+                self.assertFalse(shop._time_available(order,120))
+
+    def test_empty_board_exception_only_until_five_seconds(self):
+        w,order,shop=self.armed(empty=True)
+        with patch.object(shop,"perf_counter",return_value=110):
+            self.assertTrue(shop._time_available(order,120))
+            self.assertFalse(shop._time_available(order,115))
+            w.observed["self"]["deployCount"]=1
+            self.assertFalse(shop._time_available(order,120))
+
     def test_normal_dispatch_is_single_use(self):
         for operation in ("buy","refresh","level","freeze","equip","destroy"):
             for opened in (False, True):

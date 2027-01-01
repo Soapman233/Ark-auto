@@ -235,6 +235,45 @@ def _claim(live, name):
     seen.add(token)
 
 
+def _empty_board(live):
+    counts = [live.track.deployed_chess_count(),
+              *((v.get("self") or {}).get("deployCount") for v in (live.observed,live.model_state))]
+    return all(type(v) is int and v == 0 for v in counts)
+
+
+@dataclass(frozen=True)
+class BuyWindow:
+    """Carry the dispatch decision through selection, OCR and the confirmation press."""
+    row: dict
+    clock: object
+    turn: tuple
+    command: dict
+    reserve: float
+    deadline: float
+    empty: bool
+
+    @staticmethod
+    def identity(live):
+        s = live.state
+        return (s.game, s.mode_id, s.round, s.stage_id, live.row.get("commandId"))
+
+    def valid(self, live, until, counter):
+        try:
+            live.guard.check()
+            current = live.prep_deadline()
+            return (live.row is self.row and live.clock is self.clock
+                    and live._desktop_buy_budget is self and self.turn == self.identity(live)
+                    and self.turn[-1] in live._desktop_shop_submitted
+                    and _number(self.row.get("reserveSec")) and self.row["reserveSec"] == self.reserve
+                    and self.row.get("command") == live.command == self.command
+                    and "result" not in self.row and not live.state.reconnecting
+                    and all(_number(v) for v in (until,current,self.deadline,self.reserve))
+                    and current <= self.deadline and _empty_board(live) == self.empty
+                    and min(current,until) - counter() > (5 if self.empty else max(5,self.reserve)))
+        except (AttributeError, KeyError, TypeError, ValueError, RuntimeError):
+            return False
+
+
 def dispatch(live, operation):
     """Last check before the native branch writes its pending device action.
 
@@ -269,14 +308,16 @@ def dispatch(live, operation):
     left = deadline - perf_counter()
     # On an empty board there is no Ready route. Its first-field policy has
     # a separate budget. Never turn that exception into a last-second click.
-    empty = (live.track.deployed_chess_count() == 0 and
-             all((v.get("self") or {}).get("deployCount") == 0 for v in (live.observed,live.model_state)))
+    empty = _empty_board(live)
     if not 5 < left <= min(key[0][3], budget + .006):
         raise RuntimeError("商店分派时整备余量不足或计时失效，未执行交易，请手动接管")
     if left <= reserve and not empty:
         if operation == cmd == "equip" and _late_equip(live, key, deadline, left):
             return True
         raise RuntimeError("商店分派时整备余量不足或计时失效，未执行交易，请手动接管")
+    if operation == "buy":
+        live._desktop_buy_budget = BuyWindow(row, live.clock, BuyWindow.identity(live),
+                                            deepcopy(live.command), reserve, deadline, empty)
 
 
 def _ready_allowed(live):

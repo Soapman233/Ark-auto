@@ -14,6 +14,7 @@ from desktop_shop_gate import blocked
 
 _POPUP = "Desktop.VerifyShopPopup"
 _BLOCKED = "Desktop.ShopBlocked"
+_CLOSED = "Desktop.BuyWindowClosed"
 _CAPACITY = "Desktop.OperatorFull"
 _PENDING = "Desktop.PriorPurchase"
 _HAND = "Desktop.HandUnavailable"
@@ -83,6 +84,20 @@ def _capacity_veto(order, image):
     return True
 
 
+def _time_available(order, deadline):
+    """A fresh clock may shorten an order, never lower its original Ready reserve."""
+    owner = getattr(order, "_shop_owner", None)
+    proof = getattr(order, "_paid_window", None)
+    if proof is not None or (getattr(owner, "clock", None) is not None
+            and hasattr(order, "reward_kind") and order.reward_kind is None):
+        from desktop_shop_window import BuyWindow
+        allowed = isinstance(proof, BuyWindow) and proof.valid(owner, deadline, perf_counter)
+        if not allowed:
+            order._buy_window_closed = True
+        return allowed
+    return deadline - perf_counter() > 3
+
+
 def _shop_window(order, frame, popup):
     """Only the current HUD and the current order can authorize a shop input."""
     from desktop_recovery import _joint_mode
@@ -117,9 +132,9 @@ def _shop_window(order, frame, popup):
             if type(limit) is not int or seconds > limit:
                 raise ValueError("Shop countdown exceeds round duration")
             deadline = min(deadline, local)
-        if deadline - perf_counter() <= 3:
-            raise ValueError("Shop countdown expired")
         order._shop_clock = mode, seconds, deadline
+        if not _time_available(order, deadline):
+            raise ValueError("Shop countdown expired")
         return True
     except (RuntimeError, ValueError):
         # A later frame in the same native task must not revive this order.
@@ -257,6 +272,12 @@ def _install(shop):
                         and not getattr(self, "_joint_selection", None)):
                     return (0, 0, 1, 1)
                 return None
+            if kind == _CLOSED:
+                if (getattr(self, "_buy_window_closed", False) is True
+                        and getattr(self, "_shop_blocked", False) is True
+                        and self.reward_kind is None and not getattr(self, "_joint_selection", None)):
+                    return (0, 0, 1, 1)
+                return None
             if kind == _BLOCKED:
                 # Only a permanently revoked order gets a passive StopTask.
                 # Missing text, a slow popup or a mismatched card still wait.
@@ -299,7 +320,7 @@ def _install(shop):
             if result is not None and kind in (_POPUP, "target") and _joint(self.reader):
                 window = getattr(self, "_shop_clock", None)
                 if (not window or window[0] != self.reader.mode_id_hint or
-                        window[2] - perf_counter() <= 3 or getattr(self, "_shop_blocked", False)):
+                        not _time_available(self, window[2]) or getattr(self, "_shop_blocked", False)):
                     self._shop_blocked = True
                     return None
             if kind == "target" and result is not None and _joint(self.reader):
@@ -425,7 +446,7 @@ def _install(shop):
             # Exit passively before generic detail dismissal for paid and free offers.
             paid = getattr(order, "reward_kind", None) is None
             override["Scene.ShopChoice"] = {"next":[
-                "[Anchor]Scene.ShopFirst","[Anchor]Scene.ShopSecond",_PENDING,*([_HAND] if paid else []),
+                "[Anchor]Scene.ShopFirst","[Anchor]Scene.ShopSecond",_PENDING,*([_HAND,_CLOSED] if paid else []),
                 "Shop.SlotSold","Scene.ActionBoundary","[JumpBack]Scene.CloseMatchInfo",
                 "[JumpBack]Scene.CloseEnemyPreview","[JumpBack]Scene.CloseEquipmentFull",
                 "[JumpBack]Scene.CloseOperator","[JumpBack]Scene.CloseBond","[JumpBack]Scene.OpenRack"]}
@@ -434,6 +455,7 @@ def _install(shop):
                                       pre_delay=0,post_delay=0,max_hit=1)
             if paid:
                 override[_HAND] = dict(override[_PENDING],custom_recognition_param=_HAND)
+                override[_CLOSED] = dict(override[_PENDING],custom_recognition_param=_CLOSED)
             ticket = getattr(order.reader, "_shop_copy", None)
             if ticket is not None:
                 if ticket.order is not None:
@@ -441,6 +463,7 @@ def _install(shop):
                 ticket.order = order
                 order._shop_copy = ticket
             order._shop_owner = owner
+            order._paid_window = getattr(owner, "_desktop_buy_budget", None) if paid else None
             try:
                 result = task(tasker, entry, override)
                 if getattr(order,"_hand_blocked",False) is True:
@@ -460,6 +483,7 @@ def _install(shop):
                     owner.start_prep_timer(order.expected_round, now, max(0, window[2]-now))
                 return result
             finally:
+                order._paid_window = None
                 order._shop_owner = None
                 if ticket is not None:
                     # _shop_blocked is evidence of an actual rejected recognition.

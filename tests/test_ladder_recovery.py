@@ -74,6 +74,30 @@ class RecoveryTests(unittest.TestCase):
         job.nodes.insert(2,node("Shop.BuySlot","Click"))
         self.assertFalse(recovery._capacity_stop(job,order))
 
+    def test_buy_window_expiry_proves_no_input_only_before_selection(self):
+        order = Obj(_buy_window_closed=True, _shop_blocked=True, reward_kind=None)
+        job = selected_trace()
+        del job.nodes[2:4]
+        job.nodes[-1].name = "Desktop.BuyWindowClosed"
+        def accepted():
+            return recovery._passive_stop(job,order,"_buy_window_closed","Desktop.BuyWindowClosed")
+        self.assertTrue(accepted())
+        self.assertFalse(recovery._unsent(job))
+        order._joint_selection = ("card",)
+        self.assertFalse(accepted())
+        order._joint_selection = None
+        job.nodes.insert(2,node("Shop.BuySlot","Click"))
+        self.assertFalse(accepted())
+        live = sample("buy")
+        err = recovery._BuyWindowClosed("no input")
+        self.bridge.dispatch.__wrapped__.side_effect = err
+        self.assertEqual(self.step(live),"Live.Yield")
+        proof = live.log.call_args.args[0]["result"]
+        self.assertIs(proof["buyWindowClosed"], True)
+        self.assertIs(proof["inputReplayed"], False)
+        with self.assertRaises(recovery._BuyWindowClosed):
+            self.step(live)
+
     def test_full_banner_recovery_is_bounded_and_never_marks_a_receipt(self):
         live=sample("buy")
         err=recovery._OperatorFull("no input")

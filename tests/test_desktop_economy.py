@@ -100,7 +100,7 @@ def sample(seconds=30, op="buy", *, index=0, rnd=9, view=None):
 
 class PaidRefreshTests(unittest.TestCase):
     """Exercise the production decision chain with an in-memory shop endpoint."""
-    def proposed(self, price=1, seconds=75):
+    def proposed(self, price=1, seconds=75, *, mode="mode_multi_funny", device=None):
         from desktop_shop_recovery import ShopRecovery
         from desktop_resolution import JointClock
 
@@ -119,13 +119,16 @@ class PaidRefreshTests(unittest.TestCase):
             select=Replay.select
 
         v=example(6)
-        v["config"]["modeId"]="mode_multi_funny"
+        v["config"]["modeId"]=mode
         v["self"].update(funds=8,hand=[None]*10)
         slots=[dict(kind="chess",id="chess_char_"+s+"_a",price=int(s[0]),sold=False)
                for s in ("1_06","1_18","2_05","1_06","2_05")]
         v["self"]["shop"].update(level=2,refreshPrice=price,slots=slots)
         t=Trial(v, seconds,dict(ok=True,count=4,action=dict(kind="refresh")))
-        t.clock=JointClock()
+        t.clock=JointClock(pc=device=="pc")
+        if device:
+            t.req.update(device=device)
+            t.guard.pc=device=="pc"
         t.sent,t.stop_event,t.after_read=0,None,None
         t.state.actions,t.state.shop_level=0,2
         t.facts.update(previous="Prep.ShopNext",multi=True)
@@ -222,22 +225,96 @@ class PaidRefreshTests(unittest.TestCase):
                     self.assertEqual(bool(gate.analyze(None,arg)),not allowed)
                     self.assertEqual(t.sent,0)
 
-    def test_only_standard_mumu_refresh_uses_native_quote(self):
+    def test_refresh_native_scope_and_binding(self):
         from desktop_shop_recovery import refresh_task
+        for device,mode in (("pc","mode_multi_funny"),("pc","mode_multi_abyss"),("adb","mode_multi_funny")):
+            for session in (None,NS(desktop_wait_owner=None)):
+                t=self.proposed(mode=mode,device=device)
+                t.tasker=NS(screen_recognizers=session)
+                with patch("desktop_shop_window.perf_counter",return_value=0),self.assertRaisesRegex(
+                        RuntimeError,"绑定当前多人"):
+                    t.io_refresh()
+                self.assertEqual(t.sent,0)
         for device,mode in (("pc","mode_multi_funny"),("adb","mode_multi_abyss")):
-            t=self.proposed()
-            t.req.update(device=device)
-            t.state.mode_id=mode
+            t=self.proposed(mode=mode,device=device)
+            if device=="pc":
+                t.clock=None
             task=Mock(return_value="original")
             self.assertEqual(refresh_task(t,task,None,"Shop.RequestRefresh",None),"original")
             task.assert_called_once_with(None,"Shop.RequestRefresh",None)
-        t=self.proposed()
-        t.req.update(device="adb")
-        t.tasker=NS(screen_recognizers=NS(desktop_wait_owner=None))
-        with patch("desktop_shop_window.perf_counter",return_value=0),self.assertRaisesRegex(
-                RuntimeError,"绑定当前多人"):
+
+    def pc_key(self, *, mode="mode_multi_abyss", price=1, fault=None):
+        """Drive the production dispatch and final recognition without sending D."""
+        from desktop_shop_recovery import _QUOTE, _RefreshQuote
+        t=self.proposed(mode=mode,device="pc",price=price)
+        t.reader=NS(mode_id_hint=mode)
+        t.tasker=NS(screen_recognizers=NS(desktop_wait_owner=t))
+        with patch("desktop_shop_window.perf_counter",return_value=0):
             t.io_refresh()
-        self.assertEqual(t.sent,0)
+        gate=_RefreshQuote(t,t.tasker)
+        if fault=="deadline":
+            t.state._deadline=4.9
+        values={"Screen.PrepSeconds":"5" if fault=="seconds" else "55",
+                "Round.Number":"回合6","Screen.Funds":"8",
+                "Screen.RefreshPrice":"0" if fault=="price" else str(price)}
+        label="终极模拟" if mode=="mode_multi_abyss" else "标准模拟"
+        frame=NS(roi=lambda k:[1192,534,30,26], text=lambda key,**kw:values[key],
+                 first_hit=lambda key:"Shop.LevelBadge.2",
+                 rows=lambda *a,**kw:[NS(text=label,score=.99)],
+                 hit=lambda key:key=="Shop.FreeRefresh" and price==0)
+        arg=NS(custom_recognition_param=json.dumps(_QUOTE),image=NS(shape=(720,1280,3)))
+        with patch("harness.screen.native.Frame",return_value=frame), \
+             patch("desktop_shop.perf_counter",return_value=0), \
+             patch("desktop_shop_recovery.perf_counter",return_value=0):
+            self.assertEqual(bool(gate.analyze(None,arg)),fault is None)
+            self.assertIsNone(gate.analyze(None,arg))
+        before=dict(round=6,level=2,funds=8)
+        return t,dict(action="refresh",clicked=True,before=before,after=dict(before,funds=8-price))
+
+    def test_pc_key_rejected_on_changed_price_or_deadline(self):
+        for fault in ("price","deadline","seconds"):
+            with self.subTest(fault=fault):
+                t,_=self.pc_key(fault=fault)
+                self.assertIsNone(getattr(t,"_refresh_key",None))
+                self.assertEqual(t.state.actions,0)
+
+    def test_pc_key_needs_receipt_even_when_command_is_reissued(self):
+        for fault in ("missing","cash","command","round","clicked","malformed"):
+            with self.subTest(fault=fault):
+                t,receipt=self.pc_key()
+                if fault=="cash":receipt["after"]["funds"]=8
+                if fault=="command":t.row["commandId"]="c"*32
+                if fault=="round":receipt["before"]["round"]=5
+                if fault=="clicked":receipt["clicked"]=False
+                if fault=="malformed":receipt["after"]["level"]=2.0
+                if fault!="missing":
+                    with self.assertRaisesRegex(RuntimeError,"按键回执"):
+                        t._receipt(receipt)
+                t.row["commandId"]="b"*32
+                with self.assertRaisesRegex(RuntimeError,"阻止再次刷新"):
+                    t.io_refresh()
+                self.assertEqual((t.sent,t.state.actions),(1,0))
+                t.state.round=7
+                t._check_repeat_refresh()
+
+    def test_pc_receipt_is_not_a_debit_and_free_refresh_keeps_no_debt(self):
+        for mode in ("mode_multi_funny","mode_multi_abyss"):
+            with self.subTest(mode=mode):
+                t,receipt=self.pc_key(mode=mode)
+                t._receipt(receipt)
+                self.assertIsNone(t._refresh_key)
+                self.assertIsNotNone(t._previous_paid)
+                self.read(t,deepcopy(t.observed),deepcopy(t.observed))
+                self.blocked(t)
+                changed=deepcopy(t.observed)
+                changed["self"]["funds"]=7
+                self.read(t,changed)
+                t._check_repeat_refresh()
+                t,receipt=self.pc_key(mode=mode,price=0)
+                t._receipt(receipt)
+                self.assertIsNone(t._refresh_key)
+                self.assertIsNone(t._previous_paid)
+                t._check_repeat_refresh()
 
     def test_unresolved_refresh_survives_nonsettling_receipts(self):
         for name,receipt in (("freeze",dict(action="freeze",clicked=True)),
