@@ -2,7 +2,7 @@
 param([switch]$KeepExtraction)
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$name='ArkAuto-Joint117-Alliance13-win-x64'
+$name='ArkAuto-Joint118-Alliance13-win-x64'
 $exe="$root/dist/$name.exe"
 if ($name -notmatch '^ArkAuto-Joint([0-9]+)-Alliance13-win-x64$') { throw 'Invalid joint bundle name' }
 # Keep the verifier in sync with ark_joint_progress.collect even when a training batch has a different ID.
@@ -51,6 +51,7 @@ try {
     $modules=Get-ChildItem -LiteralPath "$dir/tools" -File
     if ($modules.Name -notcontains 'desktop_alpha040.py' -or
         $modules.Name -notcontains 'desktop_alpha040.mjs' -or
+        $modules.Name -notcontains 'desktop_pair_evidence.mjs' -or
         $modules.Name -notcontains 'desktop_sale_evidence.py' -or
         $modules.Name -notcontains 'desktop_sale_receipt.py' -or
         $modules.Name -notcontains 'desktop_alpha_state.mjs' -or
@@ -60,7 +61,7 @@ try {
         $modules.Name -notcontains 'desktop_final_guard.py' -or
         $modules.Name -notcontains 'desktop_reverse.py' -or
         $modules.Name -notcontains 'desktop_tactic_clock.py' -or
-        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.11.7') {throw 'Wrong build or missing recovery module'}
+        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.11.8') {throw 'Wrong build or missing recovery module'}
     foreach ($module in 'control','capacity_notice','end_guard','shop_orders','shop_debit','shop_hand','shop_elite','shop_gear','shop_cascade','rack_layout','rack_pc','rack_receipt','beacon','equipment_reward','coupon','equipment_detail','supply_capture','supply_review','supply_scene','shop_gate','shop_window','shop_field','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
                         'pc_settle','pc_timer','pc_clock','pc_stage','pc_continuity','round_read','ready_dispatch','ready_failure','tactic_dispatch','round_order','obstruction','task_stop','replacement','spectator','policy_receipt','stop_channel','sale_guard',
                         'mumu_supply_view','mumu_supply_policy','phase_watch') {
@@ -138,6 +139,7 @@ try {
     $alpha=Get-Content -LiteralPath $alphaPath -Raw -Encoding utf8 | ConvertFrom-Json
     if (!$alpha.offline -or $alpha.verifiedLive -or $alpha.deviceInputs -ne 0 -or $alpha.profile -ne 'package' -or
         $alpha.default -cne 'econ-v0.4.0' -or $alpha.independentSidecars -ne 3 -or !$alpha.rejectedSessionReuse -or
+        $alpha.shortlists -ne 16 -or $alpha.changedAfterScoring -ne 4 -or
         $alpha.pairedRequests -lt 28 -or $alpha.policyCalls -ne (3*$alpha.pairedRequests) -or
         $alpha.changedValues -ne $alpha.pairedRequests -or $alpha.changedCommands -lt 2 -or
         ($alpha.layouts -join ',') -ne '7,7,8') {throw 'Missing independent AlphaArk model evidence'}

@@ -65,7 +65,7 @@ internal static class Program
                 "tools/desktop_lesson_follow.py","tools/desktop_lesson_evidence.py",
                 "tools/desktop_prep_link.py",
                 "tools/desktop_lesson_board.py","tools/desktop_tutorial.py","tools/desktop_tutorial_board.py",
-                "tools/desktop_candidates.py","tools/desktop_candidates.mjs","tools/desktop_resolution.py","tools/desktop_operator_details.py",
+                "tools/desktop_candidates.py","tools/desktop_candidates.mjs","tools/desktop_pair_evidence.mjs","tools/desktop_resolution.py","tools/desktop_operator_details.py",
               "tools/desktop_draft.py","tools/desktop_opening.py","tools/desktop_rank.py","tools/desktop_tactic_clock.py","tools/desktop_tactic_dispatch.py","tools/desktop_reverse.py",
               "tools/desktop_supply.py","tools/desktop_supply_view.py","tools/desktop_supply_clock.py","tools/desktop_supply_confirm.py",
               "tools/desktop_supply_rack.py","tools/desktop_supply_audit.py","tools/desktop_supply_native.py",

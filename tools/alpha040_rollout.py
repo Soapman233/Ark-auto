@@ -48,7 +48,7 @@ COHORTS = {
 }
 
 
-def collect(directory, games, seed, *, bonus_net=None, greedy=False, cohort=None):
+def collect(directory, games, seed, *, bonus_net=None, greedy=False, cohort=None, dump_board=False):
     """Create fresh offline data with the local engine. Never replace a previous run."""
     require(1 <= games <= 128 and seed is not None and 0 <= seed <= 2**32-games, "Invalid count or seed")
     runtime = ROOT/".runtime"
@@ -59,6 +59,9 @@ def collect(directory, games, seed, *, bonus_net=None, greedy=False, cohort=None
     if cohort is not None:
         require(cohort in COHORTS and greedy is True and bonus_net is not None, "Invalid training cohort")
         settings["ECON_COOP_BANDS"] = COHORTS[cohort]
+    if dump_board:
+        require(dump_board is True and greedy is True and directory.is_absolute(), "Invalid final board capture")
+        settings["SH_PREP_DUMP"] = str(directory/"boards.jsonl")
     for key, name in config["files"].items():
         path = runtime/name
         require(path.exists(), str(path))

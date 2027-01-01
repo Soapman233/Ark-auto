@@ -95,18 +95,21 @@ def formation(run, game, lookup, bond, np):
                 lastKind=int(run.ct[run.koff[i]+run.a[i]]), choice=int(run.a[i]))
 
 
-def block(root, group, plan, nets, np, torch, device, lookup, bond):
+def block(root, group, plan, nets, np, torch, device, lookup, bond, *, arms=ARMS):
     checks, matches, traces = {}, {}, {}
     name, start = group["cohort"], group["start"]
     seeds = range(start,start+SIZE)
     bands = ref.COHORTS[name].split(",")
-    for arm in ARMS:
-        folder = root/name/arm
+    require(set(arms)==set(plan["models"]) and arms[-1]=="candidate", "Missing or misordered arms")
+    for arm in arms:
+        folder = root/group.get("id",name)/arm
         model = ref.WEIGHTS if arm == "full" else root/arm
         cfg = read(CONFIG)
         env = cfg["environment"]
         env.update({k:str(ref.ROOT/".runtime"/v) for k,v in cfg["files"].items()})
         env.update(ECON_COOP_BANDS=ref.COHORTS[name], ECON_COOP_NETS="band_bonus="+str(model))
+        if plan.get("dumpBoard") is True:
+            env["SH_PREP_DUMP"] = str(folder/"boards.jsonl")
         args = [str(ENGINE),str(folder),"policy",str(SIZE),str(start),str(ref.WEIGHTS),"1","2"]
         match(read(folder/"plan.json"),dict(args=args,settings=env,models=ref.EXPECTED,
               engine=plan["engine"]), "Altered rollout")
@@ -124,7 +127,7 @@ def block(root, group, plan, nets, np, torch, device, lookup, bond):
             traces[arm][s] = trace
         print(name,arm,checks[arm],flush=True)
     deltas = {}
-    for arm in ARMS[:-1]:
+    for arm in arms[:-1]:
         changes = {}
         for s in seeds:
             old,new = (matches[a][str(s)] for a in (arm,"candidate"))

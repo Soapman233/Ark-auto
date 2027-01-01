@@ -43,7 +43,7 @@ def configurations(inputs):
     engines = {}
     observed = set()
     for row in inputs:
-        req = dict(row, token="offline", clientVersion="v0.11.7")
+        req = dict(row, token="offline", clientVersion="v0.11.8")
         assert req["mode"] in ("solo", "joint") and req["device"] in ("adb", "pc")
         assert req["start"] in ("attach", "jointBriefing")
         model = alpha.select(req)
@@ -95,6 +95,7 @@ def replay_states(live, path, samples, records):
                 prediction = backend.decide(state, "prep", ctx=ctx, sc=sc, state=SimpleNamespace(game=index))
                 result = prediction.row["alphaArk"]
                 assert result["ok"] is True and result["count"] > 0
+                assert 'pairEvidence' not in result
                 assert math.isfinite(result["value"]) and 0 <= result["probability"] <= 1
                 _, command = decode(result["action"], state["self"])
                 assert prediction.command == command

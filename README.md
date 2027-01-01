@@ -97,12 +97,13 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 > [!WARNING]
 > **Avoid public matchmaking.** Automation can put your account at risk and affect teammates. Supply picks still require manual input.
 
-| Check | Status for the 0.11.7 test build |
+| Check | Status for the 0.11.8 test build |
 | --- | --- |
 | [Hand sales](docs/配对收益训练与手牌回执-v0.11.7.md) | Both replay runs preserved all six valid submissions and blocked 14 unsafe cases. The next inventory check compares funds and deployed units. A balance match alone cannot confirm removal. |
 | [Free rewards](docs/多人奖励确认与决策复盘-v0.11.5.md) | Across 15 PC and emulator replays, the new build stopped all five conflicting confirmations seen in the previous build. Both clean orders were submitted. Live inventory checks are pending. |
 | [Equipment and Ready](docs/多人装备分派前就绪-v0.11.4.md) | In six offline tests where the timer shortened before an equipment action, the assistant skipped the item and confirmed Ready once. It stopped without input in 16 unsafe cases. |
-| [Co-op training](docs/配对收益训练与手牌回执-v0.11.7.md) | Across 240 fresh openings the new ranking model cleared 227 hidden battles, full AlphaArk cleared 228 and the previous student cleared 234. The lead needs independent confirmation. AlphaArk 0.4.0 remains the default. |
+| [Independent co-op trial](docs/独立复验与核心卡决策-v0.11.8.md) | In 480 new paired simulations the student cleared 456 hidden battles and full AlphaArk cleared 449. The 95% interval includes zero. AlphaArk 0.4.0 remains the default. |
+| [Decision review](docs/独立复验与核心卡决策-v0.11.8.md) | The client records the top two options and a qualifying alternative from the same inference. The offline risk review separates recognition scores, time left and last-copy risk. |
 | [AlphaArk 0.4.0](docs/AlphaArk-0.4.0-v0.9.7.md) | Across 100 multiplayer positions, warm decision latency at P95 fell from 48 to 12 ms. Median working set grew by 180 MiB. With three fixed model teammates, both versions cleared 32/32 simulated hidden bosses. |
 | [PC replay tests](docs/多人回合识别与手牌出售-v0.9.6.md) | In 72 offline cases, the new round check blocked all 24 false Ready confirmations seen in the previous build. It also rejected two valid round 2 cases with heavy compression. |
 | [Purchase checks](docs/多人扣款核对与四席强化学习-v0.10.4.md) | Of 36 past orders, 34 showed both the expected charge and a sold slot. Two ended during free recruitment. |

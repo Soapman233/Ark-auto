@@ -6,6 +6,7 @@ import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
 import {propose} from './desktop_squad.mjs';
+export {desktopPairEvidence} from './desktop_pair_evidence.mjs';
 
 const dice='chess_item_5_06_e_a';
 const openingModes=new Set(['mode_multi_funny','mode_multi_normal','mode_multi_hard','mode_multi_abyss']);
@@ -144,7 +145,13 @@ export function shopField(req,candidates,logits,best){
 
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===entry.href){
   const original='  return { value, probability, action: candidates[logits.indexOf(max)].act, count: candidates.length };';
+  // Bind the pre-guard shortlist to the same response even if a clock, dice or
+  // deployment guard changes the command. This never authorizes an input.
   const extension=[
+    "  const pairEvidence=req.jointCandidateGuard===true && req.phase==='econ' &&",
+    "    req.state.config?.modeId?.startsWith('mode_multi_') && modern(req.path)",
+    '    ? desktopPairEvidence(candidates,logits,logits.indexOf(max)) : null;',
+    '  const selectAction=()=>{',
     '  const alternative=chooseForDesktop(req,candidates,logits,logits.indexOf(max));',
     '  if(alternative)return {value,count:candidates.length,probability:alternative.probability,',
     '    action:alternative.action,candidateGuard:alternative.candidateGuard,openingGuard:alternative.openingGuard};',
@@ -155,7 +162,10 @@ if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===entry.href){
     '    fieldBackup:shopField(req,candidates,logits,logits.indexOf(max))};',
     '  if(req.jointShopField)return {value,probability,action:candidates[logits.indexOf(max)].act,count:candidates.length,',
     '    shopBackup:shopField(req,candidates,logits,logits.indexOf(max))};',
-    original
+    original,
+    '  };',
+    '  const result=selectAction();',
+    '  return pairEvidence ? {...result,pairEvidence} : result;'
   ].join('\n');
   registerHooks({load(url,ctx,next){
     const result=next(url,ctx);
@@ -163,7 +173,7 @@ if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===entry.href){
     const source=Buffer.from(result.source);
     if(createHash('sha256').update(source).digest('hex')!==expected||source.toString().split(original).length!==2)
       throw Error('Joint candidate adapter and local AlphaArk bridge differ');
-    const prelude='import {chooseForDesktop,squadProposal,shopField,hasPurchaseSpace,canUseEquipment} from '+JSON.stringify(import.meta.url)+';\n';
+    const prelude='import {chooseForDesktop,squadProposal,shopField,hasPurchaseSpace,canUseEquipment,desktopPairEvidence} from '+JSON.stringify(import.meta.url)+';\n';
     const native = 'import {modern,run040,score040} from ' +
       JSON.stringify(new URL('./desktop_alpha040.mjs', import.meta.url).href) + ';\n';
     const code = source.toString().replace(original,extension)

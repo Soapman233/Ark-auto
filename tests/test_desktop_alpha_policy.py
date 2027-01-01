@@ -172,7 +172,25 @@ def prediction(worker, sc, catalog, name, device, enabled, model, path):
             assert detail is None and result["action"] == no_change[name]
         else:
             assert detail and detail["accepted"] == data["expected"]["accept"]
+    evidence = result.get("pairEvidence")
+    if model == LATEST and data["kw"]["phase"] == "econ":
+        assert evidence["version"] == 1 and evidence["count"] == result["count"]
+        first, second, rival = (evidence[k] for k in ("first", "second", "rival"))
+        # All four prep fixtures have a supported rival, including a case in
+        # which the first two are equip and the best different kind is sell.
+        for item in (first, second, rival):
+            assert 0 <= item["index"] < result["count"] and math.isfinite(item["logit"])
+            decode(item["action"], data["state"]["self"])
+        assert first["logit"] >= second["logit"] >= rival["logit"]
+        assert first["index"] != second["index"]
+        assert first["action"]["kind"] != rival["action"]["kind"]
+        assert first["action"] == (detail["original"] if detail else result["action"])
+        if name == "court-protect-yes":
+            assert second["action"]["kind"] == "equip" and rival["action"]["kind"] == "sell"
+    else:
+        assert "pairEvidence" not in result
     return dict(case=name, device=device, enabled=enabled, inputSha256=request_hash,
+                pairEvidence=evidence,
                 mode=req["modeId"], phase=data["kw"]["phase"], count=result["count"],
                 value=result["value"], probability=result["probability"], action=result["action"],
                 proposedCommand=decoded, command=instance.command, squadAccepted=bool(detail and detail["accepted"]),
@@ -263,6 +281,7 @@ def evaluate(model, catalog, sessions, stack):
                     if enabled:
                         prev = records[-1]
                         assert prev["inputSha256"] == row["inputSha256"] and prev["value"] == row["value"]
+                        assert prev["pairEvidence"] == row["pairEvidence"]
                         if name == "alliance":
                             assert prev["command"] == row["command"]
                     records.append(row)
@@ -316,7 +335,11 @@ def replay():
         half = len(rows)//2
         for a, b in zip(rows[:half], rows[half:], strict=True):
             assert a["device"] == "adb" and dict(a, device="pc") == b
+    recorded = [r for r in versions[LATEST]["records"] if r["pairEvidence"]]
+    overrides = sum(r["action"] != r["pairEvidence"]["first"]["action"] for r in recorded)
+    assert len(recorded) == 16 and overrides == 4
     summary = dict(offline=True, verifiedLive=False, deviceInputs=0, default=alpha.DEFAULT,
+                   shortlists=len(recorded), changedAfterScoring=overrides,
                    profile="source" if APP == ROOT else "package", previousReady="simulated",
                    independentSidecars=len(sessions), policyCalls=3*len(pairs), pairedRequests=len(pairs),
                    changedValues=sum(a["value"] != b["value"] for a,b in current),

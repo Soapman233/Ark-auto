@@ -4,6 +4,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[0.11.8 独立复验与核心卡决策](docs/独立复验与核心卡决策-v0.11.8.md) · [试验计划](tools/ark_pair_confirm.py) · [逐步计分](tools/ark_confirm_score.py) · [排布后核对](tools/ark_confirm_board.py) · [核心卡来源](tools/ark_court_supply.py) · [末张出售分支](tools/ark_core_pairs.py) · [风险复核](tools/ark_desktop_shadow.py)<!-- runs/desktop/assessment122/README.md -->
+
 [0.11.7 配对收益训练与手牌回执](docs/配对收益训练与手牌回执-v0.11.7.md) · [配对训练](tools/ark_pair_train.py) · [独立复赛](tools/ark_pair_match.py) · [逐步核验](tools/ark_pair_score.py) · [出售复核](tools/ark_sale_review.py)<!-- runs/desktop/assessment121/README.md -->
 
 [0.11.6 低金决策与多人误售](docs/低金决策与多人误售-v0.11.6.md) · [自主决策与双重验收](docs/自主决策与双重验收.md) · [收益拟合](tools/ark_policy_fit.py) · [动作安全条件](tools/ark_policy.py)<!-- runs/desktop/assessment120/README.md -->
