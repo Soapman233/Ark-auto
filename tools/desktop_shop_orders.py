@@ -69,7 +69,7 @@ def active(live):
 
 @contextmanager
 def decision(live):
-    token = _owner.set(live if active(live) else None)
+    token = _owner.set(live)
     try:
         yield
     finally:
@@ -78,7 +78,7 @@ def decision(live):
 
 def exclude(sc,view):
     live = _owner.get()
-    if live is None or getattr(live,"sc",None) is not sc:
+    if live is None or getattr(live,"sc",None) is not sc or not active(live):
         return []
     st = live.state
     match = view.get("match") or {}
@@ -86,3 +86,11 @@ def exclude(sc,view):
             or match.get("stageId")!=st.stage_id or match.get("round")!=st.round):
         return []
     return sorted(i for i,cid in _spent(live) if _listing(view,i)==(i,cid))
+
+
+def beacon_policy(sc, view):
+    from desktop_beacon import protected_sales, targets
+    live = _owner.get()
+    if live is None or getattr(live, "sc", None) is not sc:
+        return [], []
+    return targets(live, view), protected_sales(live, view)

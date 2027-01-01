@@ -97,7 +97,7 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 > [!WARNING]
 > **Avoid public matchmaking.** Automation can put your account at risk and affect teammates. Supply picks still require manual input.
 
-| Check | Status for the 0.11.1 test build |
+| Check | Status for the 0.11.2 test build |
 | --- | --- |
 | [AlphaArk 0.4.0](docs/AlphaArk-0.4.0-v0.9.7.md) | Across 100 multiplayer positions, warm decision latency at P95 fell from 48 to 12 ms. Median working set grew by 180 MiB. With three fixed model teammates, both versions cleared 32/32 simulated hidden bosses. |
 | [PC replay tests](docs/多人回合识别与手牌出售-v0.9.6.md) | In 72 offline cases, the new round check blocked all 24 false Ready confirmations seen in the previous build. It also rejected two valid round 2 cases with heavy compression. |
@@ -108,6 +108,7 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 | [Free recruitment](docs/多人免费招募与装备返还-v0.10.8.md) | Each free pick has its own receipt. Version 0.10.8 blocked nine incorrect continuations and recovered three valid equipment returns in 23 offline cases. Boss-side equipment positions still need live verification. |
 | [Equipment positions](docs/多人装备栏位置与按下检查-v0.10.9.md) | In 16 archived proposals, the guard kept ten ordinary equipment choices and redirected six boss-round choices to Ready. The client pauses if it cannot verify a required inventory scan. Live completion is unverified. |
 | [Equipment receipts](docs/多人装备松手回执与就绪复核-v0.11.1.md) | After a drag, the assistant checks the source slot and the observed balance before updating its inventory. A delayed result gets at most one extra read. The assistant pauses if the evidence conflicts. A cleared slot alone cannot confirm which operator got the item. |
+| [Beacon and reward checks](docs/多人信标保护与装备领奖-v0.11.2.md) | A beacon can consume an operator. The assistant excludes deployed operators and core cards, then verifies the free pick before updating inventory. A lingering reward page cannot trigger another pick. |
 | [Equipment targets](docs/多人装备目标与倒计时-v0.11.0.md) | In the PC replay, the same highlight covered both an operator and an empty slot. The client now checks the recipient before picking up an item. It pauses when it cannot identify the operator or when 12 seconds or less remain. |
 | [Four-seat training](docs/多人扣款核对与四席强化学习-v0.10.4.md) | Across 256 paired openings, both PPO variants won 251 main battles and cleared 226 hidden bosses. AlphaArk 0.4.0 won 249 and cleared 228. It remains the default. |
 | [Full hand and final swaps](docs/多人满员与收尾保护-v0.10.2.md) | On 127 archived positions, the client kept the current board in 43 cases where facing was unknown. The remaining 84 plans were unchanged. Live multiplayer review is still pending. |

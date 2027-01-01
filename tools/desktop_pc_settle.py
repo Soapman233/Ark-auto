@@ -6,6 +6,7 @@ The independent check ordering never changes an action, timeout or target.
 from functools import wraps
 from hashlib import sha256
 import json
+from threading import get_ident
 from time import perf_counter_ns
 
 ENTRY = "Battle.ReadyBattle"
@@ -26,6 +27,8 @@ _PC_HASH = "a38f52fb1ab981861c8c0c1f19cbb0f39158fbe2a9cd8586d040ae8258f4e781"
 _TIMER_HASH = "eb1a0b34f63c0f90cee8dc4df99199cbb87be3fe08f458fcd3e3722384558d6d"
 _ADB_PROFILE = _PROFILE + ("Scene.DirectionPicker", "Board.FacingCancelIcon")
 _ADB_HASH = "323c177f51ec847e53f93c2ca96c4bcfb54be0548fab19066b4981aafa953d68"
+_DIRECTION = ("Scene.DirectionPicker", "Board.FacingCancelIcon", "Rest.Text")
+_PC_DIRECTION = "87155d3cc2a3c8dc2fc48c2117dc1dfb3e1d9055bcd17a81abbf896bbf90730f"
 
 
 def order_checks(session, options):
@@ -33,7 +36,7 @@ def order_checks(session, options):
     tracker = getattr(session, "desktop_pc_inputs", None)
     adb = tracker is None
     names = _ADB_PROFILE if adb else _PROFILE
-    if (not adb and type(tracker) is not _Inputs) or any(name in options for name in names):
+    if (not adb and type(tracker) is not _Inputs) or any(name in options for name in _ADB_PROFILE):
         return False
     try:
         live = session.desktop_wait_owner
@@ -57,9 +60,12 @@ def order_checks(session, options):
         if adb:
             if digest != _ADB_HASH:
                 return False
-        elif digest != _PC_HASH:
+        else:
             import desktop_pc_timer as timer
-            if (branches[2] != timer.GUARD or any(name in options for name in timer.TIMER_PROFILE)
+            if timer._profile(session.resource, _DIRECTION)[1] != _PC_DIRECTION:
+                return False
+            if digest != _PC_HASH and (
+                    branches[2] != timer.GUARD or any(name in options for name in timer.TIMER_PROFILE)
                     or timer._profile(session.resource, _PROFILE + timer.TIMER_PROFILE)[1] != _TIMER_HASH):
                 return False
     except (AttributeError, IndexError, KeyError, RuntimeError, TypeError, ValueError):
@@ -69,11 +75,98 @@ def order_checks(session, options):
     options["Screen.CommandDetails"] = dict(all_of=["Command.Panel", "Screen.PrepHud"], box_index=1)
     confirm = dict(recognition="And", all_of=["Shop.ConfirmLevelText", "Shop.Expanded"], box_index=1)
     options["Scene.Obstruction"] = dict(any_of=[*branches[:-1], confirm])
-    if adb:
-        # Rest.Text is also read by Rest.Active and the board check. This
-        # independent veto needs it only when the cancel icon is present.
-        options["Scene.DirectionPicker"] = dict(all_of=["Board.FacingCancelIcon", "Rest.Text"], box_index=1)
+    # Rest.Text is also read by Rest.Active and the board check. This
+    # independent veto needs it only when the cancel icon is present.
+    options["Scene.DirectionPicker"] = dict(all_of=["Board.FacingCancelIcon", "Rest.Text"], box_index=1)
     return True
+
+
+# In these two active pipelines, ReadyOnce and ClickReady both require
+# Rest.Active -> Prep.ReadyText -> RememberRound, in a single native And.
+# BoardVisible is precisely And(Shop.ExpandText, Screen.PrepHud).
+_HUD_PROFILE = ("Rest.Active", "Battle.RememberRound", "Battle.ReadyOnce", "Battle.ClickReady",
+                "Screen.Scene", "Screen.PrepHud", "Rest.Text", "Prep.ReadyText", "Screen.ShopFundsNotice",
+                "Shop.Expanded", "Shop.RefreshText", "Shop.CollapseText", "Scene.BoardVisible", "Shop.ExpandText")
+_HUD_HASHES = ("6ae004d605e54756c540df7b9a2513f99ae75fb4a6bca9f02d41733cfde75bf3",
+               "52a868609a86cf8d7278bf11aa6bf45af39b5a35efcbbaab3b75cd9e42794f16")
+
+
+def _identity(context, argv, node):
+    """A task can capture identical pixels twice. Bind the exact recognition step as well."""
+    from desktop_pc_timer import _profile
+    try:
+        task = argv.task_detail
+        handle = context._handle
+        resource = context.tasker.resource.hash
+        step = context.get_hit_count("Battle.ReadyOnce")
+        clicks = context.get_hit_count("Battle.ClickReady")
+        image = argv.image
+        if (task.entry != ENTRY or type(task.task_id) is not int or task.task_id <= 0
+                or argv.node_name != node or argv.custom_recognition_name != "ArkNavigation"
+                or type(handle) is not int or handle <= 0 or not isinstance(resource, str) or not resource
+                or type(step) is not int or step not in (0, 1) or type(clicks) is not int or clicks
+                or image.shape != (720, 1280, 3) or image.dtype.name != "uint8"):
+            return None
+        digest = _profile(context, _HUD_PROFILE)[1]
+        if digest in _HUD_HASHES:
+            return get_ident(), handle, task.task_id, step, resource, digest, image.tobytes()
+    except (AttributeError, IndexError, KeyError, RuntimeError, TypeError, ValueError):
+        return None
+
+
+class _PrepReads:
+    """Observe the original navigation callback without changing its reads or the shared context."""
+    def __init__(self, context, image):
+        self.context, self.image, self.reads = context, image, []
+
+    def __getattr__(self, name):
+        return getattr(self.context, name)
+
+    def run_recognition(self, name, image, *args, **kwargs):
+        result = self.context.run_recognition(name, image, *args, **kwargs)
+        known = name in ("Rest.Text", "Screen.Scene") and getattr(result, "name", None) == name
+        self.reads.append(result if known and image is self.image and not args and not kwargs else None)
+        return result
+
+    def run_recognition_direct(self, kind, params, image, *args, **kwargs):
+        result = self.context.run_recognition_direct(kind, params, image, *args, **kwargs)
+        # ladder_vision may use an Or of named scene references. Never rely
+        # on an inline recognition that just happens to carry the same name.
+        refs = getattr(params, "any_of", None)
+        known = (str(kind) == "Or" and isinstance(refs, list) and all(type(s) is str for s in refs)
+                 and refs.count("Screen.PrepHud") == 1)
+        self.reads.append(result if known and image is self.image and not args and not kwargs else None)
+        return result
+
+
+def observe_prep(analyze, context, argv):
+    """Retain no recognition, image buffer or native object after Rest.Active."""
+    key = _identity(context, argv, "Rest.Active")
+    if key is None:
+        return analyze(context, argv), None
+    probe = _PrepReads(context, argv.image)
+    result = analyze(probe, argv)
+    try:
+        from ladder_vision import _prep_labels
+        rest, scene = probe.reads
+        pause, ready = _prep_labels(scene, "Screen.Scene")
+        if (result == (0, 0, 1, 1) and rest.name == pause.name == "Rest.Text" and rest.hit is True
+                and str(rest.algorithm) == "OCR" and rest.raw_detail == pause.raw_detail
+                and ready.name == "Prep.ReadyText" and rest.reco_id > 0 and scene.reco_id > 0
+                and all(leaf.reco_id > 0 and leaf.raw_detail["best"]["score"] >= .95
+                        for leaf in (pause, ready))
+                and key[-1] == argv.image.tobytes()):
+            return result, key
+    except (AttributeError, IndexError, KeyError, RuntimeError, TypeError, ValueError):
+        pass
+    return result, None
+
+
+def board_visible(hud, argv, prior):
+    if (prior is not None and hud.image is argv.image
+            and prior == _identity(hud.context, argv, "Battle.RememberRound")):
+        return hud.hit("Shop.ExpandText")
+    return hud.hit("Scene.BoardVisible")
 
 
 def _segment(live):

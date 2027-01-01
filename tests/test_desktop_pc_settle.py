@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace as NS
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", ROOT)).resolve()
@@ -233,7 +233,7 @@ class SettleTests(unittest.TestCase):
         for key, value in (("device", "adb"), ("mode", "solo")):
             with patch.dict(self.live.req, {key: value}):
                 self.assertFalse(settle.order_checks(self.s, {}))
-        for name in settle._PROFILE:
+        for name in settle._PROFILE + settle._DIRECTION:
             self.assertFalse(settle.order_checks(self.s, {name: {}}))
 
     def test_adb_rejects_unbound_or_overridden_orders(self):
@@ -253,6 +253,73 @@ class SettleTests(unittest.TestCase):
             options = {name: {}}
             self.assertFalse(settle.order_checks(session, options))
             self.assertEqual(options, {name: {}})
+
+    def test_prep_reuse_requires_same_task_pixels_config_and_step(self):
+        task = NS(task_id=91, entry=settle.ENTRY)
+        resource = NS(hash="first")
+        hits = {"Battle.ReadyOnce": 0, "Battle.ClickReady": 0}
+        context = NS(_handle=17, tasker=NS(resource=resource), get_hit_count=hits.get)
+        image = NS(shape=(720, 1280, 3), dtype=NS(name="uint8"), tobytes=lambda: b"input")
+        argv = NS(custom_recognition_name="ArkNavigation", node_name="Battle.RememberRound",
+                  task_detail=task, image=image)
+        hud = NS(context=context, image=image, hit=Mock(side_effect=lambda n: n=="Shop.ExpandText"))
+        def check(expected):
+            hud.hit.reset_mock()
+            self.assertIs(settle.board_visible(hud, argv, key), expected)
+            hud.hit.assert_called_once_with("Shop.ExpandText" if expected else "Scene.BoardVisible")
+        with patch("desktop_pc_timer._profile", return_value=({}, settle._HUD_HASHES[0])) as profile:
+            key = settle._identity(context, argv, argv.node_name)
+            self.assertIsNotNone(key)
+            check(True)
+            for obj, name, other in (
+                    (task, "task_id", 92), (task, "entry", "Battle.WaitBattle"),
+                    (context, "_handle", 18), (resource, "hash", "second"),
+                    (argv, "node_name", "Rest.Active"), (argv, "custom_recognition_name", "other"),
+                    (image, "tobytes", lambda: b"inpuT"), (image, "shape", (1280, 720, 3)),
+                    (hud, "image", NS())):
+                with self.subTest(field=name), patch.object(obj, name, other):
+                    check(False)
+            for name in hits:
+                with patch.dict(hits, {name: 1}):
+                    check(False)
+            with patch.object(settle, "get_ident", return_value=-1):
+                check(False)
+            for other in ("unrecognized", settle._HUD_HASHES[1]):
+                profile.return_value = {}, other
+                check(False)
+            profile.side_effect = RuntimeError("no config")
+            check(False)
+
+    def test_incomplete_or_overridden_prep_cannot_attest(self):
+        image = NS(tobytes=lambda: b"frame")
+        argv = NS(image=image)
+        raw = {"best":{"score": .999}}
+        pause = NS(name="Rest.Text", reco_id=12, raw_detail=raw, hit=True, algorithm="OCR")
+        button = NS(name="Prep.ReadyText", reco_id=13, raw_detail=raw)
+        scene = NS(name="Screen.Scene", reco_id=11)
+        context = NS(run_recognition=lambda name, img, *a: pause if name == "Rest.Text" else scene,
+                     run_recognition_direct=lambda *a: scene)
+        hit = (0, 0, 1, 1)
+        key = (b"frame",)
+        def inspect(raw, expected=None):
+            def read(c, a):
+                c.run_recognition("Rest.Text", a.image)
+                return raw(c, a.image)
+            self.assertEqual(settle.observe_prep(read, context, argv)[1], expected)
+        def scene_read(c, img):
+            c.run_recognition("Screen.Scene", img)
+            return hit
+        with patch.object(settle, "_identity", return_value=key), \
+                patch("ladder_vision._prep_labels", return_value=(pause, button)) as labels:
+            inspect(scene_read, key)
+            inspect(lambda c, img: hit)
+            inspect(lambda c, img: c.run_recognition("Screen.Scene", img, {}) and hit)
+            inspect(lambda c, img: c.run_recognition_direct("Or", NS(any_of=[{}]), img) and hit)
+            inspect(lambda c, img: c.run_recognition("Screen.Scene", img) and None)
+            with patch.object(button, "raw_detail", {"best":{"score": .94}}):
+                inspect(scene_read)
+            labels.return_value = (pause,)
+            inspect(scene_read)
 
 
 def native(pc):
@@ -296,19 +363,17 @@ def native(pc):
             mock.s.desktop_wait_owner = NS(tasker=port, guard=NS(pc=False), req=dict(mode="joint", device="adb"))
         options = {}
         assert settle.order_checks(mock.s, options)
-        assert ("Scene.DirectionPicker" in options) is not pc
-        if not pc:
-            assert options["Scene.DirectionPicker"] == dict(
-                all_of=["Board.FacingCancelIcon", "Rest.Text"], box_index=1)
-            assert not settle.order_checks(mock.s, dict(options))
-            # Each individual profile change must leave the original order intact.
-            for changed in settle._ADB_PROFILE:
-                def mismatch(name):
-                    node = resource.get_node_data(name)
-                    return dict(node, inverse=not node["inverse"]) if name == changed else node
-                with patch.object(mock.s, "resource", NS(get_node_data=mismatch)):
-                    untouched = {}
-                    assert not settle.order_checks(mock.s, untouched) and not untouched, changed
+        assert options["Scene.DirectionPicker"] == dict(
+            all_of=["Board.FacingCancelIcon", "Rest.Text"], box_index=1)
+        assert not settle.order_checks(mock.s, dict(options))
+        # Each individual profile change must leave the original order intact.
+        for changed in settle._ADB_PROFILE:
+            def mismatch(name):
+                node = resource.get_node_data(name)
+                return dict(node, inverse=not node["inverse"]) if name == changed else node
+            with patch.object(mock.s, "resource", NS(get_node_data=mismatch)):
+                untouched = {}
+                assert not settle.order_checks(mock.s, untouched) and not untouched, changed
     finally:
         mock.doCleanups()
 
@@ -327,11 +392,10 @@ def native(pc):
         shop = [("Shop.RefreshText", "刷新", 22)]
         confirm = [("Shop.ConfirmLevelText", "确认升级", 27)]
         checks = [("Screen.CommandDetails", hud, panel), ("Scene.Obstruction", shop, confirm)]
-        if not pc:
-            icon_path = resource.get_node_data("Board.FacingCancelIcon")["recognition"]["param"]["template"][0]
-            with Image.open(kit/"resource/image"/icon_path) as image:
-                icon = np.asarray(image.convert("RGB"))[:, :, ::-1].copy()
-            checks.append(("Scene.DirectionPicker", hud[:1], []))
+        icon_path = resource.get_node_data("Board.FacingCancelIcon")["recognition"]["param"]["template"][0]
+        with Image.open(kit/"resource/image"/icon_path) as image:
+            icon = np.asarray(image.convert("RGB"))[:, :, ::-1].copy()
+        checks.append(("Scene.DirectionPicker", hud[:1], []))
         for node, left, right in checks:
             for a, b in ((False, False), (True, False), (False, True), (True, True)):
                 frame = draw((left if a else []) + (right if b else []))
@@ -345,6 +409,32 @@ def native(pc):
                 assert original.hit is updated.hit is (a and b)
                 assert not original.hit or list(original.box) == list(updated.box)
                 assert tasks.context.get_node_data(node)["recognition"] == resource.get_node_data(node)["recognition"]
+        # Feed the same image through the real Rest.Active callback and the
+        # original BoardVisible. Only the custom callback identifiers are scripted.
+        from harness.screen.flow import Frame, NavigationRecognition
+        nav = NavigationRecognition({}, "ready-battle", None, None, 1)
+        active = tasks.context.clone()
+        assert active.override_pipeline({**options, "Battle.ClickReady": dict(
+            recognition="And", all_of=["Rest.Active", "Prep.ReadyText", "Battle.RememberRound"])})
+        for expanded in (False, True):
+            pixels = draw(hud + ([] if expanded else [("Shop.ExpandText", "展开", 17 if pc else 23)]))
+            args = NS(image=pixels, node_name="Rest.Active", custom_recognition_name="ArkNavigation",
+                      task_detail=NS(entry=settle.ENTRY, task_id=93), custom_recognition_param='"preparation"')
+            original = Frame(active, pixels).hit("Scene.BoardVisible")
+            result, proof = settle.observe_prep(nav.analyze, active, args)
+            assert result and proof
+            args.node_name = "Battle.RememberRound"
+            frame = Frame(active, pixels)
+            with patch.object(frame, "hit", wraps=frame.hit) as observed:
+                visible = settle.board_visible(frame, args, proof)
+                observed.assert_called_once_with("Shop.ExpandText")
+            print("pc" if pc else "adb", "Scene.BoardVisible", expanded, original, visible)
+            assert original is visible is (not expanded)
+            pixels[-1, -1, 0] ^= 1
+            frame = Frame(active, pixels)
+            with patch.object(frame, "hit", wraps=frame.hit) as observed:
+                assert settle.board_visible(frame, args, proof) is original
+                observed.assert_called_once_with("Scene.BoardVisible")
     run_sequence(port, [check], name="ArkAuto.PcReadyOrder" if pc else "ArkAuto.AdbReadyOrder")
 
 

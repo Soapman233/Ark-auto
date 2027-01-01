@@ -9,6 +9,8 @@ import unittest
 # modules load recorded matches, media, native libraries or engine catalogs.
 SUITES = {
     "alpha": ["Selection"],
+    "equipment_reward": ["BeaconTests", "RewardTests"],
+    "equipment_detail": ["TestIdentity"],
     "move_integrity": ["MoveIntegrity"],
     "drag_geometry": ["DragGeometry"],
     "ready_failure": ["ReadyFailureTests"],

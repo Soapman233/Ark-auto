@@ -24,6 +24,15 @@ export function hasPurchaseSpace(req,ps,slot,index){
   return Number.isInteger(room)&&room>=0;
 }
 
+// A beacon sends away the operator. Filter before tokenization so the same
+// inference can still pick another operator or a different economic action.
+export function canUseEquipment(req,act){
+  if(req.jointCandidateGuard!==true||req.phase!=='econ'||!req.state.config?.modeId?.startsWith('mode_multi_'))return true;
+  const rack=req.state.self.temp.slice(0,5);
+  if(!rack.some(p=>p?.uid===act.item&&p.id==='chess_item_5_02_e_a'))return true;
+  return Array.isArray(req.jointBeaconTargets)&&req.jointBeaconTargets.includes(act.target);
+}
+
 // The same function is used by the four-seat comparison. The caller has
 // already checked that scores are finite and in original candidate order.
 export function selectExecutable(candidates,logits,best,lookup){
@@ -146,10 +155,12 @@ if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===entry.href){
     const source=Buffer.from(result.source);
     if(createHash('sha256').update(source).digest('hex')!==expected||source.toString().split(original).length!==2)
       throw Error('Joint candidate adapter and local AlphaArk bridge differ');
-    const prelude='import {chooseForDesktop,squadProposal,shopField,hasPurchaseSpace} from '+JSON.stringify(import.meta.url)+';\n';
+    const prelude='import {chooseForDesktop,squadProposal,shopField,hasPurchaseSpace,canUseEquipment} from '+JSON.stringify(import.meta.url)+';\n';
     const native = 'import {modern,run040,score040} from ' +
       JSON.stringify(new URL('./desktop_alpha040.mjs', import.meta.url).href) + ';\n';
     const code = source.toString().replace(original,extension)
+      .replace("case 'link': case 'skipOffer': return false;", "$&\n        case 'equip': return canUseEquipment(req,act);")
+      .replace("case 'sell': {", "$&\n          if(req.jointCandidateGuard===true&&req.jointBeaconProtected?.includes(act.uid))return false;")
       .replace('return prices.has(ps.shop.slots[act.idx]);',
         'return prices.has(ps.shop.slots[act.idx]) && hasPurchaseSpace(req,ps,ps.shop.slots[act.idx],act.idx);')
       .replace('net: A.loadAttn(path)', 'net: modern(path) ? null : A.loadAttn(path)')

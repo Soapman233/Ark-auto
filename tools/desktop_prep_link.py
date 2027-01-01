@@ -127,8 +127,35 @@ class PrepLink:
     _desktop_draft = None
     _desktop_reward = None
 
+    def io_equip_reward(self, command):
+        if getattr(self, "req", {}).get("mode") != "joint":
+            return super().io_equip_reward(command)
+        from desktop_equipment_reward import ERROR, remember
+        if command or self.state.pending_equipment_reward is not None:
+            raise RuntimeError(ERROR)
+        super().io_equip_reward(command)
+        remember(self, _identity)
+
+    def io_closed_reward(self, consume_target):
+        if getattr(self, "req", {}).get("mode") != "joint":
+            return super().io_closed_reward(consume_target)
+        from desktop_equipment_reward import recover
+        return recover(self, consume_target, _identity)
+
+    def io_reward_entry(self):
+        if (getattr(self, "req", {}).get("mode") == "joint"
+                and self.state.pending_equipment_reward is not None):
+            from desktop_equipment_reward import read_offer
+            return read_offer(self, _identity)
+        return super().io_reward_entry()
+
     def io_reward_submit(self, decision, consume_target):
         self._desktop_reward = None
+        if (getattr(self, "req", {}).get("mode") == "joint"
+                and (decision in ("equipment reward", "pager reward") or consume_target
+                     or getattr(self.state, "pending_equipment_reward", None) is not None)):
+            from desktop_equipment_reward import submit
+            return submit(self, decision, consume_target, _identity)
         before = None
         if (getattr(self, "clock", None) is not None and decision == "recruitment reward"
                 and not consume_target and self.state.prep_round != self.state.round):
@@ -190,7 +217,13 @@ class PrepLink:
         from desktop_recovery import _check_decision, _joint_mode, _own_hud, _standard_adb
         link = self._desktop_first_prep if prep else None
         standard_adb = _standard_adb(self)
-        shop = prep and _next(self, "Prep.ShopNext")
+        # Equipment picks return to the main dispatch loop. The next full
+        # preparation read must reject the same lingering reward page, too.
+        chain = getattr(self, "_joint_reward_chain", None)
+        after_equipment = (prep and joint and _next(self, "Live.Yield") and isinstance(chain, dict)
+                           and chain.get("equipment") is True and chain.get("key", ())[:3] ==
+                           (self.state.game, self.state.mode_id, self.state.round))
+        shop = prep and (_next(self, "Prep.ShopNext") or after_equipment)
         initial = not shop and link is None
         if prep:
             reward, self._desktop_reward = self._desktop_reward, None

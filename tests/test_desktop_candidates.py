@@ -185,10 +185,23 @@ class CandidateTests(unittest.TestCase):
                                           ("capabilities", None, None, False)):
             self.state["config"]["modeId"] = mode
             with patch.object(Sidecar, "request", return_value=self.record) as request:
-                got = sc.request(op, self.state, phase=phase, jointCandidateGuard=not expected)
+                got = sc.request(op, self.state, phase=phase, jointCandidateGuard=not expected,
+                                 jointBeaconTargets=[1], jointBeaconProtected=[2])
                 self.assertIs(got, self.record)
                 kwargs = request.call_args.kwargs
                 self.assertEqual(kwargs, dict(phase=phase, jointCandidateGuard=True) if expected else dict(phase=phase))
+
+    def test_joint_beacon_rejects_unverified_actor_and_protected_sale(self):
+        sc = object.__new__(DesktopSidecar)
+        self.state["self"]["temp"][0]["id"] = "chess_item_5_02_e_a"
+        with patch.object(Sidecar, "request", return_value=dict(action=self.dice, ok=True)) as request:
+            with self.assertRaisesRegex(SidecarError,"信标"):
+                sc.request("alphaArk", self.state, phase="econ", jointBeaconTargets=[1])
+            self.assertEqual(request.call_args.kwargs["jointBeaconTargets"], [])
+            request.return_value = dict(action=dict(kind="sell",uid=1),ok=True)
+            with patch("desktop_shop_orders.beacon_policy",return_value=([],[1])):
+                with self.assertRaisesRegex(SidecarError,"最后一张"):
+                    sc.request("alphaArk", self.state, phase="econ")
 
     def test_no_fallback_after_unsupported_command_leaks(self):
         sc = object.__new__(DesktopSidecar)

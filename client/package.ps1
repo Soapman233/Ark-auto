@@ -2,7 +2,7 @@
 # training task is started. Repack from a fresh staging area on every build.
 #   .\client\package.ps1
 #   .\client\package.ps1 -WithEngine   # folder + ZIP + self-extracting WinExe
-#   .\client\package.ps1 -WithEngine -Squad 10 -Phase valid -Name ArkAuto-Joint111-Alliance13-win-x64
+#   .\client\package.ps1 -WithEngine -Squad 10 -Phase valid -Name ArkAuto-Joint112-Alliance13-win-x64
 #   .\client\package.ps1 -WithEngine -Squad 4 -Phase valid -Name ArkAuto-Lab033-win-x64
 #   .\client\package.ps1 -FrameworkDependent -Name ArkAuto-Small-win-x64
 [CmdletBinding()]
@@ -134,7 +134,7 @@ function Copy-AlphaAssets([string]$EnginePath) {
 function Add-EngineBundle {
     foreach ($file in 'desktop_worker.py','desktop_alpha.py','desktop_alpha040.py','desktop_alpha040.mjs','desktop_alpha_state.mjs','desktop_control.py','desktop_policy.py','desktop_probe.py','desktop_pivot.py','desktop_clock.py',
                        'desktop_resolution.py','desktop_candidates.py','desktop_candidates.mjs','desktop_operator_details.py',
-                       'desktop_economy.py','desktop_hand_guard.py','desktop_fastview.py','desktop_portrait.py','desktop_funds.py','desktop_shop.py','desktop_capacity_notice.py','desktop_shop_gate.py','desktop_reward.py',
+                       'desktop_economy.py','desktop_hand_guard.py','desktop_fastview.py','desktop_portrait.py','desktop_funds.py','desktop_shop.py','desktop_capacity_notice.py','desktop_shop_gate.py','desktop_reward.py','desktop_beacon.py','desktop_equipment_reward.py','desktop_equipment_detail.py',
                        'desktop_capture.py','desktop_supply_capture.py','desktop_supply_review.py','desktop_supply_scene.py',
                        'desktop_core_guard.py','desktop_end_guard.py','desktop_final_guard.py','desktop_recovery.py','desktop_spectator.py','desktop_stop_channel.py','desktop_policy_receipt.py','desktop_solo_perf.py',
                        'desktop_joint.py','desktop_briefing.py','desktop_terrain.py','desktop_roster.py','desktop_ready.py','desktop_pc_settle.py','desktop_pc_timer.py','desktop_pc_clock.py','desktop_pc_stage.py','desktop_pc_continuity.py','desktop_round_read.py',

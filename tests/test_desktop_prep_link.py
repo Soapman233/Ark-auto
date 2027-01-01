@@ -165,7 +165,11 @@ class ShopContinuation(unittest.TestCase):
                 w=self.live
                 if change in w.receipt:
                     w.receipt[change]=None
-                w.io_reward_submit("equipment reward" if change=="phase" else "recruitment reward",change=="consume")
+                if change in ("phase","consume"):
+                    with self.assertRaisesRegex(RuntimeError,"装备奖励"):
+                        w.io_reward_submit("equipment reward" if change=="phase" else "recruitment reward",change=="consume")
+                else:
+                    w.io_reward_submit("recruitment reward",False)
                 if change=="game": w.state.game+=1
                 with self.assertRaises(RuntimeError):
                     w.read_observation(entry=ENTRY)

@@ -824,6 +824,8 @@ def _install_ready(flow, guard):
         dispatch = None
         diagnostic = None
         settle = None
+        ordered = False
+        prep_proof = None
         if joint:
             import desktop_ready
             import desktop_ready_dispatch as inputs
@@ -901,7 +903,9 @@ def _install_ready(flow, guard):
 
         def check(context, argv):
             nonlocal rejected, verified, proof, closed_at, deadline, click_budget, prep_started, next_prep
-            nonlocal click_task, input_at, terminal_deadline, blurred
+            nonlocal click_task, input_at, terminal_deadline, blurred, prep_proof
+            # Consume on the very next callback, even on an error or a retry.
+            previous_prep, prep_proof = prep_proof, None
             kind = json.loads(argv.custom_recognition_param)
             if dispatch is not None and dispatch.error is not None:
                 return (0, 0, 1, 1) if kind == _READY_ABORT else None
@@ -1008,6 +1012,9 @@ def _install_ready(flow, guard):
                 # Rest.Active is checked on the same capture before the Ready
                 # text and round, so account for that recognition latency too.
                 prep_started = perf_counter()
+                if ordered and getattr(session, "desktop_unsent_ready", None) is not None:
+                    result, prep_proof = desktop_pc_settle.observe_prep(analyze, context, argv)
+                    return result
             if kind != "rememberRound":
                 return analyze(context, argv)
             try:
@@ -1056,7 +1063,9 @@ def _install_ready(flow, guard):
                             # An incomplete formation may be kept only while
                             # both actual pre-click captures still show it.
                             if (anchor["modeId"]!=mode or anchor["round"]!=expected
-                                    or not hud.hit("Scene.BoardVisible") or hud.hit("Scene.Obstruction")
+                                    or not (desktop_pc_settle.board_visible(hud, argv, previous_prep)
+                                            if previous_prep is not None else hud.hit("Scene.BoardVisible"))
+                                    or hud.hit("Scene.Obstruction")
                                     or hud.hit("Recovery.Notice")
                                     or flow.integer(hud.text("Screen.DeployCollapsed",min_score=.75))
                                         !=anchor["cap"]-anchor["deployed"]):
@@ -1131,7 +1140,7 @@ def _install_ready(flow, guard):
                 if entry == "Battle.ReadyBattle" and diagnostic is not None:
                     import desktop_pc_settle
                     if not override and getattr(tasker, "context", None) is None:
-                        desktop_pc_settle.order_checks(session, options)
+                        ordered = desktop_pc_settle.order_checks(session, options)
                     settle = desktop_pc_settle.prepare(session, options, expected, mode)
                     if settle is not None:
                         diagnostic.settle = settle.data

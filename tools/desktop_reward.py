@@ -4,14 +4,14 @@ from math import isfinite
 from time import perf_counter
 
 
-def _joint_page(shop):
+def _joint_page(shop, *, kind="chess"):
     """Preserve engine slot numbers. Compact reward indices can move after OCR misses."""
     from harness.screen.read import shop_reward_choices
     slots = shop.get("slots")
     if (shop.get("rewardPhase") is not True or shop.get("rewardPending") is not True
             or not isinstance(slots, list) or shop.get("levelPreview")):
         return {}
-    choices = shop_reward_choices(slots, min_cards=1, kind="chess", reward_phase=True)
+    choices = shop_reward_choices(slots, min_cards=1, kind=kind, reward_phase=True)
     offers = (shop.get("rewardOffer") or {}).get("slots") or []
     if ([_identity(p) for p in offers] != [_identity(c) for _, c in choices]
             or any(c.get("sold") is not False or type(c["price"]) is not int
@@ -38,6 +38,23 @@ def _joint_chain(live, key):
     return None
 
 
+def claim_page(live, key, command_id, level, page, slot, *, equipment=False):
+    """Keep a single history even when an equipment pick returns via Live.Yield."""
+    chain = _joint_chain(live, key)
+    if chain and (command_id in chain["commands"] or not chain["verified"] or level != chain["level"]
+                  or any(not _changed(p, page, slot) for p in chain["pages"])):
+        raise RuntimeError("免费招募未核实换页，未重复选卡")
+    if not chain:
+        chain = live._joint_reward_chain = dict(key=key, stage=live.state.stage_id,
+                                               commands=set(), pages=[], level=level)
+    if equipment:
+        chain["equipment"] = True
+    chain["verified"] = False
+    chain["commands"].add(command_id)
+    chain["pages"].append((page, slot))
+    return chain
+
+
 def _joint_deadline(live, ceiling=None):
     # The saved table limit alone cannot authorize an uncertain mid-round attach.
     deadline = live.prep_deadline()
@@ -60,7 +77,6 @@ def submit_joint(live, key, identity):
     page = _joint_page(shop)
     row, action, model = live.row, live.action, live.model_state
     command_id = row.get("commandId")
-    chain = _joint_chain(live, key)
     positions = [p["screenIndex"] for p in live.reader.shop_positions(live.gd.mode, shop.get("level"))
                  if p["engineIndex"] == slot]
     if (type(slot) is not int or slot not in page or live.offer.get("id") != page[slot]
@@ -74,18 +90,10 @@ def submit_joint(live, key, identity):
             or live.facts.get("equipmentReward") or live.state.pending_equipment_reward is not None
             or type(own.get("funds")) is not int or own["funds"] < 0 or type(shop.get("level")) is not int):
         raise RuntimeError("免费招募与当前奖励页不符，未选卡")
-    if chain and (command_id in chain["commands"] or not chain["verified"] or shop["level"] != chain["level"]
-                  or any(not _changed(p, page, slot) for p in chain["pages"])):
-        raise RuntimeError("免费招募未核实换页，未重复选卡")
     deadline = _joint_deadline(live)
-    if not chain:
-        chain = live._joint_reward_chain = dict(key=key, stage=live.state.stage_id,
-                                               commands=set(), pages=[], level=shop["level"])
+    chain = claim_page(live, key, command_id, shop["level"], page, slot)
     expected = dict(slot=slot, screenSlot=positions[0], id=page[slot], kind="chess", round=key[2], price=0,
                     fundsBefore=own["funds"], shopLevel=shop["level"])
-    chain["verified"] = False
-    chain["commands"].add(command_id)
-    chain["pages"].append((page, slot))
     # LiveRewardMixin posts the gain and decision *before* returning. Keep its
     # free-operator path here so a failed check takes device_action's original
     # recovery path, with no success log, gift processing or second input.

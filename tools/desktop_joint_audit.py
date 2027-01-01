@@ -3056,6 +3056,10 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
     stages, bosses, disabled = set(), set(), set()
     for row_index, row in enumerate(rows):
         kind, rnd = row.get("decision"), row.get("round")
+        if release >= (0, 11, 2) and kind in ("equipment reward", "pager reward", "equipment reward already closed"):
+            from desktop_equipment_reward import recorded
+            if not recorded(row):
+                errors.add("equipmentReward")
         alpha = obj(row.get("alphaArk"))
         # The shop recovery validator also consumes these summaries. Keep
         # explicit False for the unresolved-rank branch, never accept 0/1.

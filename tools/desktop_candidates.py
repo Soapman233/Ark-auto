@@ -11,6 +11,7 @@ import desktop_first_field
 import desktop_replacement
 import desktop_shop_field
 import desktop_shop_orders
+import desktop_beacon
 import desktop_squad
 
 
@@ -89,6 +90,8 @@ class DesktopSidecar(Sidecar):
 
     def request(self, op: str, state: dict, **kw) -> dict:
         kw.pop("jointSpentSlots", None)
+        kw.pop("jointBeaconTargets", None)
+        kw.pop("jointBeaconProtected", None)
         kw.pop("jointCandidateGuard", None)
         kw.pop("jointOpeningMs", None)
         kw.pop("jointOpeningBudget", None)
@@ -97,8 +100,13 @@ class DesktopSidecar(Sidecar):
         kw.pop("squad10", None)
         mode = (state.get("config") or {}).get("modeId") if op == "alphaArk" else None
         joint = kw.get("phase") == "econ" and isinstance(mode, str) and mode.startswith("mode_multi_")
+        beacon_targets, protected = [], []
         if joint:
             kw["jointCandidateGuard"] = True
+            if desktop_beacon.present(state):
+                beacon_targets, protected = desktop_shop_orders.beacon_policy(self, state)
+                kw["jointBeaconTargets"] = list(beacon_targets)
+                kw["jointBeaconProtected"] = list(protected)
             spent = desktop_shop_orders.exclude(self,state)
             if spent:
                 kw["jointSpentSlots"] = spent
@@ -130,6 +138,13 @@ class DesktopSidecar(Sidecar):
             result = profile[0].choose(profile[1],state,kw["phase"],result,proposal)
         if joint:
             validate_result(state, result)
+            action = result["action"]
+            if (action["kind"] == "equip" and _equipment(state, action) == desktop_beacon.ITEM
+                    and (action["target"] not in beacon_targets
+                         or action["target"] not in desktop_shop_orders.beacon_policy(self, state)[0])):
+                raise SidecarError("信标将移除未核实的干员，已拦截")
+            if action["kind"] == "sell" and action["uid"] in protected:
+                raise SidecarError("信标操作不能改为出售最后一张核心手牌")
             if not desktop_first_field.valid_result(state, result, left, plan):
                 raise SidecarError("无法核对开局操作及首部署候选，请手动接管")
             if "shopBackup" in result:
