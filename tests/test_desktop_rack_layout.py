@@ -14,8 +14,15 @@ APP = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", ROOT)).resolve()
 sys.path.insert(0, str(APP/"tools"))
 import desktop_rack_layout as rack
 import desktop_rack_pc as blue
+import desktop_rack_receipt as receipt
 from desktop_clock import PrepClock
 import desktop_task_stop as stop
+
+# Load once, before setUp patches sys.modules for the native callback stubs.
+if find_spec("numpy") is not None:
+    import numpy as np
+else:
+    np = None
 
 
 class Session:
@@ -187,9 +194,20 @@ class Rack(unittest.TestCase):
             self.hits.clear()
             self.assertEqual(reason(), "obstructed")
 
-    if find_spec("numpy") is not None:  # Included in the shipped offline runtime.
+    if np is not None:  # Included in the shipped offline runtime.
+        def test_tier_strokes_are_an_independent_empty_slot_veto(self):
+            for pc, x, y in ((True, 805, 333), (False, 802, 324)):
+                a = np.full((720, 1280, 3), 180, dtype=np.uint8)
+                center = rack.CENTERS[4]
+                a[y-10:y+11, x-10:x+11] = 21
+                self.assertFalse(receipt.marker(a, center, pc))
+                a[y-5:y+6, x] = 210
+                self.assertTrue(receipt.marker(a, center, pc))
+                self.assertTrue(receipt.conflict(a, center, pc))
+                a[y-10:y+11, x-10:x+11] = 180
+                self.assertFalse(receipt.conflict(a, center, pc))
+
         def test_blue_keys_and_overflow_pixels(self):
-            import numpy as np
             a = np.zeros((720, 1280, 3), dtype=np.uint8)
             a[467:490, 1054:1066] = (112, 42, 20)
             for x in (1015, 1034):
@@ -314,7 +332,9 @@ class Rack(unittest.TestCase):
         config = self.hand_config()
         good = dict(screenSlot=9, status="occupied", source="bench", id="operator",
                     candidateIds=["operator"], confidence=.98)
-        with rack.monitor(self.live), patch("desktop_bench.source_slot") as read:
+        with rack.monitor(self.live), patch.object(receipt, "badge", return_value=209), \
+                patch.object(receipt, "marker", return_value=True), \
+                patch("desktop_bench.source_slot") as read:
             for bad in (None, dict(status="empty"), dict(screenSlot=7), dict(id="other"),
                         dict(candidateIds=["operator", "other"]), dict(confidence=.79)):
                 read.return_value = None if bad is None else {**good, **bad}
@@ -334,6 +354,30 @@ class Rack(unittest.TestCase):
                 self.assertEqual(self.call("ArkEquip", "before"), "native")
                 read.assert_called_with(self.reader, self.frame.image, 9, view="shopExpanded")
 
+    def test_cursor_like_icon_cannot_press_without_marker(self):
+        with patch.object(receipt, "badge", return_value=117), patch.object(receipt, "marker", return_value=False), \
+                rack.monitor(self.live), \
+                self.assertRaisesRegex(RuntimeError, "badge"), self.session.bind("ArkEquip", self.callback):
+            rack.options(self.session, "Equip.Board", overrides())
+            self.assertIsNone(self.call("ArkEquip", "before"))
+        self.callback.analyze.assert_not_called()
+
+    def test_pc_bare_scan_does_not_skip_visible_badge(self):
+        self.live.guard.pc = True
+        self.callback.analyze.return_value = NS(detail={"empty": [0]})
+        with rack.monitor(self.live), patch.object(receipt, "badge", return_value=247) as mark, \
+                patch.object(receipt, "marker", return_value=False) as stroke:
+            for kind in ("bare", "bareSlot"):
+                with self.assertRaisesRegex(RuntimeError, "badge"), self.session.bind("ArkEquipmentRead", self.callback):
+                    self.assertIsNone(self.call("ArkEquipmentRead", kind))
+            mark.return_value = 160
+            with self.session.bind("ArkEquipmentRead", self.callback):
+                self.assertEqual(self.call("ArkEquipmentRead", "bare").detail["empty"], [0])
+            self.live.guard.pc = False
+            stroke.return_value = True
+            with self.assertRaisesRegex(RuntimeError, "badge"), self.session.bind("ArkEquipmentRead", self.callback):
+                self.assertIsNone(self.call("ArkEquipmentRead", "bare"))
+
     def test_inconsistent_hand_positions_cannot_start_task(self):
         config = self.hand_config()
         with rack.monitor(self.live), self.session.bind("ArkEquip", self.callback):
@@ -343,7 +387,10 @@ class Rack(unittest.TestCase):
                     rack.options(self.session, "Equip.Hand", config)
 
     def test_only_bound_rack_tasks_receive_local_abort(self):
-        runner = NS(_run=lambda port, name, cfg: cfg)
+        class Blocked(dict):
+            def finished(self, *names):
+                return False
+        runner = NS(_run=lambda port, name, cfg: Blocked(cfg) if "Desktop.RackBlocked" in cfg else cfg)
         stop._install(runner, self.live.guard)
         def run(name, arg):
             return runner._run(self.live.tasker, name, arg)
@@ -366,6 +413,131 @@ class Rack(unittest.TestCase):
                 self.assertEqual(self.call("ArkEquipmentRead", "before"), "native")
         self.assertEqual(config, overrides())
         self.assertIs(run("Equip.Board", config), config)
+
+
+class ReadBack(unittest.TestCase):
+    def setUp(self):
+        self.probe = NS(expected_round=11, item_slot=3, item_name="coin", expected_gain=1, gain_range=None)
+        empty = [dict(slot=i, occupied=False, confidence=.9999, p_empty=.9999,
+                      candidates=[], icon_id=None) for i in range(5)]
+        full = list(empty)
+        full[3] = dict(slot=3, occupied=True, confidence=.99, p_empty=.001,
+                       candidates=[{"name": "coin"}], icon_id="coin")
+        self.before = dict(rows=full, badge=214, marker=True, hud=(11, 7))
+        self.after = dict(rows=empty, badge=23, marker=False, hud=(11, 8))
+        self.e = NS(slot=3, rnd=11, name="coin", item=1, piece=NS(uid=2), execution=NS(reward=None), replace=None,
+                    receipt=dict(itemSlot=3, name="coin", before=dict(round=11, funds=7),
+                                 after=None, attachmentVerified=False))
+        self.live = NS(req={"mode": "joint"}, state=NS(round=11), _equipment=self.e,
+                       row={}, guard=Mock())
+        self.checked = NS(before=self.before, index=3, probe=self.probe, live=self.live, reading=False,
+                          denied=None, in_time=Mock(return_value=True))
+        self.session = NS(desktop_rack_task=("ArkEquip", self.checked), desktop_rack_owner=self.live,
+                          _recognizers={"ArkEquip": NS(active=self.checked)})
+        self.inputs = []
+
+    def test_real_gain_bounds_and_contradictions(self):
+        for delta, gain, bounds, valid in (
+            (1, 1, None, True), (0, 1, None, False), (2, 1, None, False),
+            (0, None, None, True), (-1, None, None, False), (3, None, (1, 3), True),
+            (4, None, (1, 3), False), (1, None, (2, None), False), (4, None, (2, None), True),
+            (2, None, (True, None), False), (2, 2, (1, 1), False), (1, True, None, False)):
+            self.assertEqual(receipt._funds(7, 7+delta, gain, bounds), valid)
+        self.assertFalse(receipt._funds(True, 2, 1, None))
+        self.assertFalse(receipt._funds(1, float("nan"), None, None))
+
+    def test_marker_can_veto_high_confidence_false_empty(self):
+        for marker in (145, 210, 289, 300, True, -1, float("nan")):
+            self.assertEqual(receipt.compare(self.before, dict(self.after, badge=marker), 3, self.probe), "badge")
+        self.assertEqual(receipt.compare(self.before, self.before, 3, self.probe), "source")
+        self.assertEqual(receipt.compare(self.before, dict(self.after, marker=True), 3, self.probe), "badge")
+        self.assertIsNone(receipt.compare(self.before, self.after, 3, self.probe))
+        self.assertEqual(receipt.compare(self.before, dict(self.after, hud=(12, 8)), 3, self.probe), "round")
+        self.after["rows"][4] = dict(self.before["rows"][3], slot=4)
+        self.assertEqual(receipt.compare(self.before, self.after, 3, self.probe), "neighbour")
+
+    def run_job(self, snapshots, terminal="Equip.Submitted", entry="Equip.Board"):
+        def recognize(live, probe, reading, frame, *, snapshot, after):
+            self.assertTrue(after)
+            self.assertFalse(reading)
+            if isinstance(frame, str):
+                return frame
+            snapshot.update(frame)
+        def observe(tasker, node, override):
+            self.inputs.append(node)
+            self.assertEqual(node, receipt.INSPECT)
+            self.assertEqual(override[node]["action"], "DoNothing")
+            self.assertEqual(override[node]["next"], [])
+            receipt.observe(self.checked, snapshots.pop(0))
+            return NS(finished=lambda key: key == node)
+        with patch.object(rack, "_reason", side_effect=recognize), patch.object(receipt.time, "sleep"):
+            receipt.verify(self.session, observe, None, entry, NS(finished=lambda key: key == terminal))
+
+    def test_one_passive_retry_then_record_measured_hud(self):
+        self.run_job([self.before, self.after])
+        self.assertEqual(len(self.inputs), 2)
+        receipt.finish(self.live)
+        self.assertEqual(self.e.receipt["after"], dict(round=11, funds=8))
+        self.assertEqual(self.e.receipt["rackReceipt"]["reads"], 2)
+        self.assertIs(self.e.receipt["attachmentVerified"], False)
+        with self.assertRaises(RuntimeError):
+            receipt.finish(self.live)
+
+    def test_frozen_after_release_blocks_ledger(self):
+        with self.assertRaisesRegex(RuntimeError, "source"):
+            self.run_job([self.before, self.before])
+        self.assertEqual(len(self.inputs), 2)
+        self.assertNotIn("rackReceipt", self.live.row)
+        self.assertFalse(self.checked.inspecting)
+        with self.assertRaises(RuntimeError):
+            receipt.finish(self.live)
+
+    def test_late_renewed_or_spectator_view_cannot_continue(self):
+        self.checked.in_time.side_effect = [True, False]
+        with self.assertRaisesRegex(RuntimeError, "deadline"):
+            self.run_job([self.after])
+        self.assertNotIn("rackReceipt", self.live.row)
+        self.assertEqual(len(self.inputs), 1)
+        self.checked.denied = None
+        self.checked.in_time.side_effect = None
+        with self.assertRaisesRegex(RuntimeError, "spectator"):
+            self.run_job(["spectator", self.after])
+        self.assertEqual(len(self.inputs), 2)
+
+    def test_cancel_and_choice_cannot_invent_receipt(self):
+        self.run_job([], "Board.CancelDrag")
+        self.e.replace = NS(uid=20)
+        self.run_job([])
+        receipt.finish(self.live)
+        self.e.replace, self.e.execution.reward = None, "chess"
+        self.run_job([])
+        receipt.finish(self.live)
+        self.assertEqual(self.inputs, [])
+        self.assertNotIn("rackReceipt", self.live.row)
+
+    def test_destroy_cannot_reuse_previous_choice(self):
+        self.e.execution.reward = "chess"
+        self.probe.expected_gain = None
+        self.run_job([dict(self.after, hud=(11, 7))], entry="Equip.Destroy")
+        self.assertIn("rackReceipt", self.live.row)
+        self.assertFalse(hasattr(self.e, "desktop_rack_receipt"))
+
+    def test_real_gesture_needs_consistent_source_record_for_new_audit(self):
+        from desktop_joint_audit import _gameplay
+        self.run_job([self.after])
+        receipt.finish(self.live)
+        row = dict(self.live.row, t=1800000010, decision="prep", round=11,
+                   command=dict(name="equip", itemUid=1, targetUid=2),
+                   result=dict(self.e.receipt, item=1, target=2, consumed=True))
+        rows = [dict(t=1800000000, decision="prep start"), row]
+        gestures = [(1800000009, "equip")]
+        self.assertEqual(_gameplay(rows, gestures, strict_rack=True)[11], 1)
+        for change in (dict(slot=2), dict(round=10), dict(badgeAfter=200), dict(fundsAfter=9), dict(reads=True)):
+            row["rackReceipt"] = {**self.e.receipt["rackReceipt"], **change}
+            self.assertFalse(_gameplay(rows, gestures, strict_rack=True))
+        del row["rackReceipt"]
+        self.assertFalse(_gameplay(rows, gestures, strict_rack=True))
+        self.assertTrue(_gameplay(rows, gestures))
 
 
 if __name__ == "__main__":

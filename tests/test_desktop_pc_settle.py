@@ -1,4 +1,4 @@
-"""Offline PC input timing. No controller or framework installation required."""
+"""Offline PC input timing and PC/ADB recognition ordering. No device required."""
 import os
 from pathlib import Path
 import sys
@@ -236,9 +236,27 @@ class SettleTests(unittest.TestCase):
         for name in settle._PROFILE:
             self.assertFalse(settle.order_checks(self.s, {name: {}}))
 
+    def test_adb_rejects_unbound_or_overridden_orders(self):
+        session = NS(desktop_dispatch_required=True, resource=NS(get_node_data=lambda _: self.fail("unexpected read")))
+        live = session.desktop_wait_owner = NS(tasker=NS(screen_recognizers=session), guard=NS(pc=False),
+                                                req=dict(mode="joint", device="adb"))
+        for owner, name, value in (
+                (live.guard, "pc", True), (session, "desktop_wait_owner", None),
+                (session, "desktop_dispatch_required", False), (session, "desktop_pc_controller", self.c),
+                (session, "desktop_pc_inputs", self.s.desktop_pc_inputs), (live.tasker, "screen_recognizers", NS())):
+            with patch.object(owner, name, value, create=True):
+                self.assertFalse(settle.order_checks(session, {}))
+        for name, value in (("mode", "solo"), ("device", "pc")):
+            with patch.dict(live.req, {name: value}):
+                self.assertFalse(settle.order_checks(session, {}))
+        for name in settle._ADB_PROFILE:
+            options = {name: {}}
+            self.assertFalse(settle.order_checks(session, options))
+            self.assertEqual(options, {name: {}})
 
-def native():
-    """Exercise both true and false branches against the packaged PC resources."""
+
+def native(pc):
+    """Exercise both true and false branches against each packaged resource."""
     kit = APP / ".runtime/ark-full/ArkHarness"
     os.environ["PATH"] = str(kit / "runtime") + os.pathsep + os.environ["PATH"]
     sys.path.insert(0, str(kit))
@@ -258,20 +276,39 @@ def native():
     Tasker.set_save_draw(False)
     Tasker.set_save_on_error(False)
     resource = Resource()
-    for layer in ("resource", "resource_pc", "resource_pc_keys"):
+    layers = ("resource", "resource_pc", "resource_pc_keys") if pc else ("resource",)
+    for layer in layers:
         assert resource.post_bundle(kit/layer).wait().succeeded
     ctrl = OfflineController(np.zeros((720, 1280, 3), np.uint8))
     assert ctrl.set_screenshot_use_raw_size(True) and ctrl.post_connection().wait().succeeded
     port = Tasker()
     assert port.bind(resource, ctrl)
     port.screen_recognizers = SessionRecognizers(resource)
-    warm_joint(port, pc=True)
+    warm_joint(port, pc=pc)
     mock = SettleTests()
     mock.setUp()
     try:
-        mock.s.resource = resource
+        if pc:
+            mock.s.resource = resource
+        else:
+            mock.s = port.screen_recognizers
+            mock.s.desktop_dispatch_required = True
+            mock.s.desktop_wait_owner = NS(tasker=port, guard=NS(pc=False), req=dict(mode="joint", device="adb"))
         options = {}
         assert settle.order_checks(mock.s, options)
+        assert ("Scene.DirectionPicker" in options) is not pc
+        if not pc:
+            assert options["Scene.DirectionPicker"] == dict(
+                all_of=["Board.FacingCancelIcon", "Rest.Text"], box_index=1)
+            assert not settle.order_checks(mock.s, dict(options))
+            # Each individual profile change must leave the original order intact.
+            for changed in settle._ADB_PROFILE:
+                def mismatch(name):
+                    node = resource.get_node_data(name)
+                    return dict(node, inverse=not node["inverse"]) if name == changed else node
+                with patch.object(mock.s, "resource", NS(get_node_data=mismatch)):
+                    untouched = {}
+                    assert not settle.order_checks(mock.s, untouched) and not untouched, changed
     finally:
         mock.doCleanups()
 
@@ -289,18 +326,31 @@ def native():
         panel = [("Command.View", "查看", 19), ("Command.Title", "【指挥官】", 19)]
         shop = [("Shop.RefreshText", "刷新", 22)]
         confirm = [("Shop.ConfirmLevelText", "确认升级", 27)]
-        for node, left, right in (("Screen.CommandDetails", hud, panel), ("Scene.Obstruction", shop, confirm)):
+        checks = [("Screen.CommandDetails", hud, panel), ("Scene.Obstruction", shop, confirm)]
+        if not pc:
+            icon_path = resource.get_node_data("Board.FacingCancelIcon")["recognition"]["param"]["template"][0]
+            with Image.open(kit/"resource/image"/icon_path) as image:
+                icon = np.asarray(image.convert("RGB"))[:, :, ::-1].copy()
+            checks.append(("Scene.DirectionPicker", hud[:1], []))
+        for node, left, right in checks:
             for a, b in ((False, False), (True, False), (False, True), (True, True)):
                 frame = draw((left if a else []) + (right if b else []))
+                if node == "Scene.DirectionPicker" and b:
+                    h, w = icon.shape[:2]
+                    frame[260:260+h, 550:550+w] = icon
                 original = tasks.context.clone().run_recognition(node, frame)
                 updated = tasks.context.clone().run_recognition(node, frame, options)
                 assert original and updated
-                print(node, a, b, original.hit, updated.hit, original.box, updated.box)
+                print("pc" if pc else "adb", node, a, b, original.hit, updated.hit, original.box, updated.box)
                 assert original.hit is updated.hit is (a and b)
                 assert not original.hit or list(original.box) == list(updated.box)
                 assert tasks.context.get_node_data(node)["recognition"] == resource.get_node_data(node)["recognition"]
-    run_sequence(port, [check], name="ArkAuto.PcReadyOrder")
+    run_sequence(port, [check], name="ArkAuto.PcReadyOrder" if pc else "ArkAuto.AdbReadyOrder")
 
 
 if __name__ == "__main__":
-    native() if "--native" in sys.argv else unittest.main()
+    if "--native" in sys.argv:
+        native(pc=True)
+        native(pc=False)
+    else:
+        unittest.main()

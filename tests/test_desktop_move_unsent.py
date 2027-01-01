@@ -37,7 +37,8 @@ def replay(callback):
     assert rows[-2]["decision"]=="deployment unverified" and rows[-2]["moveProof"]==REQUEST
     assert rows[-3]["result"]["submitted"] is True and rows[-3]["moveProof"]["observedAfterCount"]==1
     os.environ.update(PATH=str(KIT/"runtime")+os.pathsep+os.environ["PATH"],ARK_HARNESS_CONFIG=str(KIT/"config.yaml"),
-                      OMP_NUM_THREADS="2",OPENBLAS_NUM_THREADS="1",MKL_NUM_THREADS="2")
+                      OMP_NUM_THREADS="2",OPENBLAS_NUM_THREADS="1",MKL_NUM_THREADS="2",
+                      OMP_WAIT_POLICY="PASSIVE",KMP_BLOCKTIME="0",OPENCV_FOR_THREADS_NUM="1")
     OUT.mkdir(parents=True,exist_ok=True)
     os.chdir(OUT)
     from test_desktop_facing_session import worker_session

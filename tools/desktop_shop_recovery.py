@@ -990,6 +990,16 @@ class ShopRecovery:
         desktop_shop_window.dispatch(self, "equip")
         return super().io_equip()
 
+    def io_equip_board(self):
+        from desktop_rack_receipt import finish
+        super().io_equip_board()
+        finish(self)
+
+    def io_equip_hand(self):
+        from desktop_rack_receipt import finish
+        super().io_equip_hand()
+        finish(self)
+
     def io_destroy(self):
         desktop_shop_window.dispatch(self, "destroy")
         return super().io_destroy()

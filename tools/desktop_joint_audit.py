@@ -2428,7 +2428,7 @@ def _settlement(terminal, status, rows, mode_id, errors, *, strict_timeline=Fals
     return "unverified"
 
 
-def _gameplay(rows, gestures, *, strict_moves=False):
+def _gameplay(rows, gestures, *, strict_moves=False, strict_rack=False):
     """Match each native gesture at most once, inside its command interval."""
     matched = Counter()
     prior = None
@@ -2452,6 +2452,9 @@ def _gameplay(rows, gestures, *, strict_moves=False):
         elif name == "equip":
             ok = (res.get("item") == cmd.get("itemUid") and res.get("target") == cmd.get("targetUid")
                   and (res.get("consumed") is True or res.get("attachmentVerified") is True))
+            if ok and strict_rack:
+                from desktop_rack_receipt import recorded
+                ok = recorded(row)
         if (ok and prior is not None and positive(rnd) and not res.get("alreadyTracked")
                 and any(op == name and prior < at <= now and now-at <= 15 for at, op in gestures)):
             matched[rnd] += 1
@@ -3175,7 +3178,7 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
             and obj(r["alphaArk"]["openingGuard"]).get("device") != device for r in rows):
         errors.add("openingGuard")
     strict_moves = release >= (0, 4, 6)
-    gestures = _gameplay(rows, other, strict_moves=strict_moves)
+    gestures = _gameplay(rows, other, strict_moves=strict_moves, strict_rack=release >= (0, 11, 1))
     move_flags, verified_moves, move_caps = {}, Counter(), {}
     withdrawal_times = {} if eligible and release >= (0, 7, 7) else None
     if strict_moves and eligible:

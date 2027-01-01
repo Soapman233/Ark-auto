@@ -173,7 +173,7 @@ def _source(rows, slot, name):
     return None
 
 
-def _reason(live, probe, reading, frame):
+def _reason(live, probe, reading, frame, *, snapshot=None, after=False):
     from harness.screen.equipment_read import equipment_recognizer, hud_status
     centers = live.reader.slots["equipment"]["centersByView"]["shopExpanded"]
     if not _calibrated(centers) or (reading and (probe.reader is not live.reader
@@ -193,7 +193,7 @@ def _reason(live, probe, reading, frame):
     if phase is not False:
         from desktop_rack_pc import ordinary
         if phase is not None or not ordinary(live, frame):
-            return "shop"
+            return "reward" if after and phase is True else "shop"
     from desktop_recovery import _own_hud
     if frame.hit("Multi.Spectating") or frame.hit("Screen.ReturnToDecision"):
         return "spectator"
@@ -210,13 +210,26 @@ def _reason(live, probe, reading, frame):
             return "round"
     else:
         hud = hud_status(frame)
+        if after and hud is not None and (hud[0] != rnd or probe.expected_round != rnd):
+            return "round"
         if hud is None or hud[0] != rnd or probe.expected_round != rnd:
             return "hud"
         model = equipment_recognizer()
         if model is None:
             return "model"
         rows = model.recognize(frame.image[:, :, ::-1], centers=centers)
-        return _source(rows, probe.item_slot, probe.item_name)
+        if snapshot is not None:
+            from desktop_rack_receipt import badge, marker
+            center = CENTERS[probe.item_slot]
+            snapshot.update(hud=hud, rows=rows, badge=badge(frame.image, center),
+                            marker=marker(frame.image, center, live.guard.pc))
+        if after:
+            return None
+        reason = _source(rows, probe.item_slot, probe.item_name)
+        if not reason and snapshot is not None and (snapshot["badge"] < 145 or not snapshot["marker"]):
+            # A cursor crossing an empty slot scored .968 as a helmet.
+            return "badge"
+        return reason
     return None
 
 
@@ -240,10 +253,12 @@ class _Checked:
         self.denied = None
         self.index = None
         self.hand_slot = None
+        self.before = None
+        self.inspecting = False
         self.round_key = _round_key(live.state)
         self.deadline = _deadline(live)
 
-    def _may_press(self):
+    def in_time(self, floor):
         """Keep the original ceiling across native retries and clock corrections."""
         live = self.live
         stop = getattr(live, "stop_event", None)
@@ -254,14 +269,21 @@ class _Checked:
         if current is None:
             return False
         self.deadline = min(self.deadline, current)
+        return self.deadline - time.perf_counter() > floor
+
+    def _may_press(self):
         # Leader rounds are excluded by _reason. Do not advance reserve()
         # or teach the clock about a second, fictitious decision.
-        return self.deadline - time.perf_counter() > live.clock.layout_reserve(0, boss=False)
+        clock = getattr(self.live, "clock", None)
+        return clock is not None and self.in_time(clock.layout_reserve(0, boss=False))
 
     def analyze(self, context, argv):
         from harness.screen.native import Frame
         try:
             kind = json.loads(argv.custom_recognition_param)
+            if kind == "receipt" and self.inspecting and not self.reading:
+                from desktop_rack_receipt import observe
+                return observe(self, Frame(context, argv.image))
             # Let the native sequence finish identification, cancel and release.
             if kind in (("name", "empty") if self.reading else ("handHighlight", "expandedHandHighlight")):
                 result = self.probe.analyze(context, argv)
@@ -281,7 +303,10 @@ class _Checked:
                 if kind == "before" and not self._may_press():
                     self.denied = "deadline"
                     return None
-                self.denied = _reason(self.live, self.probe, self.reading, Frame(context, argv.image))
+                if not self.reading and self.index is not None:
+                    self.before = {}
+                self.denied = _reason(self.live, self.probe, self.reading, Frame(context, argv.image),
+                                      snapshot=self.before)
                 if (not self.denied and self.hand_slot is not None
                         and not _recipient(self.live, self.probe, self.hand_slot, argv.image)):
                     self.denied = "recipient"
@@ -296,6 +321,12 @@ class _Checked:
                     if kind == "before" and not self._may_press():
                         self.denied = "deadline"
                         return None
+                    if kind in ("bare", "bareSlot"):
+                        from desktop_rack_receipt import conflict
+                        empty = result.detail["empty"] if kind == "bare" else [self.probe.bare_slot]
+                        if any(conflict(argv.image, CENTERS[i], self.live.guard.pc) for i in empty):
+                            self.denied = "badge"
+                            return None
                 return result
         except Exception:
             # Never let an exception cross a foreign callback boundary.

@@ -1,4 +1,4 @@
-"""PC joint Ready timing and native checks.
+"""PC joint Ready timing and task-local native checks for PC and ADB.
 
 Only the initial no-op of Battle.ReadyBattle can use elapsed input time.
 The independent check ordering never changes an action, timeout or target.
@@ -24,27 +24,40 @@ _PROFILE = ("Screen.Scene", "Screen.CommandDetails", "Screen.PrepHud", "Rest.Tex
             "Shop.CollapseText", "Shop.ConfirmLevelText")
 _PC_HASH = "a38f52fb1ab981861c8c0c1f19cbb0f39158fbe2a9cd8586d040ae8258f4e781"
 _TIMER_HASH = "eb1a0b34f63c0f90cee8dc4df99199cbb87be3fe08f458fcd3e3722384558d6d"
+_ADB_PROFILE = _PROFILE + ("Scene.DirectionPicker", "Board.FacingCancelIcon")
+_ADB_HASH = "323c177f51ec847e53f93c2ca96c4bcfb54be0548fab19066b4981aafa953d68"
 
 
 def order_checks(session, options):
     """For this top-level Ready task only, test the rare popup before its background."""
     tracker = getattr(session, "desktop_pc_inputs", None)
-    if type(tracker) is not _Inputs or any(name in options for name in _PROFILE):
+    adb = tracker is None
+    names = _ADB_PROFILE if adb else _PROFILE
+    if (not adb and type(tracker) is not _Inputs) or any(name in options for name in names):
         return False
     try:
-        live = tracker.live
-        if (session is not live.tasker.screen_recognizers or session.desktop_wait_owner is not live
-                or session.desktop_dispatch_required is not True or live.guard.pc is not True
-                or live.controller is not tracker.controller or session.desktop_pc_controller is not live.controller
-                or live.req["device"] != "pc" or live.req["mode"] != "joint"):
+        live = session.desktop_wait_owner
+        if (session is not live.tasker.screen_recognizers or session.desktop_dispatch_required is not True
+                or live.req["mode"] != "joint"):
+            return False
+        if adb:
+            if (live.guard.pc is not False or live.req["device"] != "adb"
+                    or getattr(session, "desktop_pc_controller", None) is not None):
+                return False
+        elif (live is not tracker.live or live.guard.pc is not True or live.req["device"] != "pc"
+              or live.controller is not tracker.controller or session.desktop_pc_controller is not live.controller):
             return False
         profile = {}
-        for name in _PROFILE:
+        for name in names:
             raw = session.resource.get_node_data(name)
             profile[name] = {key: raw[key] for key in ("enabled", "inverse", "recognition")}
         data = json.dumps(profile, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
         branches = profile["Scene.Obstruction"]["recognition"]["param"]["any_of"]
-        if sha256(data).hexdigest() != _PC_HASH:
+        digest = sha256(data).hexdigest()
+        if adb:
+            if digest != _ADB_HASH:
+                return False
+        elif digest != _PC_HASH:
             import desktop_pc_timer as timer
             if (branches[2] != timer.GUARD or any(name in options for name in timer.TIMER_PROFILE)
                     or timer._profile(session.resource, _PROFILE + timer.TIMER_PROFILE)[1] != _TIMER_HASH):
@@ -52,10 +65,14 @@ def order_checks(session, options):
     except (AttributeError, IndexError, KeyError, RuntimeError, TypeError, ValueError):
         return False
     # With no command panel, Screen.Scene still reads the adjacent PrepHud.
-    # Keep both native Ands' original box sources and all eight obstructions.
+    # Keep each And's original box source and all eight obstructions.
     options["Screen.CommandDetails"] = dict(all_of=["Command.Panel", "Screen.PrepHud"], box_index=1)
     confirm = dict(recognition="And", all_of=["Shop.ConfirmLevelText", "Shop.Expanded"], box_index=1)
     options["Scene.Obstruction"] = dict(any_of=[*branches[:-1], confirm])
+    if adb:
+        # Rest.Text is also read by Rest.Active and the board check. This
+        # independent veto needs it only when the cancel icon is present.
+        options["Scene.DirectionPicker"] = dict(all_of=["Board.FacingCancelIcon", "Rest.Text"], box_index=1)
     return True
 
 

@@ -1,7 +1,8 @@
 # Validate the exact single-file release using an isolated offline extraction.
+param([switch]$KeepExtraction)
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$name='ArkAuto-Joint110-Alliance13-win-x64'
+$name='ArkAuto-Joint111-Alliance13-win-x64'
 $exe="$root/dist/$name.exe"
 if ($name -notmatch '^ArkAuto-Joint([0-9]+)-Alliance13-win-x64$') { throw 'Invalid joint bundle name' }
 # Keep the verifier in sync with ark_joint_progress.collect even when a training batch has a different ID.
@@ -57,8 +58,8 @@ try {
         $modules.Name -notcontains 'desktop_final_guard.py' -or
         $modules.Name -notcontains 'desktop_reverse.py' -or
         $modules.Name -notcontains 'desktop_tactic_clock.py' -or
-        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.11.0') {throw 'Wrong build or missing recovery module'}
-    foreach ($module in 'control','capacity_notice','end_guard','shop_orders','shop_debit','shop_hand','shop_elite','shop_gear','shop_cascade','rack_layout','rack_pc','supply_capture','supply_review','supply_scene','shop_gate','shop_window','shop_field','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
+        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.11.1') {throw 'Wrong build or missing recovery module'}
+    foreach ($module in 'control','capacity_notice','end_guard','shop_orders','shop_debit','shop_hand','shop_elite','shop_gear','shop_cascade','rack_layout','rack_pc','rack_receipt','supply_capture','supply_review','supply_scene','shop_gate','shop_window','shop_field','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
                         'pc_settle','pc_timer','pc_clock','pc_stage','pc_continuity','round_read','ready_dispatch','ready_failure','tactic_dispatch','round_order','obstruction','task_stop','replacement','spectator','policy_receipt','stop_channel','sale_guard',
                         'mumu_supply_view','mumu_supply_policy','phase_watch') {
         if ($modules.Name -notcontains "desktop_$module.py") {throw "Missing desktop_$module.py"}
@@ -420,6 +421,14 @@ try {
         alphaWpfRequests=$soloAlpha.wpfRequests;alphaSoloStates=$soloAlpha.historicalStates;alphaSoloDifferences=$soloAlpha.changedCommands
         modules=$modules.Count;verifiedRequests=$info.squad10Requests;replays=$replay.records.Count;passed=$true}
     $summary|ConvertTo-Json|Set-Content -LiteralPath "$output/summary.json" -Encoding utf8
+    if (!$KeepExtraction) {
+        try {
+            $cleanup = & "$PSScriptRoot/clear_alliance_extraction.ps1" -Name $name -CacheName $check.Name
+            $cleanup | ConvertTo-Json | Set-Content -LiteralPath "$output/cleanup-$($check.Name).json" -Encoding utf8
+        } catch {
+            Write-Warning "Extraction cleanup incomplete for $($check.Name). $($_.Exception.Message)"
+        }
+    }
     $summary|ConvertTo-Json
 }finally{
     $env:ARK_DESKTOP_REPLAY_ROOT=$prior

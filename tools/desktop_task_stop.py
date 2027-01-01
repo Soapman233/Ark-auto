@@ -28,7 +28,11 @@ def _install(session, guard):
         guard.check()
         if getattr(callbacks, "desktop_rack_owner", None) is not None:
             from desktop_rack_layout import options
+            from desktop_rack_receipt import verify
             override = options(callbacks, entry, override)
+            job = run(tasker, entry, override)
+            verify(callbacks, run, tasker, entry, job)
+            return job
         return run(tasker, entry, override)
 
     checked._desktop_task_stop = True

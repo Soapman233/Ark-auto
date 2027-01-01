@@ -30,6 +30,7 @@ SUCCESS=("scriptedSuccess","delayedSuccess")
 
 
 def replay_case(name,app,ctrl,resource,logs):
+    import desktop_pc_settle
     from harness import live as harness
     from harness.screen import live_bridge,flow
     from harness.core.execution import SaleNotSent
@@ -46,6 +47,13 @@ def replay_case(name,app,ctrl,resource,logs):
     # Restore the archived MuMu request identity only. capture.connect is
     # patched to fail and the native controller has no connection to a device.
     app.req.update(token="127.0.0.1:16384")
+    app.tasker.screen_recognizers.desktop_dispatch_required=True
+    orders=[]
+    order_checks=desktop_pc_settle.order_checks
+    def observed_order(session,options):
+        applied=order_checks(session,options)
+        orders.append((applied,options["Battle.ReadyOnce"]["timeout"]))
+        return applied
     app.report=Report(OUT,dict(app.req,session="offline-skip-"+name))
     app.report.write=Mock()
     del app.log
@@ -97,6 +105,7 @@ def replay_case(name,app,ctrl,resource,logs):
     started=perf_counter()
     reason=None
     with patch.object(hud,"deployment_frame",inspect),patch.object(flow,"Frame",Monitor), \
+         patch.object(desktop_pc_settle,"order_checks",observed_order), \
          patch.object(app,"start_prep_timer",checked_timer), \
          patch.object(harness.Live,"log",lambda owner,row:rows.append(deepcopy(dict(row,t=time())))):
         try:
@@ -115,11 +124,13 @@ def replay_case(name,app,ctrl,resource,logs):
     assert app.report.doc["actions"]==0 and not app.report.doc.get("verifiedDeployments")
     assert not any(r.get("decision")=="prep" for r in rows)
     failed = app.report.doc.get("readyInterruption")
+    assert orders==([] if name=="frozen" else [(True,1000)]), (name,orders,reason)
     if name in SUCCESS:
         assert not failed
     else:
         expected = {"frozen": "not_requested", "changedCount": "not_sent", "clockRollback": "not_sent"}
-        assert failed and failed["input"]==expected.get(name,"sent"), (name,failed,rows[-1])
+        assert failed and failed["input"]==expected.get(name,"sent"), (
+            name,failed,reason,elapsed,getattr(app,"_failed_ready_hud",None),ctrl.events,rows[-1])
         assert failed["round"]==1 and failed["mode"]=="mode_multi_abyss"
     sends=[v[0] for v in ctrl.events]
     if name in ("frozen","changedCount","clockRollback"):
@@ -184,7 +195,7 @@ def replay_case(name,app,ctrl,resource,logs):
             raise AssertionError("Repeated Ready")
         assert ctrl.events==before
     assert shifts and max(shifts)<=0
-    result=dict(case=name,elapsedMs=elapsed,rawHud=observed,deadlineShiftsMs=shifts,offlineEvents=ctrl.events,
+    result=dict(case=name,elapsedMs=elapsed,readyOrdering=orders,rawHud=observed,deadlineShiftsMs=shifts,offlineEvents=ctrl.events,
                 outcome=reason or "synthetic continuation",rows=rows,deviceInputs=0,
                 dragCount=0,ledgerUnchanged=True,simulatedRoundTransition=app.io_battle.called)
     (OUT/(name+".json")).write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding="utf8")
