@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 APP = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", ROOT)).resolve()
 sys.path[:0] = [str(APP/"tools"), str(ROOT/"tests")]
 import desktop_joint_audit as audit
-from desktop_sale_evidence import Capture
+from desktop_sale_evidence import Capture, REQUIRED, unverified
 import test_desktop_joint_audit as fixture
 from test_desktop_ready_collisions import make_session
 
@@ -120,6 +120,66 @@ def matrix():
 
 
 class SaleEvidenceTests(unittest.TestCase):
+    def test_current_hand_sale_scores_and_native_id(self):
+        start = fixture.START
+        proof = dict(node="HandSale.Click", identityVerified=True, localOnly=False, commandId="m",
+                     operatorId="u", actionId=534, taskId=204, recognitionId=419,
+                     round=1, uid=10, slot=1, hudSec=51, afterSec=12, spentMs=900,
+                     leftMs=50500, requiredMs=17300, scores={k:.95 for k, _ in REQUIRED})
+        piece = dict(kind="chess", id="u", uid=10)
+        receipt = dict(handSlot=1, before=dict(round=1), after=dict(round=1))
+        row = dict(decision="prep", round=1, t=start+5, command=dict(name="sell", uid=10),
+                   commandId="m", result=receipt, reserveSec=18.2, handSaleEvidence=proof,
+                   state={"self":{"hand":[None, piece]+[None]*8}})
+        begin = dict(decision="prep start", round=1, t=start)
+        def valid(entry, actions=None, device="adb"):
+            return audit._hand_sales_valid([begin, entry], {534:start+4} if actions is None else actions,
+                                           device, "mode_multi_abyss")
+        self.assertTrue(valid(row))
+        self.assertFalse(valid(row, device="pc"))
+        self.assertTrue(valid(dict(row, handSaleEvidence=dict(proof, pcPressChecked=True)), device="pc"))
+        for actions in ({}, {534:start+8}, {534:start}, {535:start+4}, {534:start+4, 532:start+3}):
+            self.assertFalse(valid(row, actions))
+        for mut in (dict(localOnly=True), dict(actionId=9), dict(identityVerified=False), dict(round=2),
+                    dict(operatorId="other"), dict(commandId="n"), dict(uid=9), dict(slot=2),
+                    dict(taskId=False), dict(recognitionId=0), dict(requiredMs=50500), dict(hudSec=40),
+                    dict(spentMs=890), dict(afterSec=4), dict(scores=None)):
+            self.assertFalse(valid(dict(row, handSaleEvidence=dict(proof, **mut))), mut)
+        for k, label in REQUIRED:
+            for v in (None, False, True, 1.1, float("nan"), float("inf"), .949):
+                scores = dict(proof["scores"], **{k:v})
+                self.assertEqual(unverified(scores), label)
+                self.assertFalse(valid(dict(row, handSaleEvidence=dict(proof, scores=scores))))
+        op = dict(op="sell", uid=10, receipt=receipt)
+        second = dict(op, uid=11, receipt=dict(receipt, handSlot=2))
+        nested = dict(proof, requiredMs=12200)
+        later = dict(nested, uid=11, actionId=535, slot=2)
+        end = dict(decision="prep", round=1, command=dict(name="end"), commandId="m", t=start+8,
+                   result=dict(makeRoom=[op], tail=[second]), endHandSales=[nested, later])
+        actions = {534:start+2, 535:start+3}
+        self.assertTrue(valid(end, actions))
+        self.assertFalse(valid(end, {534:start+3, 535:start+2}))
+        for wrong in ([], [proof], [later, proof], [proof, proof], [proof, later, later], None):
+            self.assertFalse(valid(dict(end, endHandSales=wrong), actions))
+
+    def test_native_hand_id_only_for_success_in_window(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            lines = []
+            for offset, aid, pid, name, ok in (
+                (-3, 6, 42, "HandSale.Click", True), (1, 7, 42, "HandSale.Click", True),
+                (2, 8, 42, "Board.ClickSell", True), (3, 9, 41, "HandSale.Click", True),
+                (4, 10, 42, "HandSale.Click", False)):
+                when = datetime.fromtimestamp(fixture.START+offset, fixture.ZONE).isoformat(" ", timespec="milliseconds")
+                node = dict(action="Click", name=name, action_id=aid, success=ok)
+                lines.append(f"[{when}][INF][Px{pid}][TaskBase::run_action] [data.repeat=1] [result="
+                             + json.dumps(node, separators=(",", ":")) + "]\n")
+            (path/"maafw.log").write_text("".join(lines), encoding="utf8")
+            collected = {}
+            audit.native_events(path, 42, fixture.ZONE, "adb", set(), (fixture.START, fixture.START+7),
+                                check_sales=True, check_shop_inputs=True, hand_actions=collected)
+            self.assertEqual(collected, {7:fixture.START+1})
+
     def test_native_deadline_versions_and_first_end_sale(self):
         # R1 Ready starts at +30. The initial 38 s ends at +68, though HUD
         # tightening leaves just 4.5 s. The first sale completes at +16.

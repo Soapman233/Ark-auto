@@ -97,8 +97,9 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 > [!WARNING]
 > **Avoid public matchmaking.** Automation can put your account at risk and affect teammates. Supply picks still require manual input.
 
-| Check | Status for the 0.12.8 test build |
+| Check | Status for the 0.12.9 test build |
 | --- | --- |
+| [Hand sales and missing teammates](docs/手牌出售与缺席预演-v0.12.9.md) | The client checks six recognition scores before selling a card. Across the PC and emulator replays, it blocked all 32 injected faults and kept the six expected sales. The tests used no device input. The [4,100-pair trial](docs/四人终极模拟独立复赛-135.md) evaluates one positioning decision offline. |
 | [Boss positioning and shop verification](docs/隐藏战预演与购卡复核-v0.12.8.md) | Across 300 development games, AlphaArk cleared 284 hidden battles. The learned policy cleared 285, and picking the most wins in six previews cleared 286. Both experiments remain offline. The desktop app now checks the operator’s full name before selecting a paid card. It rejected all five operators in one frozen shop image. |
 | [Core protection and deployment](docs/核心保护与买后部署-v0.12.7.md) | The experimental model sold the last copy of a core operator 89 times across eligible games, down from 102. It won 189 hidden battles in 200 new development games, compared with 190 for AlphaArk. The desktop build now flags a mismatch between a shop slot and its predicted item type. |
 | [Low-health decisions](docs/低生命运营与同帧识别-v0.12.6.md) | Two experimental policies and AlphaArk each cleared 194 hidden battles in 200 development games. With either new policy, the first player reached round 14 in 198 games instead of 199, and sales of the last copy of a core operator rose from one to two. AlphaArk 0.4.0 remains the default. |

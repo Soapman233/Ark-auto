@@ -507,9 +507,12 @@ class _HandSale(_Removal):
             else:
                 # Keep the original no-sale recovery path for a different name.
                 self.hud(frame, start, result)
-            self.check()
             if kind == "sell":
                 self.sale_evidence = probe.scores()
+                missing = evidence.unverified(self.sale_evidence)
+                if missing:
+                    raise RuntimeError(f"手牌出售前无法核实{missing}，未点击出售，请核对详情")
+            self.check()
             return result
         except Exception as exc:
             self.error = exc
@@ -617,12 +620,16 @@ def _install(module, entry, node, key, command):
                     or gate.controller is not None and gate.presses != 1
                     or job.nodes[-1].recognition.reco_id != gate.match):
                 raise RuntimeError("场上操作缺少最终核验")
-            if hand and gate.direct:
+            if hand:
                 # This binds the native click, not the financial result. Keep
                 # the model's earlier timeLeftSec separate from the final HUD.
-                gate.row["handSaleEvidence"] = dict(gate.record, scores=gate.sale_evidence,
-                    uid=gate.uid, slot=gate.slot, commandId=gate.command_id, identityVerified=True)
-            elif not hand:
+                proof = dict(gate.record, scores=gate.sale_evidence, operatorId=gate.cid,
+                             uid=gate.uid, slot=gate.slot, commandId=gate.command_id, identityVerified=True)
+                if gate.direct:
+                    gate.row["handSaleEvidence"] = proof
+                else:
+                    gate.row.setdefault("endHandSales", []).append(proof)
+            else:
                 gate.row["removalClock"] = gate.record
             if gate.deadline < live.prep_deadline():
                 live.start_prep_timer(gate.rnd, gate.began, gate.deadline - gate.began)

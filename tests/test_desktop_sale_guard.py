@@ -434,10 +434,24 @@ class ReassignedSaleTests(unittest.TestCase):
 class HandSaleTests(unittest.TestCase):
     """Open the hand details and exercise the final sale on a fake task."""
 
+    class Handle(NS):
+        """Allow the native score reader to weakly bind this synthetic frame."""
+
     def setUp(self):
         self.now = 101.
-        self.frame = NS(round=6, text=Mock(return_value="48"), spectator=False,
-                        identity=dict(id="ordinary", candidateIds=["ordinary"]))
+        self.frame = self.Handle(round=6, text=Mock(return_value="48"), spectator=False,
+                                 identity=dict(id="ordinary", candidateIds=["ordinary"]))
+        self.frame.results = {
+            key: NS(name=key, algorithm="OCR", hit=True, filtered_results=[NS(text=value, score=.97)])
+            for key, value in (("Board.CarriedName","甲"), ("Board.OperatorLevel","60"),
+                               ("Round.Number","回合6"), ("Screen.PrepSeconds","48"))}
+        self.buttons = [NS(box=(638, 358, 4, 4), text="出售", score=.95)]
+        self.names = [NS(text="甲", score=.99)]
+        self.frame.rows = lambda key, **kwargs: self.names
+
+        def identity(reader, frame):
+            rows = frame.rows("Board.CarriedName", expected="catalog")
+            return dict(frame.identity, name=rows[0].text)
 
         def require_own(frame):
             if frame.spectator:
@@ -448,10 +462,11 @@ class HandSaleTests(unittest.TestCase):
             "maa.context": NS(ContextEventSink=object),
             "harness.screen.native": NS(Frame=lambda ctx, image: image),
             "harness.screen.read": NS(screen_integer=lambda frame, *a: frame.round,
-                                      chess_identity=lambda reader, frame: frame.identity),
+                                      chess_identity=identity),
             "desktop_spectator": NS(require_own=require_own),
         }))
-        self.rec = NS(expected_round=6, inspect=False, source=(500, 600, 1, 1),
+        self.rec = NS(expected_round=6, inspect=False, source=(500, 600, 1, 1), name="甲",
+                      sell_button=lambda frame, buttons: buttons[0].box,
                       identity_mismatch=False, analyze=self.original)
         self.session = s = NS(desktop_dispatch_required=True, _recognizers={"ArkHandSale": NS(active=self.rec)})
         self.port = port = NS(screen_recognizers=s, add_context_sink=Mock(return_value=42),
@@ -470,9 +485,10 @@ class HandSaleTests(unittest.TestCase):
             clock=NS(_pending_at=100.,layout_reserve=lambda *a,**kw:12),
             prep_deadline=lambda:155., _joint_ready_bounds=lambda:(155.,120), start_prep_timer=Mock())
         s.live = NS(active=NS(live=self.live))
-        self.ctx = NS(tasker=port, get_task_job=lambda:NS(job_id=3),
+        self.ctx = self.Handle(tasker=port, get_task_job=lambda:NS(job_id=3),
                       get_node_data=lambda name:dict(action=dict(type="Click",param={}),
                                                      repeat=1,pre_delay=0,post_delay=200))
+        self.frame.context, self.frame.image = self.ctx, self.frame
         self.sent = []
         self.after_open = lambda:None
         self.code = NS(run_task=self.native)
@@ -480,6 +496,8 @@ class HandSaleTests(unittest.TestCase):
         sale._install(*self.install)
 
     def original(self, ctx, args):
+        if args.node_name == "HandSale.Click":
+            self.rec.sell_button(args.image, self.buttons)
         box = self.rec.source if args.node_name=="HandSale.Open" else (640,360,1,1)
         return NS(box=box,detail=dict(round=6))
 
@@ -534,10 +552,35 @@ class HandSaleTests(unittest.TestCase):
                           fields["taskId"], fields["recognitionId"], fields["actionId"], fields["commandId"]),
                          (48, 6, 7, 1, 3, 4, 5, "one"))
         self.assertTrue(fields["identityVerified"])
-        self.assertIsNone(fields["scores"])  # Fake Frame contains no direct raw OCR results.
+        self.assertEqual(fields["operatorId"], "ordinary")
+        self.assertEqual(fields["scores"], dict(titleScore=.97, catalogNameScore=.99, levelScore=.97,
+                                                roundScore=.97, timerScore=.97, buttonScore=.95))
         with self.assertRaises(RuntimeError):
             self.run_order()
         self.assertEqual(self.sent,["open","sell"])
+
+    def test_weak_or_absent_evidence_cannot_dispatch(self):
+        for key in (*self.frame.results, "button", "catalog"):
+            with self.subTest(key=key):
+                row = (self.buttons[0] if key=="button" else self.names[0] if key=="catalog"
+                       else self.frame.results[key].filtered_results[0])
+                with patch.object(row, "score", .949):
+                    self.blocked()
+                self.sent.clear()
+                self.removal._hand_sale_started = False
+        self.frame.results.pop("Board.OperatorLevel")
+        self.blocked()
+
+    def test_disagreeing_full_names_cannot_dispatch(self):
+        self.names[0].text = "乙"
+        self.blocked()
+
+    def test_missing_evidence_on_end_turn_cannot_dispatch(self):
+        self.live.command = dict(name="end")
+        self.state.end_round = 6
+        self.live.end = NS(rnd=6,stage="a",row=dict(round=6,decision="end recovery"))
+        self.frame.results.clear()
+        self.blocked()
 
     def test_rebuilt_hand_request_and_board_uid_share_budget(self):
         self.run_order()
@@ -625,6 +668,9 @@ class HandSaleTests(unittest.TestCase):
         self.live.clock._pending_at = None
         self.run_order()
         self.assertEqual(self.sent,["open","sell"])
+        proof, = self.live.end.row["endHandSales"]
+        self.assertEqual((proof["uid"], proof["slot"], proof["operatorId"]), (7, 1, "ordinary"))
+        self.assertEqual(proof["scores"]["buttonScore"], .95)
 
     def test_nonjoint_and_inspection_unchanged(self):
         raw = Mock()

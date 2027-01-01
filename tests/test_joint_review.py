@@ -187,6 +187,9 @@ class JointReview(unittest.TestCase):
     def test_096_current_series(self):
         self._check_shared_suffix("v0.9.6")
 
+    def test_129_current_series(self):
+        self._check_shared_suffix("v0.12.9")
+
     def test_128_current_series(self):
         self._check_shared_suffix("v0.12.8")
 

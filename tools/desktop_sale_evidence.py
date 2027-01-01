@@ -1,4 +1,4 @@
-"""Passive scores from one confirmed HandSale.Click recognition.
+"""Same-frame scores for the final HandSale.Click veto and its audit trail.
 
 The unfiltered-name request, catalog-constrained name and level are separate
 OCR reads. They share an image and must not be treated as independent votes.
@@ -7,6 +7,20 @@ No score here authorizes input. Never backfill a missing score by reading again.
 from contextlib import contextmanager
 from math import isfinite
 from weakref import ref
+
+
+REQUIRED = (("titleScore", "干员姓名"), ("catalogNameScore", "目录姓名"),
+            ("levelScore", "等级"), ("buttonScore", "出售按钮"),
+            ("roundScore", "回合"), ("timerScore", "倒计时"))
+
+
+def unverified(scores):
+    """One weak or unavailable observation vetoes an irreversible hand sale."""
+    for key, label in REQUIRED:
+        value = scores.get(key) if type(scores) is dict else None
+        if type(value) not in (int, float) or not .95 <= value <= 1:
+            return label
+    return None
 
 
 def _clean(text):
@@ -78,8 +92,8 @@ class Capture:
     """One observer per sell callback. Keep only weak bindings and numeric fields."""
     def __init__(self, ctx, image):
         self._step = 0
-        self._scores = dict(titleScore=None, catalogNameScore=None, levelScore=None,
-                            buttonScore=None, roundScore=None, timerScore=None)
+        self._title = None
+        self._scores = dict.fromkeys(key for key, _ in REQUIRED)
         try:
             self._context, self._image = ref(ctx), ref(image)
         except TypeError:
@@ -118,6 +132,7 @@ class Capture:
                 self._step = -1
             seen = True
             if self._frame(frame, 0) and value is not None:
+                self._title = _clean(recognition.name)
                 self._scores["titleScore"] = _cached(frame, "Board.CarriedName", recognition.name)
                 if len(buttons) == 1 and tuple(buttons[0].box) == tuple(value):
                     self._scores["buttonScore"] = _single(buttons, "出售")
@@ -151,7 +166,7 @@ class Capture:
         try:
             if (self._frame(frame, 2) and identity.get("id")
                     and identity.get("candidateIds") == [identity["id"]]):
-                if len(names) == 1:
+                if (len(names) == 1 and self._title == _clean(identity["name"])):
                     self._scores["catalogNameScore"] = _single(names[0], identity["name"])
                 self._scores["levelScore"] = _cached(frame, "Board.OperatorLevel")
                 self._step = 3

@@ -23,6 +23,7 @@ from desktop_clock import PrepClock
 from desktop_core_guard import _roster_proof
 import desktop_economy as economy
 import desktop_hand_guard as hand_guard
+import desktop_sale_evidence
 import desktop_first_field
 from desktop_resolution import has_draft
 from desktop_joint import scan_window
@@ -355,7 +356,8 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
                   *, reject_mumu_supply=False, timeline=None, check_shop_inputs=False, check_sales=False,
                   check_ready_origin=False, check_tactic_origin=False, check_tactic_receipts=False,
                   reject_failed_task=False, tactic_bounds=None, strict_tactics=False, ordered_tactics=False,
-                  check_ready_status=False, briefing_wait=None, supply_until=None, strict_ready_echo=False):
+                  check_ready_status=False, briefing_wait=None, supply_until=None, strict_ready_echo=False,
+                  hand_actions=None, hand_lifecycle=None):
     """Count actual run_action records. Join lifecycle events only as supporting evidence."""
     clicks, other = [], []
     files = [*folder.glob("maafw*.log"), *folder.glob("maafw*.log.gz")]
@@ -408,7 +410,7 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
                                 tactic_starts[node["action_id"]] = when, node
                         except (IndexError, KeyError, TypeError, ValueError, UnicodeError):
                             errors.add("tacticChain")
-                    if (ready is not None and (b"[msg=Node.Action.Starting]" in line
+                    if ((ready is not None or hand_lifecycle is not None) and (b"[msg=Node.Action.Starting]" in line
                                                or b"PipelineTask node done [result=" in line)
                             and line.split(b"]", 2)[-1].startswith(marker)):
                         starting = b"[msg=Node.Action.Starting]" in line
@@ -419,7 +421,16 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
                                 raw, rest = line.split(b"[result=", 1)[1].rsplit(b"] [task_id_=", 1)
                             node = json.loads(raw)
                             when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone).timestamp()
-                            if node["name"] in _READY_STEPS:
+                            if (hand_lifecycle is not None and window and window[0] <= when <= window[1]
+                                    and node["name"] == "HandSale.Click"):
+                                if not positive(node["action_id"]):
+                                    raise ValueError("Bad hand sale identifier")
+                                pair = hand_lifecycle.setdefault(node["action_id"], ([], []))
+                                if starting:
+                                    pair[0].append((when, node))
+                                else:
+                                    pair[1].append((when, node, int(rest.split(b"]", 1)[0])))
+                            if ready is not None and node["name"] in _READY_STEPS:
                                 if not positive(node["action_id"]):
                                     raise ValueError("Bad action identifier")
                                 if starting:
@@ -430,6 +441,8 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
                             elif peers is not None and window[0] <= when <= window[1]:
                                 peers.update(_node_identities(node))
                         except (IndexError, KeyError, TypeError, ValueError, UnicodeError):
+                            if hand_lifecycle is not None and b"HandSale.Click" in line:
+                                errors.add("handSaleEvidenceMismatch")
                             if any(key.encode() in line for key in _READY_STEPS):
                                 errors.add("readySequence")
                     if (check_sales and window and b"PipelineTask node done [result=" in line
@@ -519,6 +532,8 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
                                 shop_ids.add(aid)
                                 if check_sales and GESTURES[name] == "sell" and details["success"]:
                                     sale_actions[name, aid] = when
+                                    if hand_actions is not None and name == "HandSale.Click":
+                                        hand_actions[aid] = when
                         if timeline is not None:
                             _record_input(timeline, line, details, zone)
                         if ready is not None and name in _READY_STEPS:
@@ -802,6 +817,122 @@ def _room_sales(row):
             if (obj(op).get("op") == "sell" and positive(op.get("uid"))
                     and _receipt_round(obj(op.get("receipt")), rnd)):
                 yield rnd, op["uid"], json.dumps(op["receipt"], sort_keys=True)
+
+
+def _hand_interval(lifecycle, ev, when):
+    """Join both sides of the click by native identity, including across log rotation."""
+    starts, ends = lifecycle.get(ev["actionId"], ([], []))
+    if len(starts) != 1 or len(ends) != 1:
+        return None
+    before, start = starts[0]
+    after, done, owner = ends[0]
+    parent = obj(start.get("parent"))
+    if (not before <= when <= after or done.get("completed") is not True
+            or not positive(start.get("task_id")) or start["task_id"] != ev["taskId"] or owner != ev["taskId"]
+            or parent.get("kind") != "node" or not positive(parent.get("id"))
+            or not positive(done.get("node_id")) or done["node_id"] != parent["id"]
+            or any(not positive(n.get("reco_id")) or n["reco_id"] != ev["recognitionId"] for n in (start, done))):
+        return None
+    return before, after
+
+
+def _hand_sales_valid(rows, actions, device, mode, *, lifecycle=None):
+    """Bind each direct or nested hand click to its own observed scores and deadline."""
+    if device not in DEVICE or mode not in MODES:
+        return False
+    used = set()
+    last = prior = deadline = None
+    for row in rows:
+        kind, now = row.get("decision"), row.get("t")
+        if kind == "prep start":
+            prior = now
+            deadline = None
+        elif kind in ("prep recovery", "end recovery", "waiting for battle result", "match end"):
+            prior = None
+        if kind != "prep":
+            if "handSaleEvidence" in row or "endHandSales" in row:
+                return False
+            continue
+        cmd, result = obj(row.get("command")), obj(row.get("result"))
+        rnd = row.get("round")
+        left = row.get("timeLeftSec")
+        if deadline is not None and epoch(prior) and number(left) and prior + left > deadline + .1:
+            return False
+        verb = cmd.get("name")
+        direct = verb in ("sell", "g.sell") and "handSlot" in result
+        sales = []
+        if direct:
+            sales.append((cmd.get("uid"), result))
+        elif verb == "end":
+            for field in ("makeRoom", "temp", "tail"):
+                ops = result.get(field, [])
+                if not isinstance(ops, list):
+                    return False
+                for op in ops:
+                    receipt = obj(obj(op).get("receipt"))
+                    if obj(op).get("op") == "sell" and "handSlot" in receipt:
+                        sales.append((op.get("uid"), receipt))
+        if ("handSaleEvidence" in row) != direct or ("endHandSales" in row and verb != "end"):
+            return False
+        proofs = [row["handSaleEvidence"]] if direct else row.get("endHandSales", [])
+        if not isinstance(proofs, list) or len(proofs) != len(sales):
+            return False
+        for (uid, receipt), ev in zip(sales, proofs):
+            if not isinstance(ev, dict) or not all(positive(ev.get(k)) for k in (
+                    "actionId", "taskId", "recognitionId", "uid", "round", "hudSec", "leftMs", "requiredMs")):
+                return False
+            aid, slot, limit = ev["actionId"], receipt.get("handSlot"), prep_limit(mode, rnd)
+            when = actions.get(aid)
+            if (limit is None or aid in used or not epoch(prior) or not epoch(now) or not epoch(when)
+                    or not prior < when <= now or (last is not None and when <= last)
+                    or not _identity(row.get("commandId")) or ev.get("commandId") != row["commandId"]
+                    or ev.get("node") != "HandSale.Click" or ev["round"] != rnd
+                    or not positive(uid) or ev["uid"] != uid or type(ev.get("slot")) is not int
+                    or slot != ev["slot"] or not _sale_receipt("HandSale.Click", receipt, rnd, None)
+                    or not _identity(ev.get("operatorId")) or ev.get("identityVerified") is not True
+                    or ev.get("pcPressChecked", False) is not (device == "pc")
+                    or desktop_sale_evidence.unverified(ev.get("scores")) is not None
+                    or ev.get("localOnly") is not False or ev["hudSec"] > limit
+                    or type(ev.get("spentMs")) is not int or ev["spentMs"] < 0
+                    or ev.get("afterSec") != (26 if rnd in (14, 15) else 12)
+                    or ev["spentMs"] > (when - max(prior, last or prior))*1000 + 10
+                    or (number(left) and ev["spentMs"] + ev["leftMs"] > left*1000 + 10)
+                    or not ev["requiredMs"] < ev["leftMs"] <= ev["hudSec"]*1000):
+                return False
+            before = prior
+            last_done = when
+            if lifecycle is not None:
+                interval = _hand_interval(lifecycle, ev, when)
+                if not interval or not number(left):
+                    return False
+                before, last_done = interval
+                if not max(prior, last or prior) <= before <= last_done <= now:
+                    return False
+            # The proof clock was read between Starting and dispatch. HUD
+            # refreshes can only reduce the deadline of subsequent actions.
+            if deadline is not None and before + ev["leftMs"]/1000 > deadline + .1:
+                return False
+            cap = when + ev["leftMs"]/1000
+            deadline = min(deadline, cap) if deadline is not None else cap
+            # HandSale.Click has a 200 ms post-delay. The earlier reserve
+            # only applies to a direct sale, not to each nested END action.
+            required = ev["afterSec"]*1000 + 200
+            if direct:
+                # The initial END snapshot may predate several slot refills.
+                hand = obj(obj(row.get("state")).get("self")).get("hand")
+                reserve = row.get("reserveSec")
+                if (not isinstance(hand, list) or len(hand) != 10 or not number(reserve)
+                        or reserve < ev["afterSec"]
+                        or obj(hand[slot]).get("kind") != "chess" or not positive(hand[slot].get("uid"))
+                        or hand[slot]["uid"] != uid or hand[slot].get("id") != ev["operatorId"]):
+                    return False
+                required = max(required, reserve*1000 - ev["spentMs"])
+            if abs(ev["requiredMs"] - required) > 1:
+                return False
+            last = last_done
+            used.add(aid)
+        prior = None if _is_ready(row) else now
+    return used == set(actions) and (lifecycle is None or used == set(lifecycle))
 
 
 def _sale_ledger(rows, errors, worker=()):
@@ -3041,8 +3172,11 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
         if not style_id:
             errors.add("openingStyle")
     tactic_bounds = {} if strict_evidence else None
+    hand_actions = {} if release >= (0, 12, 9) else None
+    hand_lifecycle = {} if hand_actions is not None else None
     clicks, other = native_events(root / "maa", status.get("pid"), zone, device, errors, window,
                                   tactic_nodes, native_ready, supply_nodes,
+                                  hand_actions=hand_actions, hand_lifecycle=hand_lifecycle,
                                   reject_mumu_supply=reject_mumu_supply, timeline=timeline,
                                   check_shop_inputs=check_claims, check_sales=check_sales,
                                   check_ready_origin=strict_origin, check_tactic_origin=release >= (0,7,9),
@@ -3237,6 +3371,9 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
     if timeline is not None:
         if check_sales:
             _sale_ledger(rows, errors, worker)
+            if hand_actions is not None and not _hand_sales_valid(
+                    rows, hand_actions, device, mode_id, lifecycle=hand_lifecycle):
+                errors.add("handSaleEvidenceMismatch")
             # Report.record counts a prep result once, even for a multi-sale end.
             actions = sum(r.get("decision") == "prep" and "result" in r for r in rows)
             if type(status.get("actions")) is not int or status["actions"] != actions:
@@ -3353,7 +3490,8 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
         structural.update(("deviceLogMissing", "deviceLogUnreadable"))
     if check_sales:
         structural.update(("duplicateSaleUid", "saleTargetMismatch", "saleEchoMissing",
-                           "saleActionMissing", "actionCountMismatch", "soldUidPresent", "saleEstimateMismatch"))
+                           "saleActionMissing", "actionCountMismatch", "soldUidPresent", "saleEstimateMismatch",
+                           "handSaleEvidenceMismatch"))
     if strict_timeline:
         structural.add("settlementMismatch")
     structural.add("alphaModelMismatch")
