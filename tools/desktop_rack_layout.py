@@ -309,8 +309,11 @@ class _Checked:
                                       snapshot=self.before)
                 if not self.denied and not self.reading:
                     from desktop_beacon import permitted
+                    from desktop_coupon import permitted as coupon_permitted
                     if not permitted(self.live, self.probe, self.hand_slot):
                         self.denied = "beacon"
+                    elif not coupon_permitted(self.live, self.probe):
+                        self.denied = "coupon"
                 if (not self.denied and self.hand_slot is not None
                         and not _recipient(self.live, self.probe, self.hand_slot, argv.image)):
                     self.denied = "recipient"

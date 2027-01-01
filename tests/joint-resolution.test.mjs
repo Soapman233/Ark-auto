@@ -1,7 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {bonusPair,recordReady,receiptOK} from '../lib/joint-resolution.mjs';
-import {selectExecutable,chooseForDesktop} from '../tools/desktop_candidates.mjs';
+import {selectExecutable,chooseForDesktop,canUseEquipment} from '../tools/desktop_candidates.mjs';
+
+test('coupon reserves slots for two picks and never replaces equipped gear',()=>{
+  const act={kind:'equip',item:8,target:3};
+  const target={kind:'chess',uid:3,items:[]};
+  const own={shop:{level:4},hand:[target],board:[],temp:[{uid:8,id:'chess_item_4_15_e_b'},null,{}, {}, {}]};
+  const req={phase:'econ',jointCandidateGuard:true,state:{config:{modeId:'mode_multi_normal'},self:own}};
+  assert.equal(canUseEquipment(req,act),true);
+  own.shop.level=3;
+  assert.equal(canUseEquipment(req,act),false);
+  own.shop.level=4;
+  own.temp[1]={};
+  assert.equal(canUseEquipment(req,act),false);
+  own.temp[0].id='chess_item_4_15_e_a';
+  assert.equal(canUseEquipment(req,act),true);
+  assert.equal(canUseEquipment(req,{...act,replace:2}),false);
+  target.items=['hat','bow'];
+  assert.equal(canUseEquipment(req,act),false);
+  req.state.config.modeId='mode_single_18';
+  assert.equal(canUseEquipment(req,act),true);
+});
 
 const dice='chess_item_5_06_e_a';
 const cands=[{kind:'equip',item:17,target:3},{kind:'equip',item:17,target:5},

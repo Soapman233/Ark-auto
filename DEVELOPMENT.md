@@ -4,6 +4,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[0.11.3 促销券选取与入库](docs/多人促销券选取与入库-v0.11.3.md) · [连续选取及五格盘点](tools/desktop_coupon.py) · [回执测试](tests/test_desktop_coupon.py)<!-- runs/desktop/assessment117/README.md -->
+
 [0.11.2 信标保护与装备领奖](docs/多人信标保护与装备领奖-v0.11.2.md) · [核心手牌](tools/desktop_beacon.py) · [奖励提交](tools/desktop_equipment_reward.py) · [装备详情](tools/desktop_equipment_detail.py) · [离线测试](tests/test_desktop_equipment_reward.py)<!-- runs/desktop/assessment116/README.md -->
 
 [0.11.1 装备松手回执与就绪复核](docs/多人装备松手回执与就绪复核-v0.11.1.md) · [松手后核对](tools/desktop_rack_receipt.py) · [就绪顺序](tools/desktop_pc_settle.py) · [离线测试](tests/test_desktop_rack_layout.py)<!-- runs/desktop/assessment115/README.md -->

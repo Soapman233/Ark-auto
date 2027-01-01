@@ -3202,6 +3202,10 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
         from desktop_shop_audit import recovery_errors
         errors.update(recovery_errors(rows, root / "maa", status.get("pid"), zone, device,
                                       strict=release >= (0, 4, 5)))
+    if joint and release >= (0, 11, 3):
+        from desktop_coupon import audit as coupon_audit
+        if not coupon_audit(rows):
+            errors.add("couponReceipt")
     if joint and release >= (0, 10, 4):
         from desktop_shop_debit import audit
         if not audit(rows, mode_id, end_t, require_hand=release >= (0, 10, 5),

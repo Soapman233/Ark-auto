@@ -149,6 +149,20 @@ class PrepLink:
             return read_offer(self, _identity)
         return super().io_reward_entry()
 
+    def io_reward_decide(self):
+        from desktop_coupon import active
+        plan = active(self)
+        if plan:
+            return plan.decide(self)
+        return super().io_reward_decide()
+
+    def refresh_holdings(self, s, board, **kwargs):
+        original = super().refresh_holdings
+        if getattr(self, "_coupon_scan", None) is None:
+            return original(s, board, **kwargs)
+        from desktop_coupon import reconcile
+        return reconcile(self, s, lambda: original(s, board, **kwargs))
+
     def io_reward_submit(self, decision, consume_target):
         self._desktop_reward = None
         if (getattr(self, "req", {}).get("mode") == "joint"
@@ -223,7 +237,9 @@ class PrepLink:
         after_equipment = (prep and joint and _next(self, "Live.Yield") and isinstance(chain, dict)
                            and chain.get("equipment") is True and chain.get("key", ())[:3] ==
                            (self.state.game, self.state.mode_id, self.state.round))
-        shop = prep and (_next(self, "Prep.ShopNext") or after_equipment)
+        from desktop_coupon import active, observe
+        coupon = prep and joint and active(self)
+        shop = prep and (_next(self, "Prep.ShopNext") or after_equipment or coupon)
         initial = not shop and link is None
         if prep:
             reward, self._desktop_reward = self._desktop_reward, None
@@ -302,10 +318,18 @@ class PrepLink:
             if not shop:
                 break
             _tighten(self, identity, started, seconds, "shop")
+            if coupon:
+                if not observe(self, result, identity, seconds, previous):
+                    return result
+                previous = seconds
+                observations.clear()
+                continue
             if not getattr(self, "_joint_reward_chain", None):
                 return result
             from desktop_reward import recheck_joint
             if not recheck_joint(self, identity, result, seconds, previous):
+                if getattr(self, "_coupon_scan", None) is not None and self._joint_reward_chain is not None:
+                    raise RuntimeError("促销券领取后仍有未确认的奖励，未继续选取")
                 return result
             if attempt:
                 raise RuntimeError("免费招募复查后仍未核实换页，未重复选卡")

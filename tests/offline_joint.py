@@ -10,6 +10,7 @@ import unittest
 SUITES = {
     "alpha": ["Selection"],
     "equipment_reward": ["BeaconTests", "RewardTests"],
+    "coupon": ["CouponTests"],
     "equipment_detail": ["TestIdentity"],
     "move_integrity": ["MoveIntegrity"],
     "drag_geometry": ["DragGeometry"],

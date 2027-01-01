@@ -1150,6 +1150,9 @@ class DesktopLive(PrepLink):
         self.guard.check()
 
     def _desktop_decide(self):
+        if getattr(self, "_coupon_scan", None) is not None:
+            from desktop_coupon import MISSING
+            raise RuntimeError(MISSING)
         desktop_shop_debit.require_clear(self)
         self.guard.check()
         marks = {}

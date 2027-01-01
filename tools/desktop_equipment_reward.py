@@ -29,6 +29,7 @@ class _Reward:
     funds: int
     read: bool = False
     sent: bool = False
+    coupon: object = None
 
 
 def _require(ok):
@@ -81,6 +82,9 @@ def remember(live, identity):
                      e.execution.effect, loc["piece"].id, e.piece.id, funds)
     live._desktop_equip_offer = reward
     _bound(live, reward, identity)
+    if reward.effect == COUPON:
+        from desktop_coupon import start
+        reward.coupon = start(live, reward)
 
 
 def _page(live, reward):
@@ -93,7 +97,7 @@ def _page(live, reward):
              and _matches(own, dict(funds=reward.funds)) and _positive(shop.get("level"))
              and live.facts.get("equipmentReward") is True and live.facts.get("rewardKind") == kind
              and live.facts.get("rewardEffect") == reward.effect)
-    page = _joint_page(shop, kind=kind)
+    page = (reward.coupon.inspect(live, view) if reward.coupon else _joint_page(shop, kind=kind))
     _require(page and all(_matches(shop["slots"][slot], dict(kind=kind, price=0, sold=False))
                           for slot in page))
     return page
@@ -106,7 +110,7 @@ def read_offer(live, identity):
     from harness.screen.shop import ShopRewardObservation
     reward = getattr(live, "_desktop_equip_offer", None)
     _bound(live, reward, identity)
-    _require(not reward.read and reward.deadline - perf_counter() > 7)
+    _require(not reward.coupon and not reward.read and reward.deadline - perf_counter() > 7)
     reward.read = True
     probe = ShopRewardObservation(live.reader, live.observed, live.gd.mode, KINDS[reward.effect])
     entry = "Desktop.WaitEquipmentOffer"
@@ -178,34 +182,56 @@ def submit(live, decision, consume_target, identity):
             _require(_matches(own, dict(funds=reward.funds)) and _matches(state["match"], dict(round=reward.turn[2]))
                      and state["config"]["modeId"] == reward.turn[1]
                      and _matches(choices[slot], dict(kind=kind, id=expected["id"], price=0, sold=False)))
+        if reward.coupon:
+            reward.coupon.check_model(live, page)
 
     gain = live.chess_gain_areas(expected["id"]) if kind == "chess" else ("temp",)
     areas = ("board", "hand", "temp") if consume_target else tuple(sorted(set(gain) | {"temp"}))
     reward.sent = True
     check()
-    chain = claim_page(live, reward.turn, cid, shop["level"], page, slot, equipment=True)
+    plan = reward.coupon
+    if plan:
+        _require(reward.deadline - perf_counter() > (10 if plan.total == 2 and not plan.picks else 7))
+        projected = plan.prepare(live, page, expected, cid)
+        chain = plan.chain
+    else:
+        chain = claim_page(live, reward.turn, cid, shop["level"], page, slot, equipment=True)
     with device_action(live.state, live.save, decision, areas):
         check()
+        if plan:
+            _require(reward.deadline - perf_counter() > (10 if plan.total == 2 and not plan.picks else 7))
         live.state.check_prep_time(decision)
         receipt = pick_reward(live.tasker, live.reader, slot, expected_id=expected["id"],
                               expected_round=expected["round"], kind=kind)
         check()
         _require(live._joint_reward_chain is chain and _matches(receipt, dict(expected, submitted=True)))
-        if not live.track.destroy(reward.item):
-            live.mark_holdings_dirty("temp")
-        if consume_target:
-            live.track.destroy_chess(reward.target)
-            live.mark_holdings_dirty(*areas)
-        elif kind == "item" or "board" in live.state.dirty_areas or not live.record_gain(action, model, expected["id"]):
-            live.mark_holdings_dirty(*gain)
-        live.state.pending_equipment_reward = None
-        live.reader.reward_kind_hint = None
-        live.note_track_gifts()
-    live._desktop_equip_offer = None
+        if plan:
+            evidence = plan.accepted(live, cid, expected, projected)
+        done = not plan or len(plan.picks) == plan.total
+        if done:
+            if not live.track.destroy(reward.item):
+                _require(not plan)
+                live.mark_holdings_dirty("temp")
+            if consume_target:
+                live.track.destroy_chess(reward.target)
+                live.mark_holdings_dirty(*areas)
+            elif kind == "item" or "board" in live.state.dirty_areas or not live.record_gain(action, model, expected["id"]):
+                live.mark_holdings_dirty(*gain)
+            live.state.pending_equipment_reward = None
+            live.reader.reward_kind_hint = None
+            live.note_track_gifts()
+    if done:
+        live._desktop_equip_offer = None
+        if plan:
+            live._coupon_scan = plan
     proof = dict(reward.pending, receipt=receipt, selection=expected, passiveRead=reward.read, itemId=reward.item_id,
                  targetId=reward.target_id)
+    if plan:
+        proof["coupon"] = evidence
     live.log({**row, "decision": decision, "result": proof})
     chain["verified"] = True
+    if not done:
+        reward.sent = reward.read = False
     return receipt
 
 

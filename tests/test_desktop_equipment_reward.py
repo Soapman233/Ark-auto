@@ -138,7 +138,8 @@ class RewardTests(unittest.TestCase):
         self.assertIsNotNone(self.live.state.pending_equipment_reward)
 
     def test_valid_exchange_and_same_page_cannot_claim_twice(self):
-        for effect in reward.KINDS:
+        # Equipment coupons require three or six offers and a subsequent five-slot scan.
+        for effect in (reward.PAGER, reward.BEACON):
             self.make(effect)
             self.assertIs(self.submit(),self.pick.return_value)
             log = self.live.log.call_args.args[0]

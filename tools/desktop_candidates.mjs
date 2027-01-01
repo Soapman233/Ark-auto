@@ -29,6 +29,14 @@ export function hasPurchaseSpace(req,ps,slot,index){
 export function canUseEquipment(req,act){
   if(req.jointCandidateGuard!==true||req.phase!=='econ'||!req.state.config?.modeId?.startsWith('mode_multi_'))return true;
   const rack=req.state.self.temp.slice(0,5);
+  const id=rack.find(p=>p?.uid===act.item)?.id;
+  if(id==='chess_item_4_15_e_a'||id==='chess_item_4_15_e_b'){
+    const own=req.state.self;
+    const recipient=[...own.hand,...own.board].find(p=>p?.uid===act.target);
+    return own.temp.length===5&&recipient?.kind==='chess'&&Array.isArray(recipient.items)
+      &&recipient.items.length<2&&act.replace==null
+      &&(id.endsWith('_a')||(Number.isInteger(own.shop.level)&&own.shop.level>=4&&rack.includes(null)));
+  }
   if(!rack.some(p=>p?.uid===act.item&&p.id==='chess_item_5_02_e_a'))return true;
   return Array.isArray(req.jointBeaconTargets)&&req.jointBeaconTargets.includes(act.target);
 }
