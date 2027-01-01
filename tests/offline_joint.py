@@ -208,7 +208,7 @@ def main():
               "test_ark_confirm_score", "test_ark_final_board", "test_ark_core_pairs",
               "test_ark_hold", "test_ark_sale_sequence", "test_ark_followup_labels", "test_ark_followup_value",
               "test_ark_trade_targets", "test_ark_trade", "test_ark_hidden_features", "test_ark_hidden_policy", "test_ark_swap_value",
-              "test_ark_swap_roster", "test_ark_swap_context",
+              "test_ark_swap_roster", "test_ark_swap_context", "test_ark_swap_cost", "test_desktop_move_evidence",
               "test_desktop_blind_tiles",
               "test_ark_pair_audit", "test_ark_pair_training", "test_desktop_sale_receipt",
               "test_alpha_tempo", "test_alpha_joint_series", "test_alpha040_distill",

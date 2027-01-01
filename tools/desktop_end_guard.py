@@ -1,4 +1,7 @@
 """Keep AlphaArk 0.4.0's end-of-turn swaps consistent with the protected roster."""
+from copy import deepcopy
+from math import isfinite
+
 from desktop_core_guard import STYLES, JOINT_STYLES, SOURCE, _formed, _name, _variant
 
 
@@ -82,8 +85,82 @@ def _late_loss(live, current, proposed):
                  lambda cards,held:derive_bonds(cards,live.gd,held))
 
 
+def _verify_joint(live, *, layout=False):
+    """Bind both ends of a native plan to the same visible pieces and clock.
+
+    The native layout preflight rebuilds profiles from current UIDs. An in-place
+    promotion keeps the UID, so preflight alone cannot detect a stale proposal.
+    """
+    end, state = live.end, live.state
+    meta = end.plan.get("adapterLayout") or {}
+    bound = getattr(end, "joint_roster", None)
+    if not (meta.get("native040") and meta.get("source") == "alpha-ark"
+            and live.req.get("mode") == "joint" and live.a.multi):
+        if layout and bound is not None:
+            raise ValueError("收尾阵容的模型来源已变化，未执行调阵")
+        return None
+    live.guard.check()
+    st, own = end.st, end.st["self"]
+    deadline = state._deadline
+    if (end.rnd != state.round or end.stage != state.stage_id or state.clock_round != end.rnd
+            or st["config"]["modeId"] != state.mode_id or st["match"]["round"] != end.rnd
+            or st["match"]["stageId"] != end.stage or end.plan["ops"] != []
+            or type(deadline) not in (int,float) or not isfinite(deadline)):
+        raise ValueError("多人收尾回合或时限不一致，未执行调阵")
+    if layout:
+        if bound is None:
+            raise ValueError("未核实多人收尾阵容，未执行调阵")
+        game, limit, original, targets, swaps = bound
+        if game != state.game or deadline > limit:
+            raise ValueError("多人收尾对局或时限已变化，未执行调阵")
+    tracked = live.track.to_screen(include_overflow=True)["self"]
+    # preparation_view intentionally hides the overflow queue. Do not add
+    # those pieces to the candidate set or count them as visible hand slots.
+    if (tracked["board"] != own["board"] or tracked["hand"] != own["hand"]
+            or tracked["temp"][:5] != own["temp"][:5]
+            or len(own["temp"]) > 5 and own["temp"] != tracked["temp"]
+            or layout and original != tracked):
+        live.mark_holdings_dirty("board", "hand", "temp")
+        live.save()
+        raise ValueError("调阵前持有棋子或装备已变化，已停止，需重新盘点")
+    state.check_prep_time("joint end roster")
+    if layout:
+        if (end.projected or targets != end.final or targets != end.plan["board"]
+                or swaps != meta.get("swaps", [])):
+            raise ValueError("收尾阵容或目标位置已变化，未执行调阵")
+        return None
+    field = {p["uid"]: p for p in own["board"] if p and p["kind"] == "chess"}
+    hand = {p["uid"]: p for p in own["hand"] if p and p["kind"] == "chess"}
+    uids = [p["uid"] for area in ("board","hand","temp") for p in tracked[area] if p]
+    if (len(set(uids)) != len(uids) or any(type(uid) is not int for uid in uids)
+            or len(field) != own["deployCount"]):
+        raise ValueError("收尾棋子编号或上场人数不一致")
+    for entering, leaving in meta.get("swaps", []):
+        if (type(entering) is not int or type(leaving) is not int
+                or entering not in hand or leaving not in field):
+            raise ValueError("收尾换人编号与手牌或场上棋子不一致")
+        field[entering], hand[leaving] = hand.pop(entering), field.pop(leaving)
+    for target in end.plan["board"]:
+        uid = target["uid"]
+        piece = field.pop(uid, None)
+        if (type(uid) is not int or not piece or any(piece.get(k) != target.get(k)
+                for k in ("kind","id","items","boughtRound"))):
+            raise ValueError("收尾换人目标与当前棋子不一致")
+    if field:
+        raise ValueError("收尾换人目标缺少场上棋子")
+    return state.game, deadline, tracked
+
+
 def protect(live):
-    """Run after planning and before the native roster, layout and Ready steps."""
+    """Validate the original request and freeze the core-protected destination."""
+    bound = _verify_joint(live)
+    _protect_swaps(live)
+    if bound is not None:
+        plan = live.end.plan
+        live.end.joint_roster = bound + deepcopy((plan["board"], plan["adapterLayout"].get("swaps", [])))
+
+
+def _protect_swaps(live):
     end = live.end
     plan = end.plan
     meta = plan.get("adapterLayout") or {}
@@ -111,6 +188,7 @@ def protect(live):
 
 def skip_unknown_facing(live):
     """An unchanged roster needs no input. Never invent a direction to pass preflight."""
+    _verify_joint(live, layout=True)
     end = live.end
     meta = end.plan.get("adapterLayout") or {}
     if (not meta.get("native040") or meta.get("source") != "alpha-ark" or meta.get("retained") is not True
@@ -170,7 +248,6 @@ def skip_unplaceable(live):
             raise
     else:
         return False
-    from copy import deepcopy
     live.guard.check()
     live.backend.policy.preparation.links = []
     e.retained_full = deepcopy(live.track.to_screen(include_overflow=True)["self"])

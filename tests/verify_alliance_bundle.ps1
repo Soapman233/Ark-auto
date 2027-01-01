@@ -2,7 +2,7 @@
 param([switch]$KeepExtraction)
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$name='ArkAuto-Joint121-Alliance13-win-x64'
+$name='ArkAuto-Joint122-Alliance13-win-x64'
 $exe="$root/dist/$name.exe"
 if ($name -notmatch '^ArkAuto-Joint([0-9]+)-Alliance13-win-x64$') { throw 'Invalid joint bundle name' }
 # Keep the verifier in sync with ark_joint_progress.collect even when a training batch has a different ID.
@@ -61,7 +61,7 @@ try {
         $modules.Name -notcontains 'desktop_final_guard.py' -or
         $modules.Name -notcontains 'desktop_reverse.py' -or
         $modules.Name -notcontains 'desktop_tactic_clock.py' -or
-        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.12.1') {throw 'Wrong build or missing recovery module'}
+        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.12.2') {throw 'Wrong build or missing recovery module'}
     foreach ($module in 'control','capacity_notice','end_guard','shop_orders','shop_debit','shop_hand','shop_elite','shop_gear','shop_cascade','rack_layout','rack_pc','rack_receipt','beacon','equipment_reward','coupon','equipment_detail','supply_capture','supply_review','supply_scene','shop_gate','shop_window','shop_field','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
                         'pc_settle','pc_timer','pc_clock','pc_stage','pc_continuity','round_read','ready_dispatch','ready_failure','tactic_dispatch','round_order','obstruction','task_stop','replacement','spectator','policy_receipt','stop_channel','sale_guard',
                         'mumu_supply_view','mumu_supply_policy','phase_watch') {
@@ -113,7 +113,7 @@ try {
         'draft','nested_ready','nested_ready --frames','formation_audit','final_guard','final_guard --policy',
         'deployment_recovery','deployment_recovery --frames','move_unsent','move_unsent --frames',
         'joint_audit','move_audit','shop_audit','first_field','first_field --policy',
-        'drag_geometry','move_integrity','move_clock','move_guard','move_guard --frames',
+        'drag_geometry','move_integrity','move_clock','move_guard','move_evidence','move_guard --frames',
         'joint_warm','pc_settle','pc_settle --native','pc_timer','pc_timer --frames','pc_clock','pc_clock --frames','pc_stage','pc_stage --frames','pc_continuity','round_read','round_read --frames','ready_dispatch','ready_dispatch --native','nested_ready --dispatch','task_stop','round_order',
         'ready_collisions','move_parent','obstruction','ready_identity --frames','ready --frames',
         'source_review','source_review --frames',

@@ -10,6 +10,7 @@ import re
 from time import perf_counter
 import desktop_bench_review as review
 from desktop_obstruction import obstruction
+from desktop_sale_evidence import _cached
 
 BEFORE = "desktopBeforeDeployment"
 AFTER = "desktopAfterDeployment"
@@ -186,7 +187,121 @@ def _geometry(live, p, options, deploy):
     validate(live, p, options, deploy)
 
 
-def _tile(live, image, p):
+def _score(value):
+    return value if type(value) in (int, float) and 0 <= value <= 1 else None
+
+
+def _card(value):
+    return value if type(value) is str and re.fullmatch(r"chess_char_\w+", value) else None
+
+
+def _previous_withdrawal(live, p, command_id):
+    """Adjacency only. The hand slot is from the receipt, never the requested index."""
+    try:
+        prev, state = live._shop_withdraw, live.state
+        if (prev is None or prev.track is not live.track or prev.actions != state.actions
+                or prev.turn != (state.game, state.round, state.mode_id, state.stage_id, state.band_id)
+                or prev.epoch != getattr(live, "_desktop_ready_epoch", 0)
+                or prev.command != getattr(live, "_last_withdraw_id", None)
+                or not re.fullmatch("[0-9a-f]{32}", prev.command) or prev.command == command_id
+                or prev.uid == p["uid"] or prev.uid not in live.backend.benched
+                or prev.ledger != live.track.to_screen(include_overflow=True)["self"]
+                or live.track.hand[prev.index].uid != prev.uid):
+            return None
+        return dict(commandId=prev.command, uid=prev.uid, handSlot=prev.index)
+    except Exception:
+        return None
+
+
+def _begin_evidence(live, p):
+    """Keep diagnostics outside moveProof, whose exact shape also guards recovery."""
+    try:
+        row, state = live.row, live.state
+        row.pop("moveEvidence", None)
+        if (row["command"] is not live.command or row["round"] != p["round"]
+                or not re.fullmatch("[0-9a-f]{32}", row["commandId"])
+                or type(state.game) is not int or state.game < 0 or not _card(p["id"])):
+            return None
+        data = {k:p[k] for k in ("round","modeId","stage","uid","id","sourceIndex","row","col","dir")}
+        data.update(version=1, game=state.game, commandId=row["commandId"], preflight=[], postflight=[],
+                    previousWithdrawal=_previous_withdrawal(live,p,row["commandId"]))
+        for key in ("timeLeftSec","reserveSec"):
+            value = row.get(key)
+            data[key] = value if type(value) in (int,float) and isfinite(value) else None
+        return state, row, live.command, p, data
+    except Exception:
+        return None
+
+
+def _evidence(live, p):
+    try:
+        state, row, cmd, proof, data = live._move_observer
+        if (state is live.state and row is live.row and cmd is live.command is row["command"]
+                and p is proof is row["moveProof"] and data["commandId"] == row["commandId"]
+                and data["game"] == state.game and data["round"] == row["round"] == state.round
+                and data["stage"] == state.stage_id and data["modeId"] == state.mode_id
+                and all(data[k] == p[k] for k in ("round","modeId","stage","uid","id","sourceIndex","row","col","dir"))
+                and cmd["name"] == "move" and cmd["uid"] == data["uid"] and cmd["dir"] == data["dir"]
+                and cmd["to"] == dict(area="board", row=data["row"], col=data["col"])):
+            return data
+    except Exception:
+        pass
+    return None
+
+
+def _sample(live, p, before):
+    data = _evidence(live, p)
+    if data is None:
+        return None
+    # Only retain the two most recent attempts. Never combine a partial poll
+    # with another image, even when both gave the same clock reading.
+    phase = data["preflight" if before else "postflight"]
+    sample = dict(read=phase[-1]["read"]+1 if phase else 1, round=None, roundScore=None,
+                  hudSec=None, timerScore=None, remaining=None, remainingScore=None,
+                  source=None, sourceId=None, sourceScore=None, hintScore=None,
+                  target=None, targetId=None, targetScore=None, targetEmptyScore=None,
+                  targetTierScore=None)
+    phase.append(sample)
+    del phase[:-2]
+    return sample
+
+
+def observe_move_log(live, row):
+    """Link a deferred no-input outcome without emitting a deployment receipt."""
+    live._last_withdraw_id = None
+    try:
+        kind = row.get("decision")
+        if kind == "prep":
+            if (row["command"]["name"] == "move" and row["command"]["to"]["area"] == "hand"
+                    and row["result"]["submitted"] is True
+                    and row["removalClock"]["node"] == "Withdraw.Click"
+                    and row["round"] == row["removalClock"]["round"] == live.state.round):
+                live._last_withdraw_id = row["commandId"]
+            return
+        if kind not in ("prep recovery","deployment unverified") or "moveEvidence" in row:
+            return
+        # The recovery report deep-copies the proof. Match the exact original
+        # no-input command, not just a UID (which can recur in another game).
+        src = live.row
+        data, p = src["moveEvidence"], src["moveProof"]
+        target = row["result"] if kind == "prep recovery" else row
+        if (kind == "prep recovery" and (target["reason"] != "deployment_not_sent"
+                or target["commandId"] != data["commandId"] or target["game"] != data["game"])):
+            return
+        if (data["commandId"] == src["commandId"] == p["noInput"]["commandId"]
+                and data["round"] == row["round"] == live.state.round
+                and data["game"] == p["noInput"]["game"] == live.state.game
+                and target["command"] == src["command"] and target["moveProof"] == p
+                and valid_no_input(p, src["command"])):
+            # A top-level commandId plus result makes Live.log emit a receipt.
+            row["moveEvidence"] = data
+            if kind == "deployment unverified" and "result" not in row:
+                row["commandId"] = data["commandId"]
+    except Exception:
+        return
+
+
+def _tile(live, image, p, sample=None):
     from harness.screen.board import field
     from harness.screen.deploy import tile_point
     model = field.recognizer()
@@ -198,6 +313,10 @@ def _tile(live, image, p):
     if len(rows) != 1 or (rows[0]["row"],rows[0]["col"]) != tile:
         return None
     row = rows[0]
+    if sample is not None:
+        sample.update(targetEmptyScore=_score(row.get("p_empty")),
+                      targetScore=_score(row.get("confidence")),
+                      targetTierScore=_score(row.get("tier_confidence")))
     if row.get("p_empty",0) >= field.FIELD_CONFIDENCE:
         return "empty"
     if field.confident_operator(row):
@@ -209,11 +328,24 @@ def _read(live, frame, p, before, *, allow_hint=False, missed=None, hud=None):
     from harness.screen.read import integer
     from desktop_recovery import _joint_mode
     from desktop_bench import source_slot
+    sample = _sample(live, p, before)
+
+    def target():
+        if sample is None:
+            return _tile(live, frame.image, p)
+        value = _tile(live, frame.image, p, sample)
+        sample.update(target="empty" if value == "empty" else "occupied" if _card(value) else "unresolved",
+                      targetId=_card(value))
+        return value
+
     # BoardVisible implies PrepHud and Rest.Text. On this HUD, Obstruction
     # already matches DirectionPicker (Rest.Text and FacingCancelIcon).
     if not frame.hit("Scene.BoardVisible") or frame.hit("Recovery.Notice"):
         return None
-    rnd = integer(frame.text("Round.Number"), r"回合([0-9]+)")
+    round_text = frame.text("Round.Number")
+    rnd = integer(round_text, r"回合([0-9]+)")
+    if sample is not None and type(rnd) is int:
+        sample.update(round=rnd, roundScore=_cached(frame, "Round.Number", round_text))
     if rnd is None:
         return None
     if rnd != p["round"] or rnd != live.state.round:
@@ -229,26 +361,44 @@ def _read(live, frame, p, before, *, allow_hint=False, missed=None, hud=None):
     if not isinstance(clock, str) or not clock.isascii() or not clock.isdecimal() or len(clock)>3:
         return None
     seconds = int(clock)
+    if sample is not None:
+        sample.update(hudSec=seconds, timerScore=_cached(frame, "Screen.PrepSeconds", clock))
     if (not 0 < seconds <= live.gd.mode["rounds"][str(rnd)]["prepTime"]
             or not before and seconds > p["beforeHudSec"]):
         raise RuntimeError("部署画面的整备倒计时已过期或回退")
     if hud is not None:
         # A missed hand or tile must not let a later poll buy back time.
         hud(seconds)
-    remaining = integer(frame.text("Screen.DeployCollapsed", min_score=.75))
+    remaining_text = frame.text("Screen.DeployCollapsed", min_score=.75)
+    remaining = integer(remaining_text)
+    if sample is not None and type(remaining) is int:
+        sample.update(remaining=remaining, remainingScore=_cached(frame, "Screen.DeployCollapsed", remaining_text))
     if remaining != p["cap"] - p["count"] - (0 if before else 1):
         return None
     source = source_slot(live.reader, frame.image, p["sourceIndex"])
+    if sample is not None:
+        sample["source"] = "unresolved"
+        if (isinstance(source, dict) and type(source.get("screenSlot")) is int
+                and source["screenSlot"] == p["sourceIndex"]):
+            if source.get("status") == "empty":
+                sample["source"] = "empty"  # empty_slot_row supplies no native score
+            elif source.get("status") == "occupied":
+                sample.update(source="occupied", sourceId=_card(source.get("id")))
+                if source.get("source") == "bench" and source.get("candidateIds") == [sample["sourceId"]] and sample["sourceId"]:
+                    sample["sourceScore"] = _score(source.get("confidence"))
     hint = None
     if not before and source is None:
         # An unreadable slot is inconclusive. Only consider a second look
         # when the count AND the requested target are already positive.
-        if missed and _tile(live, frame.image, p) == p["id"]:
+        if missed and target() == p["id"]:
             missed("source_unresolved", seconds)
         return None
     if source is None and before:
         if allow_hint and review.eligible(p["modeId"], p["id"], rnd):
             hint = review.hint(live.reader, frame.image, p["sourceIndex"], p["id"])
+            if (sample is not None and isinstance(hint,dict) and hint.get("screenSlot") == p["sourceIndex"]
+                    and hint.get("id") == p["id"]):
+                sample["hintScore"] = _score(hint.get("confidence"))
         if not hint:
             if missed:
                 missed("source_unresolved",seconds)
@@ -257,7 +407,7 @@ def _read(live, frame, p, before, *, allow_hint=False, missed=None, hud=None):
           or source.get("status") != ("occupied" if before else "empty")
           or before and source.get("id") != p["id"]):
         return None
-    tile = _tile(live, frame.image, p)
+    tile = target()
     if tile != ("empty" if before else p["id"]):
         if tile is None and missed:
             missed("target_unresolved",seconds)
@@ -654,6 +804,8 @@ class MoveGuard:
                 raise RuntimeError("部署后的棋盘和账本不一致")
             # No pending swipe may be reused after a positive post-frame.
             session.pending_facing = None
+            if (data := _evidence(self, p)) is not None:
+                self.row["moveEvidence"] = data
         return super()._receipt(result)
 
     def io_move(self):
@@ -665,12 +817,20 @@ class MoveGuard:
         if getattr(session,"desktop_move",None) or not getattr(deploy.run_task, "_desktop_deployment",False):
             raise RuntimeError("部署核验未启用或已有操作进行中")
         self.row["moveProof"] = p
+        self._move_observer = _begin_evidence(self,p)
         session.desktop_move = (self,p)
         try:
             return super().io_move()
         except Exception as error:
+            data = _evidence(self,p)
+            if data is not None:
+                self.row["moveEvidence"] = data
             if not is_unsent(self,error):
-                self.log(dict(decision="deployment unverified",round=p["round"],command=self.command,moveProof=p))
+                event = dict(decision="deployment unverified",round=p["round"],command=self.command,moveProof=p)
+                if data is not None:
+                    event.update(commandId=data["commandId"], moveEvidence=data)
+                self.log(event)
             raise
         finally:
+            self._move_observer = None
             session.desktop_move = None

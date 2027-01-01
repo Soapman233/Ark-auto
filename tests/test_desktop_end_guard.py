@@ -1,5 +1,6 @@
 """Synthetic, input-free guards for end proposals, including an already protected END."""
 import os
+from copy import deepcopy
 from pathlib import Path
 import sys
 from types import SimpleNamespace as NS
@@ -26,18 +27,20 @@ def bond(tier=1,count=2):
 
 def session():
     a,b,c = pieces("A0","B0","E0")
-    own = dict(board=[a,b], hand=[c], deployCap=2, deployCount=2, bonds=[bond()])
+    own = dict(board=[a,b], hand=[c], temp=[None]*5, deployCap=2, deployCount=2, bonds=[bond()])
     st = dict(self=own, config=dict(modeId="mode_multi_abyss"), match=dict(stageId="M1",round=13))
     meta = dict(source="alpha-ark", native040={"mode":"coop"}, links=[[1,3]], swaps=[[3,2]], retained=False)
     plan = dict(ops=[],board=[a,c],adapterLayout=meta)
     row = dict(commandId="abc", decisionSource="core-guard")
-    state = NS(mode_id="mode_multi_abyss",round=13,game=1,stage_id="M1")
+    state = NS(mode_id="mode_multi_abyss",round=13,game=1,stage_id="M1",
+               clock_round=13, _deadline=100.0, check_prep_time=Mock())
     guard = dict(status="pending",action="end",id="abc",mode=state.mode_id,round=13,
                  stage="M1", board=[1,2],game=1)
     return NS(end=NS(row=row, st=st, rnd=13, stage="M1", plan=plan, projected=[], receipts={}),
               style=STYLE, gd=NS(raw=dict(chess=CHESS)),state=state, req=dict(mode="joint"),
               backend=NS(policy=NS(preparation=NS(links=meta["links"]))), a=NS(multi=True),
-              _core_guard=guard, guard=NS(check=Mock()), track=NS(to_screen=lambda **kw:st))
+              _core_guard=guard, guard=NS(check=Mock()), track=NS(to_screen=lambda **kw:deepcopy(st)),
+              mark_holdings_dirty=Mock(), save=Mock())
 
 
 def packed():
@@ -158,6 +161,7 @@ class EndGuardTests(unittest.TestCase):
         live.backend.policy.preparation.links=[]
         live.end.final=live.end.plan["board"]=live.end.st["self"]["board"]
         live.end.final[0]["dir"]=None
+        protect(live)
         self.assertTrue(skip_unknown_facing(live))
         self.assertEqual(live.end.receipts["layout"],dict(skipped="retainedUnknownFacing",actions=[]))
         self.assertNotIn("ready",live.end.receipts)
@@ -169,14 +173,114 @@ class EndGuardTests(unittest.TestCase):
     def test_no_swap_and_early_round_are_unchanged(self):
         live=session()
         live.end.plan["adapterLayout"]["swaps"]=[]
+        live.end.plan["board"]=live.end.st["self"]["board"]
         protect(live)
         self.assertFalse(live.end.plan["adapterLayout"]["retained"])
         live=session()
         live._core_guard=None
         live.end.row.pop("decisionSource")
-        live.end.rnd=live.state.round=live.end.st["match"]["round"]=4
+        live.end.rnd=live.state.round=live.state.clock_round=live.end.st["match"]["round"]=4
         protect(live)
         self.assertFalse(live.end.plan["adapterLayout"]["retained"])
+
+    def test_unchanged_same_name_uses_instance_and_turns_over_in_order(self):
+        live=session()
+        live.end.row.clear()
+        live._core_guard=None
+        live.style={}
+        live.end.st["self"]["hand"].append(dict(uid=4,id="E0",kind="chess"))
+        live.end.plan["adapterLayout"]["swaps"]=[[4,2],[3,4]]
+        protect(live)
+        live.end.final=live.end.plan["board"]
+        live.state._deadline-=10
+        self.assertFalse(skip_unknown_facing(live))
+        live.mark_holdings_dirty.assert_not_called()
+        live.save.assert_not_called()
+
+    def test_malformed_not_accepted_even_if_a_core_guard_could_retain(self):
+        for problem in ("duplicate","missing","same_name","reversed","rank","bool_uid"):
+            with self.subTest(problem=problem):
+                live=session()
+                plan=live.end.plan
+                plan["board"]=deepcopy(plan["board"])
+                if problem=="duplicate": live.end.st["self"]["hand"].append(dict(uid=1,kind="chess"))
+                if problem=="missing": plan["board"].pop()
+                if problem=="same_name":
+                    live.end.st["self"]["hand"].append(dict(uid=4,id="E0",kind="chess"))
+                    plan["board"][1]["uid"]=4
+                if problem=="reversed": plan["adapterLayout"]["swaps"]=[[2,3]]
+                if problem=="rank": plan["board"][1]["id"]="E1"
+                if problem=="bool_uid": plan["board"][0]["uid"]=True
+                with self.assertRaises(ValueError):
+                    protect(live)
+                self.assertFalse(plan["adapterLayout"]["retained"])
+
+    def test_preflight_ledger_change_requires_refresh_and_preserves_clock(self):
+        for problem in ("promote","merge","gear","shift","overflow","rack"):
+            with self.subTest(problem=problem):
+                live=session()
+                live.end.plan["adapterLayout"]["swaps"]=[]
+                live.end.final=live.end.plan["board"]=deepcopy(live.end.st["self"]["board"])
+                protect(live)
+                observed=live.track.to_screen()
+                own=observed["self"]
+                if problem=="promote": own["board"][0]["id"]="A1"
+                if problem=="merge": own["board"][0].update(uid=23,id="A1")
+                if problem=="gear": own["board"][0]["items"]=["new"]
+                if problem=="shift": own["hand"].insert(0,None)
+                if problem=="overflow": own["temp"].append(dict(uid=24,id="A0",kind="chess"))
+                if problem=="rack": own["temp"][3]=dict(uid=25,id="gear",kind="item")
+                live.track.to_screen=lambda **kw:observed
+                with self.assertRaisesRegex(ValueError,"重新盘点"):
+                    skip_unknown_facing(live)
+                live.mark_holdings_dirty.assert_called_once_with("board","hand","temp")
+                live.save.assert_called_once_with()
+                self.assertEqual(live.state._deadline,100.0)
+                self.assertFalse(live.end.receipts)
+
+    def test_plan_mutation_or_timeout_never_reaches_layout(self):
+        for problem in ("destination","swaps","game","extended","expired","detached","stop"):
+            with self.subTest(problem=problem):
+                live=session()
+                protect(live)
+                live.end.final=live.end.plan["board"]
+                if problem=="destination": live.end.final[0]["row"]=11
+                if problem=="swaps": live.end.plan["adapterLayout"]["swaps"]=[[3,2]]
+                if problem=="game": live.state.game+=1
+                if problem=="extended": live.state._deadline+=1
+                if problem=="expired": live.state.check_prep_time.side_effect=RuntimeError("expired")
+                if problem=="detached": live.end.plan.pop("adapterLayout")
+                if problem=="stop": live.guard.check.side_effect=RuntimeError("stopped")
+                with self.assertRaises((ValueError,RuntimeError)):
+                    skip_unknown_facing(live)
+                self.assertFalse(live.end.receipts)
+
+    def test_unchanged_hidden_queue_is_never_a_candidate(self):
+        live=session()
+        seen=live.track.to_screen()
+        seen["self"]["temp"].append(dict(uid=10,id="E0",kind="chess"))
+        live.track.to_screen=lambda **kw:deepcopy(seen)
+        protect(live)
+        live.end.final=live.end.plan["board"]
+        self.assertFalse(skip_unknown_facing(live))
+        live.end.plan["adapterLayout"]["swaps"]=[[10,2]]
+        with self.assertRaisesRegex(ValueError,"手牌"):
+            protect(live)
+
+    def test_non_joint_and_non_native_keep_previous_entry(self):
+        for kind in ("solo","legacy"):
+            live=session()
+            if kind=="solo":
+                live.req["mode"]="solo"
+                live.a.multi=False
+            else:
+                live.end.plan["adapterLayout"].pop("native040")
+            live.end.plan["adapterLayout"]["swaps"]=[]
+            live.end.final=live.end.plan["board"]=live.end.st["self"]["board"]
+            live.state._deadline=None
+            protect(live)
+            self.assertFalse(skip_unknown_facing(live))
+            live.state.check_prep_time.assert_not_called()
 
 
 if __name__=="__main__":

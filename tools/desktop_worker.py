@@ -936,6 +936,9 @@ class DesktopLive(PrepLink):
         super().io_phase_entry(entry, override)
 
     def log(self, row):
+        if self.clock is not None:
+            from desktop_move_guard import observe_move_log
+            observe_move_log(self, row)
         if row.get("decision") == "ready unverified":
             from desktop_ready_failure import matches
             failure = getattr(self, "_ready_failure", None)
