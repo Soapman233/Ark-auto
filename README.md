@@ -97,8 +97,9 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 > [!WARNING]
 > **Avoid public matchmaking.** Automation can put your account at risk and affect teammates. Supply picks still require manual input.
 
-| Check | Status for the 0.12.6 test build |
+| Check | Status for the 0.12.7 test build |
 | --- | --- |
+| [Core protection and deployment](docs/核心保护与买后部署-v0.12.7.md) | The experimental model sold the last copy of a core operator 89 times across eligible games, down from 102. It won 189 hidden battles in 200 new development games, compared with 190 for AlphaArk. The desktop build now flags a mismatch between a shop slot and its predicted item type. |
 | [Low-health decisions](docs/低生命运营与同帧识别-v0.12.6.md) | Two experimental policies and AlphaArk each cleared 194 hidden battles in 200 development games. With either new policy, the first player reached round 14 in 198 games instead of 199, and sales of the last copy of a core operator rose from one to two. AlphaArk 0.4.0 remains the default. |
 | [Refresh receipts](docs/早期整备与误售风险-v0.12.5.md) | In offline PC and MuMu tests, a missing receipt blocked repeat input. A change from free to paid with the same offers did not count as a new shop. Across 500 paired openings, the offline policy cleared 479 hidden battles and AlphaArk cleared 480. It remains experimental. |
 | [Purchase and refresh timing](docs/十二回合抓牌与商店时限-v0.12.4.md) | In offline PC and MuMu replays, a drop to 4.9 seconds blocked a new purchase or its confirmation. The PC client also stopped a repeated refresh after a missing key receipt. |

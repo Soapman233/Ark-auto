@@ -4,6 +4,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[第 133 批 · 核心保护与买后部署](docs/核心保护与买后部署-v0.12.7.md) · [开局采集](tools/ark_guard_collect.py) · [连续动作](tools/ark_guard_field.rs) · [核心保护](tools/ark_shield.rs) · [收益模型](tools/ark_guard_fit.py) · [开发对照](tools/ark_guard_dev.py) · [收尾预警](tools/ark_guard_end.py) · [延迟出售](tools/ark_defer_audit.py)<!-- runs/desktop/assessment133/README.md -->
+
 [第 132 批 · 低生命运营与同帧识别](docs/低生命运营与同帧识别-v0.12.6.md) · [干预与收据](tools/ark_life_labels.py) · [收益训练](tools/ark_life_fit.py) · [阵容特征](tools/ark_life_roster.py) · [跨组选卡](tools/ark_life_rank.py) · [拟态容量](tools/ark_mimic_review.py) · [同帧分数](tools/desktop_prep_evidence.py)<!-- runs/desktop/assessment132/README.md -->
 
 [第 131 批 · 早期整备与误售风险](docs/早期整备与误售风险-v0.12.5.md) · [原始分支](tools/ark_early_pairs.py) · [成对训练](tools/ark_early_fit.py) · [决策规则](tools/ark_early_value.py) · [独立整局验收](tools/ark_early_score.py) · [清理风险](tools/ark_overflow_review.py)<!-- runs/desktop/assessment131/README.md -->

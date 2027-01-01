@@ -21,10 +21,13 @@ def ocr(name, text, score=.985):
 def scene(device="pc"):
     pixels = NS(shape=(720, 1280, 3), dtype="uint8")
     mode = "mode_multi_abyss"
-    positions = [dict(engineIndex=i, screenIndex=1-i, nameROI=[10+i], priceROI=[20+i], soldROI=[30+i])
+    positions = [dict(engineIndex=i, screenIndex=1-i, kind="chess", nameROI=[10+i], priceROI=[20+i], soldROI=[30+i])
                  for i in (1, 0)]
+    catalog = {"A":{"name":"甲"}, "B":{"name":"乙"}}
     reader = NS(shop_positions=lambda *args: positions, mode_records={mode: {}},
-                face_keys={"first": ["A"]}, shop_catalog={"chess": {"B": {"name": "乙"}}})
+                face_keys={"first": ["A"]}, shop_catalog={"chess":catalog},
+                offer_kinds=dict.fromkeys(catalog,"chess"),
+                offer_names={v["name"]:[(k,v)] for k,v in catalog.items()})
     view = {"config": {"modeId": mode}, "match": {"stageId": "stage", "round": 11},
             "self": {"funds": 3, "shop": {"level": 5, "rewardPhase": False, "slots": [
                 dict(kind="chess", id=k, sold=False, price=2) for k in ("A", "B")]}}}
@@ -71,7 +74,116 @@ def capture(live, frame, original, seconds=51):
     return cap
 
 
+def priced_case(mismatch=None):
+    live, frame, _ = scene()
+    reader = live.reader
+    mode = reader.mode_records[live.state.mode_id]
+    mode["modeId"] = live.state.mode_id
+    rules = []
+
+    def fixed(kind, ident, mode):
+        rules.append((kind, ident))
+        if mismatch == "duplicate" and len(rules) == 1:
+            reader.fixed_shop_price(kind, ident, mode)
+        return 3 if mismatch == "amount" else 2
+
+    def slot(f, pos, *, paid_mode):
+        card = dict(kind="chess", id="A", sold=False, price=2)
+        pixels = deepcopy(f.image) if mismatch == "pixels" else f.image
+        f.context.run_recognition("Shop.CardIdentity", pixels, {"Screen.ShopCardName": {"roi": pos["nameROI"]}})
+        if mismatch != "absent":
+            reader.fixed_shop_price("item" if mismatch == "kind" else "chess",
+                                    "B" if mismatch == "id" else "A",
+                                    deepcopy(paid_mode) if mismatch == "foreign" else paid_mode)
+        if mismatch == "both":
+            f.context.run_recognition("Screen.ShopCardPrice", pixels, {"Screen.ShopCardPrice": {"roi": pos["priceROI"]}})
+        return card
+
+    def original(f):
+        pos = deepcopy(reader.shop_positions()[-1])
+        if mismatch == "position":
+            pos["engineIndex"] = 1
+        if mismatch == "priceROI":
+            pos["priceROI"] = [21]
+        reader.read_shop_slot(f, pos, paid_mode=deepcopy(mode) if mismatch == "mode" else mode)
+        return deepcopy(live.observed)
+
+    if mismatch == "unconfirmed":
+        frame.shop_evidence["0"]["confidence"] = .999
+    reader.read_shop_slot, reader.fixed_shop_price = slot, fixed
+    capture(live, frame, original)
+    assert reader.read_shop_slot is slot and reader.fixed_shop_price is fixed
+    evidence.attach(live)
+    return live.row["prepEvidence"]["slots"], rules, frame.calls
+
+
 class PrepEvidenceTests(unittest.TestCase):
+    def test_high_score_item_in_operator_slot_is_quarantined_without_changing_observation(self):
+        for valid in (False, True):
+            live,frame,original=scene()
+            for item in (live.observed, live.model_state, live.row["state"]):
+                item["self"]["shop"]["slots"][1]["kind"]="item"
+            reader=live.reader
+            reader.shop_catalog["item"]={"B":reader.shop_catalog["chess"].pop("B")}
+            reader.offer_kinds["B"]="item"
+            if valid:
+                reader.shop_positions()[0]["kind"]="item"
+            reader.face_keys["breather"]=["B"]
+            hit=NS(label="breather",score=.971754)
+            frame.sources[11]=NS(name="Shop.Face",hit=True,filtered_results=[hit],all_results=[hit])
+            frame.shop_evidence["1"]=dict(source="model",confidence=hit.score)
+            before=deepcopy(live.observed)
+            capture(live,frame,original)
+            evidence.attach(live)
+            cell=live.row["prepEvidence"]["slots"][1]
+            self.assertEqual(live.observed,before)
+            self.assertEqual((cell["id"],cell["price"],cell["kind"]),("B",2,"item"))
+            if valid:
+                self.assertNotIn("identityConflict",cell)
+                self.assertEqual((cell["score"],cell["priceScore"]),(.971754,.951))
+            else:
+                self.assertEqual((cell["identityConflict"],cell["positionKind"]),("positionKind","chess"))
+                for k in ("source","score","priceSource","priceScore"):
+                    self.assertIsNone(cell[k])
+
+    def test_missing_or_ambiguous_catalog_never_confers_identity_or_price(self):
+        for case, reason in (("ambiguous","catalogIdentity"),("missing","catalogIdentity"),
+                             ("kind","catalogKind"),("mislinked","catalogIdentity"),
+                             ("position","positionKind"),("face","identityUnverified")):
+            with self.subTest(case=case):
+                live,frame,original=scene()
+                reader=live.reader
+                if case=="ambiguous":reader.offer_names["乙"]*=2
+                if case=="missing":reader.shop_catalog["chess"].pop("B")
+                if case=="kind":reader.offer_kinds["B"]="item"
+                if case=="mislinked":reader.offer_names["乙"]=[("A",{"name":"乙"})]
+                if case=="position":reader.shop_positions()[0].pop("kind")
+                if case=="face":frame.shop_evidence["1"]["text"]="其他"
+                capture(live,frame,original)
+                evidence.attach(live)
+                cells=live.row["prepEvidence"]["slots"]
+                self.assertEqual(cells[0]["score"],.87)
+                self.assertEqual(cells[1]["identityConflict"],reason)
+                for k in ("source","score","priceSource","priceScore"):
+                    self.assertIsNone(cells[1][k])
+
+    def test_fixed_price_is_observed_once_and_never_scored(self):
+        slots, rules, calls = priced_case()
+        self.assertEqual(rules, [("chess", "A")])
+        self.assertEqual(calls, ["Shop.CardIdentity"])
+        self.assertEqual((slots[0]["priceSource"], slots[0]["priceScore"], slots[0]["score"]),
+                         ("Reader.fixed_shop_price", None, .87))
+        self.assertIsNone(slots[1]["priceSource"])
+
+    def test_fixed_price_requires_same_observed_rule_slot_frame_mode_and_identity(self):
+        for mismatch in ("absent", "duplicate", "both", "id", "kind", "mode", "foreign",
+                         "amount", "pixels", "position", "priceROI", "unconfirmed"):
+            with self.subTest(mismatch=mismatch):
+                slots, _, _ = priced_case(mismatch)
+                for cell in slots:
+                    self.assertIsNone(cell["priceSource"])
+                    self.assertIsNone(cell["priceScore"])
+
     def test_native_scores_are_separate_from_model_and_no_extra_reads(self):
         for device in ("pc","adb"):
             live,frame,original=scene(device)
@@ -83,6 +195,7 @@ class PrepEvidenceTests(unittest.TestCase):
             self.assertEqual((ev["seconds"],ev["secondsScore"],ev["funds"],ev["fundsScore"]),(51,.976,3,.985))
             self.assertEqual([(p["slot"],p["screenIndex"],p["source"],p["score"],p["priceScore"]) for p in ev["slots"]],
                              [(0,1,"Shop.Face",.87,None),(1,0,"Screen.ShopCardName",.93,.951)])
+            self.assertEqual([p["priceSource"] for p in ev["slots"]], [None,"Screen.ShopCardPrice"])
             self.assertEqual(frame.calls,["Shop.CardIdentity","Screen.ShopCardPrice","Shop.CardIdentity"])
             self.assertEqual(live.observed,initial)
             self.assertEqual(live.model_state,initial)
@@ -119,6 +232,8 @@ class PrepEvidenceTests(unittest.TestCase):
             self.assertIsNone(ev["secondsScore"])
             self.assertIsNone(ev["fundsScore"])
             self.assertEqual([p["score"] for p in ev["slots"]],[None,None])
+            self.assertEqual([p["priceSource"] for p in ev["slots"]],[None,None])
+            self.assertEqual([p["priceScore"] for p in ev["slots"]],[None,None])
             if case=="initial":self.assertIsNone(ev["seconds"])
 
     def test_stale_or_different_owner_never_binds(self):

@@ -120,7 +120,7 @@ def _last_observations(folder, raw, vocab, cores):
     return last
 
 
-def _frame(state, answer, real, known, cores):
+def _frame(state, answer, real, known, cores, *, acquired_at_cleanup=None):
     """Check the dump against seat-specific preparation records before counting."""
     r = state["round"]
     lp = real["lp"][r-1]
@@ -142,6 +142,14 @@ def _frame(state, answer, real, known, cores):
             uid, ident = p["u"], p["id"]
             _check(type(uid) is int and uid > 0 and uid not in owned and ident in known,
                    "Invalid inventory")
+            owned[uid] = ident
+    # A separate inventory receipt can attest a new UID created during
+    # overflow resolution. Ordinary board-only callers still require ownership
+    # before layout. Never replace an existing UID, even with a known name.
+    if acquired_at_cleanup is not None:
+        for uid, ident in acquired_at_cleanup.items():
+            _check(type(uid) is int and uid > 0 and uid not in owned and ident in known,
+                   "Invalid cleanup acquisition")
             owned[uid] = ident
     for p in initial:
         if p["k"] == "chess" and p["id"] in cores:

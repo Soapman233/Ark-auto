@@ -6,7 +6,7 @@ Only the callback which returned this observation may provide its scores.
 from math import isfinite
 from time import perf_counter
 
-from desktop_sale_evidence import _observe, _single
+from desktop_sale_evidence import _clean, _observe, _single
 
 
 def _unique(result, node):
@@ -42,25 +42,42 @@ def _key(view):
             tuple(tuple((s or {}).get(k) for k in ("kind", "id", "price", "sold")) for s in shop["slots"]))
 
 
+def _conflict(reader, position, kind, key):
+    """An item prediction in a chess position can have a very high score."""
+    if kind not in ("chess", "item") or position.get("kind") != kind:
+        return "positionKind"
+    if not key or reader.offer_kinds.get(key) != kind:
+        return "catalogKind"
+    row = reader.shop_catalog.get(kind, {}).get(key)
+    name = _clean(row["name"]) if row and row.get("name") else None
+    choices = reader.offer_names.get(name, ()) if name else ()
+    if len(choices) != 1 or choices[0] != (key, row):
+        return "catalogIdentity"
+    return None
+
+
 def _identity(reader, card, raw, children):
     key = card.get("id")
     if not key or card.get("sold") is not False:
         return None, None
-    for child in children:
-        hit = _unique(child, child.name)
-        if hit is None:
-            continue
-        if child.name == "Shop.Face" and raw.get("source") == "model":
-            ids = reader.face_keys.get(hit.label, ())
-            score = raw.get("confidence")
-            if (len(ids) == 1 and ids[0] == key and type(score) in (int, float)
-                    and isfinite(score) and 0 <= score <= 1 and score == hit.score):
-                return child.name, float(score)
-        if child.name == "Screen.ShopCardName" and raw.get("source") == "ocr":
-            name = reader.shop_catalog[card["kind"]][key]["name"]
-            score = _ocr(child, child.name, name)
-            if score is not None and raw.get("text") == hit.text.strip():
-                return child.name, score
+    hits = [child for child in children if child.hit is True]
+    if len(hits) != 1:
+        return None, None
+    child = hits[0]
+    hit = _unique(child, child.name)
+    if hit is None:
+        return None, None
+    if child.name == "Shop.Face" and raw.get("source") == "model":
+        ids = reader.face_keys.get(hit.label, ())
+        score = raw.get("confidence")
+        if (len(ids) == 1 and ids[0] == key and type(score) in (int, float)
+                and isfinite(score) and 0 <= score <= 1 and score == hit.score):
+            return child.name, float(score)
+    if child.name == "Screen.ShopCardName" and raw.get("source") == "ocr":
+        name = reader.shop_catalog[card["kind"]][key]["name"]
+        score = _ocr(child, child.name, name)
+        if score is not None and raw.get("text") == hit.text.strip():
+            return child.name, score
     return None, None
 
 
@@ -83,13 +100,19 @@ class Capture:
             return original(frame)
         started = perf_counter()
         cells = {}
+        fixed = []
+        identity_roi = None
 
         def record(result, name, pixels, override=None, **kw):
+            nonlocal identity_roi
+            if name == "Shop.CardIdentity":
+                identity_roi = None
             if pixels is not image or not isinstance(override, dict):
                 return
             if name == "Shop.CardIdentity":
                 roi = override["Screen.ShopCardName"]["roi"]
                 value = result.best_result.sub_results
+                identity_roi = tuple(roi)
             elif name in ("Screen.ShopSold", "Screen.ShopCardPrice"):
                 roi = override[name]["roi"]
                 value = result
@@ -97,7 +120,31 @@ class Capture:
                 return
             cells.setdefault((name, tuple(roi)), []).append(value)
 
-        with _observe(context, "run_recognition", record):
+        # A paid slot can bypass price OCR entirely. Only record a rule result
+        # actually returned between this card's identity and slot callbacks.
+        def rule(result, kind, key, mode):
+            fixed.append((identity_roi, kind, key, mode, result))
+
+        def finish(card, current, position, *, paid_mode=None, **kw):
+            nonlocal identity_roi
+            try:
+                if (current is not frame or not paid_mode or len(fixed) != 1
+                        or not isinstance(card, dict) or card.get("sold") is not False):
+                    return
+                roi, kind, key, mode, price = fixed[0]
+                if (roi is None or roi != identity_roi or roi != tuple(position["nameROI"])
+                        or mode is not paid_mode or type(price) is not int or price < 0
+                        or (kind, key, price) != (card["kind"], card["id"], card["price"])):
+                    return
+                cells.setdefault(("Reader.fixed_shop_price", roi), []).append(
+                    (mode, position["engineIndex"], tuple(position["priceROI"]), kind, key, price))
+            finally:
+                fixed.clear()
+                identity_roi = None
+
+        with (_observe(context, "run_recognition", record),
+              _observe(self.reader, "fixed_shop_price", rule),
+              _observe(self.reader, "read_shop_slot", finish)):
             state = original(frame)
         try:
             key = _key(state)
@@ -125,16 +172,36 @@ class Capture:
             i = pos["engineIndex"]
             kind, ident, price, sold = cards[i]
             raw = frame.shop_evidence.get(str(i), {})
-            source, score = _identity(self.reader, dict(kind=kind, id=ident, sold=sold), raw,
-                                      one("Shop.CardIdentity", pos["nameROI"]) or ())
+            source = score = conflict = None
+            if sold is False:
+                conflict = _conflict(self.reader, pos, kind, ident)
+                if not conflict:
+                    source, score = _identity(self.reader, dict(kind=kind, id=ident, sold=sold), raw,
+                                              one("Shop.CardIdentity", pos["nameROI"]) or ())
+                    if source is None:
+                        conflict = "identityUnverified"
             if sold is True:
                 result = one("Screen.ShopSold", pos["soldROI"])
                 if _unique(result, "Screen.ShopSold") is not None:
                     source = "Screen.ShopSold"
                     score = _single(result.filtered_results, result.filtered_results[0].text)
-            price_score = _ocr(one("Screen.ShopCardPrice", pos["priceROI"]), "Screen.ShopCardPrice", price)
+            price_source = price_score = None
+            if sold is False and score is not None and type(price) is int and price >= 0:
+                roi = tuple(pos["priceROI"])
+                fixed = one("Reader.fixed_shop_price", pos["nameROI"])
+                if ("Reader.fixed_shop_price", tuple(pos["nameROI"])) in cells:
+                    if (fixed and fixed[0] is self.reader.mode_records[mode]
+                            and fixed[1:] == (i, roi, kind, ident, price)
+                            and ("Screen.ShopCardPrice", roi) not in cells):
+                        price_source = "Reader.fixed_shop_price"
+                else:
+                    price_score = _ocr(one("Screen.ShopCardPrice", roi), "Screen.ShopCardPrice", price)
+                    if price_score is not None:
+                        price_source = "Screen.ShopCardPrice"
             slots[i] = dict(slot=i, screenIndex=pos["screenIndex"], kind=kind, id=ident, price=price,
-                            sold=sold, source=source, score=score, priceScore=price_score)
+                            sold=sold, source=source, score=score, priceScore=price_score, priceSource=price_source)
+            if conflict:
+                slots[i].update(identityConflict=conflict, positionKind=pos.get("kind"))
         if type(seconds) is not int or not 0 <= seconds <= 215:
             seconds = None
         timer = _ocr(frame.results.get("Screen.PrepSeconds"), "Screen.PrepSeconds", seconds)
