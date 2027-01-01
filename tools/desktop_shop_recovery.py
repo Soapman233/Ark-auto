@@ -987,7 +987,8 @@ class ShopRecovery:
         return super().io_freeze()
 
     def io_equip(self):
-        desktop_shop_window.dispatch(self, "equip")
+        if desktop_shop_window.dispatch(self, "equip"):
+            return  # Native Prep.Ready now owns the action and its receipt.
         return super().io_equip()
 
     def io_equip_board(self):

@@ -14,6 +14,7 @@ KIT = APP / ".runtime/ark-full/ArkHarness"
 sys.path.insert(0, str(APP/"tools"))
 from desktop_prep_link import PrepLink
 from desktop_shop_recovery import ShopRecovery
+import desktop_shop_window as window
 
 
 class Port:
@@ -99,6 +100,119 @@ def enter(worker, start=100, end=104):
 
 class Guarded(ShopRecovery, Worker):
     pass
+
+
+def proposal(opened=False):
+    w = Guarded(name="equip", reserve=67)
+    w._equip_ready_route = True
+    w.state._deadline = 170
+    w.state.band_id = "band_amiya"
+    w.action = 201
+    w.command.update(itemUid=3, targetUid=5)
+    w.row.pop("economyClock")
+    w.row.update(timeLeftSec=70, action="equip", actionId=w.action,
+                 alphaArk=dict(action=dict(kind="equip", item=3, target=5)))
+    w.model_state["self"].update(
+        board=[dict(uid=i+5, kind="chess", id="unit") for i in range(7)],
+        temp=[None]*4 + [dict(uid=3, kind="item", id="chess_item_4_15_e_b")], hand=[None]*10)
+    w.observed = deepcopy(w.model_state)
+    w.track.to_screen = lambda: w.model_state
+    if not opened:
+        w.facts["previous"] = "Prep.ShopNext"
+    window.remember_equip(w)
+    if opened:
+        enter(w, end=101)
+    w.state._deadline = 126
+    return w
+
+
+class EquipWindowTests(unittest.TestCase):
+    def test_native_edges_checked_before_install(self):
+        def node(label):
+            name = label.split(".")[1].lower()
+            following = "Prep.Exit" if name == "equip" else "Live.BattleWait"
+            return dict(enabled=True, inverse=False, repeat=1,
+                        next=[dict(name=following, anchor=False, jump_back=False)],
+                        action=dict(type="Custom", param=dict(custom_action="ArkLive", custom_action_param=[name])),
+                        recognition=dict(type="Custom", param=dict(custom_recognition="ArkLiveFact",
+                            custom_recognition_param=dict(command=[name, "g."+name]))))
+        resource = Mock()
+        resource.get_node_data.side_effect = node
+        resource.override_pipeline.return_value = True
+        self.assertTrue(window.install(resource))
+        resource.override_pipeline.assert_called_once_with({"Prep.Equip":{"next":["Prep.Ready","Prep.Exit"]}})
+        for change in (dict(repeat=2), dict(next=[]), dict(inverse=True), dict(action={}), dict(recognition={})):
+            resource.override_pipeline.reset_mock()
+            resource.get_node_data.side_effect = lambda k: dict(node(k), **change) if k == "Prep.Ready" else node(k)
+            self.assertFalse(window.install(resource))
+            resource.override_pipeline.assert_not_called()
+
+    def test_reroute_before_any_equipment_input(self):
+        from desktop_joint_audit import _clock_evidence
+        for opened in (False, True):
+            w = proposal(opened)
+            with patch.object(window,"perf_counter", return_value=102):
+                w.io_equip()
+                with self.assertRaises(RuntimeError):
+                    w.io_equip()
+            self.assertEqual(w.routes, [])
+            self.assertEqual(w.facts["command"], "ready")
+            w.clock.clear_pending.assert_called_once()
+            # The test port stores only the command. Supply the action metadata
+            # normally copied by DesktopLive.replace_command.
+            w.row.update(proposedActionId=201, proposedAction="equip", action="ready", actionId=None)
+            self.assertEqual(w.row["equipmentClock"]["afterSec"], 24)
+            self.assertTrue(window.valid_equipment_window(w.row, 90))
+            self.assertFalse(window.valid_equipment_window(dict(w.row, proposedActionId=200), 90))
+            for key, value in (("beforeSec", 66), ("afterSec", 23), ("rackSlot", 2), ("targetUid", 7),
+                               ("round", 8), ("commandId","wrong"), ("itemId","other"), ("reserveSec", 25)):
+                row = deepcopy(w.row)
+                row["equipmentClock"][key] = value
+                self.assertFalse(window.valid_equipment_window(row, 90))
+            for missing in (False, True):
+                row = deepcopy(w.row)
+                if missing:
+                    row.pop("equipmentClock")
+                errors = set()
+                _clock_evidence([row], None, None, errors, True, 90)
+                self.assertEqual(errors, {"clockMismatch"} if missing else set())
+
+    def test_never_borrow_a_changed_or_expired_proposal(self):
+        for change in (lambda w:setattr(w,"_equip_ready_route",False),
+                       lambda w:setattr(w.state,"_deadline",107),
+                       lambda w:setattr(w.state,"band_id","other"),
+                       lambda w:setattr(w.state,"pending_equipment_reward",{}),
+                       lambda w:setattr(w,"_desktop_equip_offer",{}),
+                       lambda w:setattr(w,"_coupon_scan",{}),
+                       lambda w:setattr(w,"_ready_attempt",(2,7)),
+                       lambda w:setattr(w,"row",deepcopy(w.row)),
+                       lambda w:w.row.update(timeLeftSec=69),
+                       lambda w:w.row.update(reserveSec=66),
+                       lambda w:w.row["alphaArk"]["action"].update(target=6),
+                       lambda w:w.observed["self"].update(canReady=False),
+                       lambda w:w.observed["self"]["board"][1].update(uid=5),
+                       lambda w:w.model_state["self"]["temp"].reverse(),
+                       lambda w:w.command.update(replaceSlot=1),
+                       lambda w:w.state.dirty_areas.add("temp")):
+            w = proposal()
+            change(w)
+            with patch.object(window,"perf_counter",return_value=102), self.assertRaises(RuntimeError):
+                w.io_equip()
+            self.assertEqual(w.routes, [])
+            w.clock.clear_pending.assert_not_called()
+            self.assertNotIn("equipmentClock", w.row)
+
+    def test_time_remaining_and_reversed_clock(self):
+        for deadline, instant, success in ((170,102,True), (171,146,False)):
+            w = proposal()
+            w.state._deadline = deadline
+            with patch.object(window,"perf_counter",return_value=instant):
+                if success:
+                    w.io_equip()
+                else:
+                    self.assertRaises(RuntimeError, w.io_equip)
+            self.assertEqual(w.routes, ["equip"] if success else [])
+            self.assertNotIn("equipmentClock", w.row)
 
 
 class ShopWindowTests(unittest.TestCase):
@@ -289,6 +403,9 @@ def native(prior):
     os.chdir(KIT)
     sys.argv=sys.argv[:1]
     import numpy as np
+    if not prior:
+        from harness.adapters.alpha import EQUIP
+        assert EQUIP == window._EQUIP_ACTION
     from maa.define import LoggingLevelEnum
     from maa.resource import Resource
     from maa.tasker import Tasker

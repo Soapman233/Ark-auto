@@ -1,6 +1,6 @@
 """Audit the v0.4.0 Rust -> PyTorch interface on a local four-seat rollout.
 
-Pass a directory created by sh_env with SH_TOK=1, non-greedy policy,
+Pass a directory created by sh_env with SH_TOK=1, a known policy mode,
 no search, no trials and the same 0.4.0 weights for all seats. No game
 client, network, optimizer step or saved model is used.
 """
@@ -38,7 +38,7 @@ def read_verified(path):
     return data
 
 
-def collect(directory, games, seed, *, bonus_net=None):
+def collect(directory, games, seed, *, bonus_net=None, greedy=False):
     """Create fresh offline data with the local engine. Never replace a previous run."""
     require(1 <= games <= 128 and seed is not None and 0 <= seed <= 2**32-games, "Invalid count or seed")
     runtime = ROOT/".runtime"
@@ -59,7 +59,8 @@ def collect(directory, games, seed, *, bonus_net=None):
     require(engine.is_file(), "Build v0.4.0 sh_env first")
     env = {k:v for k,v in os.environ.items() if not k.upper().startswith(("SH_","ECON_","SP_","UPEVAL_"))}
     jobs = 1 if games <= 2 else 2
-    args = [str(engine),str(directory),"policy",str(games),str(seed),str(WEIGHTS),"0",str(jobs)]
+    require(type(greedy) is bool, "Expected a boolean policy mode")
+    args = [str(engine),str(directory),"policy",str(games),str(seed),str(WEIGHTS),str(int(greedy)),str(jobs)]
     directory.mkdir(parents=True,exist_ok=False)
     plan = dict(args=args,settings=settings,models=EXPECTED,engine=hashlib.sha256(engine.read_bytes()).hexdigest())
     (directory/"plan.json").write_text(json.dumps(plan,indent=2)+"\n",encoding="utf8")
@@ -162,11 +163,23 @@ def load_run(directory, np, target_band="band_bonus"):
     return run, ids, target
 
 
+def verify_choices(run, ids, np):
+    """Check every recorded choice against its own legal candidates, including ties."""
+    for step in ids:
+        scores = run.lg[run.koff[step]:run.koff[step+1]]
+        require(np.isfinite(scores).all() and run.a[step] == scores.argmax(),
+                "Non-greedy action in a greedy rollout")
+    return len(ids)
+
+
 def audit(directory, device):
     import numpy as np
     import torch
     net = reference_model(device, torch, np)
     run, ids, bonus = load_run(directory, np)
+    mode = json.loads((directory/"plan.json").read_bytes())["args"][6]
+    require(mode in ("0", "1"), "Unknown action selection mode")
+    greedy_steps = verify_choices(run, ids, np) if mode == "1" else 0
     variants = {"full":(), "noTeam":("tmu","tmf"), "noPool":("tp",),
                 "noLayoutOrSwap":("ly","lyk"), "noPoolLayoutSwap":("tp","ly","lyk")}
     diffs = {k:dict(all=0,bonus=0) for k in variants}
@@ -211,7 +224,8 @@ def audit(directory, device):
     loss.backward()
     norm = float(torch.nn.utils.clip_grad_norm_(head, float("inf"), error_if_nonfinite=True))
     passed = bool(np.isfinite(errors).all() and max(errors) < .002 and diffs["full"]["all"] == 0 and norm > 0)
-    return dict(passed=passed, matches=len(run.games)//4, seats=len(run.games), steps=run.N, candidates=run.K,
+    return dict(passed=passed, greedy=mode == "1", greedySteps=greedy_steps,
+                matches=len(run.games)//4, seats=len(run.games), steps=run.N, candidates=run.K,
                 decisions=len(ids), bonusDecisions=int(bonus[ids].sum()), scored=int(run.kc[ids].sum()),
                 layoutSteps=int((run.ct[run.koff[ids]] == 14).sum()), swapSteps=int((run.ct[run.koff[ids]] == 15).sum()),
                 maxAbs=dict(zip(("score","logp","value"),errors.tolist())), top1Changes=diffs, mismatches=examples,
@@ -226,11 +240,12 @@ if __name__ == "__main__":
     parser.add_argument("--device", choices=("cpu","cuda"), default="cpu")
     parser.add_argument("--collect", type=int, metavar="GAMES", help="Generate samples in a new folder")
     parser.add_argument("--seed", type=int)
+    parser.add_argument("--greedy", action="store_true", help="Collect top-scoring decisions for evaluation only")
     args = parser.parse_args()
     if args.collect is not None:
-        collect(args.directory.resolve(),args.collect,args.seed)
-    elif args.seed is not None:
-        parser.error("--seed needs --collect")
+        collect(args.directory.resolve(),args.collect,args.seed,greedy=args.greedy)
+    elif args.seed is not None or args.greedy:
+        parser.error("--seed and --greedy need --collect")
     report = audit(args.directory.resolve(),args.device)
     print(json.dumps(report,allow_nan=False,indent=2))
     raise SystemExit(0 if report["passed"] else 1)

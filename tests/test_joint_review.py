@@ -172,185 +172,104 @@ class JointReview(unittest.TestCase):
                 patch.object(sys.modules[__name__], "NAMES", names):
             self.check_current_review("v0.8.3")
 
-    def test_084_current_series(self):
+    def _check_shared_suffix(self, version):
         names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
         with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
                 patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.8.4")
+            self.check_current_review(version)
+
+    def test_084_current_series(self):
+        self._check_shared_suffix("v0.8.4")
 
     def test_085_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.8.5")
+        self._check_shared_suffix("v0.8.5")
 
     def test_096_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.9.6")
+        self._check_shared_suffix("v0.9.6")
+
+    def test_114_current_series(self):
+        self._check_shared_suffix("v0.11.4")
 
     def test_113_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.11.3")
+        self._check_shared_suffix("v0.11.3")
 
     def test_112_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.11.2")
+        self._check_shared_suffix("v0.11.2")
 
     def test_111_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.11.1")
+        self._check_shared_suffix("v0.11.1")
 
     def test_110_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.11.0")
+        self._check_shared_suffix("v0.11.0")
 
     def test_109_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.10.9")
+        self._check_shared_suffix("v0.10.9")
 
     def test_108_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.10.8")
+        self._check_shared_suffix("v0.10.8")
 
     def test_107_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.10.7")
+        self._check_shared_suffix("v0.10.7")
 
     def test_106_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.10.6")
+        self._check_shared_suffix("v0.10.6")
 
     def test_105_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.10.5")
+        self._check_shared_suffix("v0.10.5")
 
     def test_104_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.10.4")
+        self._check_shared_suffix("v0.10.4")
 
     def test_103_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.10.3")
+        self._check_shared_suffix("v0.10.3")
 
     def test_102_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.10.2")
+        self._check_shared_suffix("v0.10.2")
 
     def test_101_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.10.1")
+        self._check_shared_suffix("v0.10.1")
 
     def test_100_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.10.0")
+        self._check_shared_suffix("v0.10.0")
 
     def test_099_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.9.9")
+        self._check_shared_suffix("v0.9.9")
 
     def test_098_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.9.8")
+        self._check_shared_suffix("v0.9.8")
 
     def test_097_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.9.7")
+        self._check_shared_suffix("v0.9.7")
 
     def test_095_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.9.5")
+        self._check_shared_suffix("v0.9.5")
 
     def test_094_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.9.4")
+        self._check_shared_suffix("v0.9.4")
 
     def test_093_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.9.3")
+        self._check_shared_suffix("v0.9.3")
 
     def test_092_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.9.2")
+        self._check_shared_suffix("v0.9.2")
 
     def test_091_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.9.1")
+        self._check_shared_suffix("v0.9.1")
 
     def test_090_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.9.0")
+        self._check_shared_suffix("v0.9.0")
 
     def test_089_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.8.9")
+        self._check_shared_suffix("v0.8.9")
 
     def test_088_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.8.8")
+        self._check_shared_suffix("v0.8.8")
 
     def test_087_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.8.7")
+        self._check_shared_suffix("v0.8.7")
 
     def test_086_current_series(self):
-        names = [NAMES[0], NAMES[1][:-6] + NAMES[0][-6:], NAMES[2]]
-        with patch("desktop_joint_audit._briefing_pool", fixture.synthetic_briefing_pool), \
-                patch.object(sys.modules[__name__], "NAMES", names):
-            self.check_current_review("v0.8.6")
+        self._check_shared_suffix("v0.8.6")
 
     def test_085_tactic_submit_and_terminal_bounds(self):
         from datetime import datetime, timezone

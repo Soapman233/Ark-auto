@@ -39,7 +39,7 @@ def export(teacher, student, spec, dest):
     return sha256(masked).hexdigest()
 
 
-def simulate(directory, pilot, seed, games):
+def simulate(directory, pilot, seed, games, *, greedy=False):
     require(1 <= games <= 128 and 0 <= seed <= 2**32-games, "Invalid simulation range")
     report = json.loads((pilot/"report.json").read_bytes())
     excluded = {s for batch in [*report["train"], report["test"]] for s in batch["seeds"]}
@@ -51,10 +51,11 @@ def simulate(directory, pilot, seed, games):
             and report["student"] == sha256(student).hexdigest() and teacher != student, "Wrong pilot")
     directory.mkdir(parents=True, exist_ok=False)
     models = {k:export(teacher, raw, spec, directory/k) for k,raw in (("base",teacher), ("candidate",student))}
-    plan = dict(seed=seed, games=games, models=models, student=report["student"], teacher=report["teacher"])
+    plan = dict(seed=seed, games=games, models=models, student=report["student"], teacher=report["teacher"],
+                greedy=greedy)
     (directory/"pair.json").write_text(json.dumps(plan, indent=2)+"\n", encoding="utf8")
     for key in models:
-        reference.collect(directory/(key+"-run"), games, seed, bonus_net=directory/key)
+        reference.collect(directory/(key+"-run"), games, seed, bonus_net=directory/key, greedy=greedy)
 
 
 def evaluate(directory, device):
@@ -64,6 +65,8 @@ def evaluate(directory, device):
 
     ref = reference.reference_model(device, torch, np)
     plan = json.loads((directory/"pair.json").read_bytes())
+    greedy = plan.get("greedy", False)
+    require(type(greedy) is bool, "Invalid policy mode")
     expected = list(range(plan["seed"], plan["seed"]+plan["games"]))
     arms, checks = {}, {}
     config = None
@@ -73,6 +76,11 @@ def evaluate(directory, device):
         require(sha256(raw).hexdigest() == plan["models"][key], "Model changed")
         loc = directory/(key+"-run")
         settings = json.loads((loc/"plan.json").read_bytes())
+        require(settings["args"][2:7] == ["policy", str(plan["games"]), str(plan["seed"]),
+                                         str(reference.WEIGHTS), str(int(greedy))], "Wrong rollout configuration")
+        stats = json.loads((loc/"engine.log").read_bytes().splitlines()[-1])
+        require(stats["games"] == 4*plan["games"] and not stats["errors"] and not stats["gen"]["errors"]
+                and stats["gen"]["applied"] and not stats["gen"]["fallback"], "Incomplete match or layout fallback")
         require(settings["settings"].pop("ECON_COOP_NETS") == "band_bonus="+str(model), "Wrong seat")
         sig = (settings["settings"], settings["engine"], settings["args"][2:])
         require(config is None or config == sig, "Different rollout settings")
@@ -89,6 +97,7 @@ def evaluate(directory, device):
             offset += 4*n
         net.load_state_dict(state, strict=True)
         run, ids, bonus = reference.load_run(loc, np)
+        greedy_steps = reference.verify_choices(run, ids, np) if greedy else 0
         require(sorted(seed_rows(run.games)) == expected, "Unpaired match")
         worst, count = 0., 0
         with torch.no_grad():
@@ -101,7 +110,7 @@ def evaluate(directory, device):
                     require(np.isfinite(gap) and gap < .002, "Seat scores differ from rollout")
                     worst = max(worst, float(gap))
                     count += len(ci)
-        checks[key] = dict(decisions=count, bonus=int(bonus[ids].sum()), maxError=worst)
+        checks[key] = dict(decisions=count, bonus=int(bonus[ids].sum()), maxError=worst, greedySteps=greedy_steps)
         rows = arms[key] = {}
         for seed in expected:
             team = sorted((g for g in run.games if g["seed"] == seed), key=lambda g:g["real"]["coop"]["seat"])
@@ -126,7 +135,13 @@ def combine(reports):
     used, identity, pairs = set(), None, []
     for r in reports:
         p = r["plan"]
-        signature = (p["models"], p["teacher"], p["student"])
+        require(type(p.get("greedy", False)) is bool, "Invalid policy mode")
+        if p.get("greedy"):
+            for arm in ("base","candidate"):
+                check = r.get("checks", {}).get(arm, {})
+                require(type(check.get("decisions")) is int and check.get("greedySteps") == check["decisions"] > 0,
+                        "Greedy choices were not verified")
+        signature = (p["models"], p["teacher"], p["student"], p.get("greedy", False))
         require(identity is None or identity == signature, "Mixed policies")
         identity = signature
         expected = set(range(p["seed"], p["seed"]+p["games"]))
@@ -137,6 +152,9 @@ def combine(reports):
         for seed in sorted(expected):
             left, right = a[str(seed)], b[str(seed)]
             require(all(left[k] == right[k] for k in ("bands","bans")), "Different seat or ban")
+            for row in (left, right):
+                require(all(type(row[k]) is bool for k in ("win","hid","hcl"))
+                        and row["win"] >= row["hid"] >= row["hcl"], "Invalid team result")
             pairs.append((seed,left,right))
     n = len(pairs)
     require(n > 0, "Empty comparison")
@@ -154,20 +172,23 @@ def combine(reports):
                            difference=sum(diff)/n, gains=gains, losses=losses,
                            exactTwoSided=min(1., 2*tail / 2**m),
                            bootstrap95=[samples[249],samples[9749]] if m else None)
-    return dict(matches=n, student=identity[2], scores=scores)
+    return dict(matches=n, student=identity[2], greedy=identity[3], scores=scores)
 
 
 def full_reference(files, folders):
     """Replace the masked baseline with audited original four-seat rollouts."""
     from alpha040_distill import provenance
     require(len(files) == len(folders), "One full-information run per paired block required")
-    provenance(folders)
+    greedy = json.loads(files[0].read_bytes())["plan"].get("greedy", False)
+    provenance(folders, greedy=greedy)
     blocks = []
     for report, folder in zip(files, folders):
         block = json.loads(report.read_bytes())
         pilot = block["plan"]
         audit = json.loads(Path(str(folder)+".json").read_bytes())
-        require(audit["passed"] and audit["weights"] == pilot["teacher"]
+        require(audit["passed"] and audit.get("greedy", False) is greedy
+                and (not greedy or audit["greedySteps"] == audit["decisions"] > 0)
+                and audit["weights"] == pilot["teacher"]
                 and audit["matches"] == pilot["games"] and audit["optimizerSteps"] == 0,
                 "Expected a full teacher audit")
         base = json.loads((folder/"plan.json").read_bytes())
@@ -194,11 +215,14 @@ if __name__ == "__main__":
     parser.add_argument("--pilot", type=Path, help="Create new paired rollouts from this local pilot")
     parser.add_argument("--seed", type=int)
     parser.add_argument("--games", type=int)
+    parser.add_argument("--greedy", action="store_true", help="Use the top-scoring action on all four seats")
     parser.add_argument("--combine", type=Path, nargs="+", help="Combine the first JSON report with these reports")
     parser.add_argument("--full", type=Path, nargs="+", help="Full teacher folders with adjacent audit JSON files")
     parser.add_argument("--device", choices=("cpu","cuda"), default="cpu")
     args = parser.parse_args()
     dest = args.directory.resolve()
+    if args.greedy and not args.pilot:
+        parser.error("--greedy needs --pilot")
     if args.combine or args.full:
         if args.pilot or args.games is not None or args.seed is not None:
             parser.error("Combining reports cannot collect new games")
@@ -207,7 +231,7 @@ if __name__ == "__main__":
         print(json.dumps(stats, indent=2))
         sys.exit(0)
     if args.pilot and args.seed is not None and args.games is not None:
-        simulate(dest, args.pilot.resolve(), args.seed, args.games)
+        simulate(dest, args.pilot.resolve(), args.seed, args.games, greedy=args.greedy)
     elif args.pilot or args.seed is not None or args.games is not None:
         parser.error("--pilot, --seed and --games must be supplied together")
     result = evaluate(dest, args.device)

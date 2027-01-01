@@ -41,6 +41,14 @@ def _positive(n):
     return type(n) is int and n > 0
 
 
+def _pick_window(reward):
+    plan = reward.coupon
+    if plan:
+        minimum = 10 if plan.total == 2 and not plan.picks else 7
+        if not reward.deadline - perf_counter() > minimum:
+            raise RuntimeError("促销券选取余时不足，本次未提交，请核对奖励页并及时就绪")
+
+
 def _matches(record, expected):
     return isinstance(record, dict) and all(
         type(record.get(k)) is type(v) and record[k] == v for k, v in expected.items())
@@ -61,7 +69,8 @@ def _bound(live, reward, identity, *, sent=False):
              and source["piece"].kind == "item" and target and target["area"] in ("hand", "board")
              and target["piece"].kind == "chess" and target["piece"].id == reward.target_id)
     reward.deadline = _joint_deadline(live, reward.deadline)
-    _require(reward.deadline - perf_counter() > 3)
+    if not reward.deadline - perf_counter() > 3:
+        raise RuntimeError("装备奖励余时不足，已暂停，请核对领取进度并及时就绪，勿重复领取")
 
 
 def remember(live, identity):
@@ -191,7 +200,7 @@ def submit(live, decision, consume_target, identity):
     check()
     plan = reward.coupon
     if plan:
-        _require(reward.deadline - perf_counter() > (10 if plan.total == 2 and not plan.picks else 7))
+        _pick_window(reward)
         projected = plan.prepare(live, page, expected, cid)
         chain = plan.chain
     else:
@@ -199,7 +208,7 @@ def submit(live, decision, consume_target, identity):
     with device_action(live.state, live.save, decision, areas):
         check()
         if plan:
-            _require(reward.deadline - perf_counter() > (10 if plan.total == 2 and not plan.picks else 7))
+            _pick_window(reward)
         live.state.check_prep_time(decision)
         receipt = pick_reward(live.tasker, live.reader, slot, expected_id=expected["id"],
                               expected_round=expected["round"], kind=kind)

@@ -7,6 +7,7 @@ import argparse
 import copy
 from hashlib import sha256
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -29,7 +30,7 @@ def seed_rows(games):
     return seats
 
 
-def provenance(directories):
+def provenance(directories, *, greedy=False):
     groups, used = [], set()
     common = None
     for directory in directories:
@@ -38,7 +39,7 @@ def provenance(directories):
         # Python sources separately, before importing the reference network.
         require("ECON_COOP_NETS" not in plan["settings"]
                 and all(plan["models"].get(k) == v for k,v in reference.EXPECTED.items()
-                    if not k.endswith(".py")) and plan["args"][6] == "0"
+                    if not k.endswith(".py")) and plan["args"][6] == str(int(greedy))
                 and Path(plan["args"][5]).name == reference.WEIGHTS.name, "Wrong teacher")
         signature = (plan["engine"], plan["settings"])
         require(common is None or common == signature, "Different engine or settings")
@@ -67,7 +68,32 @@ def missing(data):
     return {k:v for k,v in data.items() if k not in ("tmu","tmf")}
 
 
-def experiment(train, test, output, device):
+def team_advantages(games):
+    """One shared, terminal return per match. Never feed outcome labels to the actor."""
+    teams = {}
+    for game in games:
+        real = game["real"]
+        seat = real["coop"]["seat"]
+        values = tuple(real[k] for k in ("win", "hid", "hcl"))
+        team = teams.setdefault(game["seed"], {})
+        require(type(seat) is int and 0 <= seat < 4 and seat not in team
+                and all(type(v) is bool for v in values) and values[0] >= values[1] >= values[2],
+                "Invalid team result")
+        team[seat] = values
+    scores = {}
+    for seed, team in teams.items():
+        require(len(team) == 4 and len(set(team.values())) == 1, "Missing or inconsistent seats")
+        win, entry, clear = team[0]
+        scores[seed] = .4 * win + .1 * entry + .5 * clear
+    n = len(scores)
+    require(n > 1 and len(set(scores.values())) > 1, "No team return signal")
+    mean = sum(scores.values()) / n
+    scale = max(.2, math.sqrt(sum((r-mean)**2 for r in scores.values()) / n))
+    # Leave the current episode out of its own baseline.
+    return {seed:max(-3., min(3., (r-mean)*n/(n-1)/scale)) for seed, r in scores.items()}
+
+
+def experiment(train, test, output, device, *, team_ppo=False):
     sources = provenance([*train, test])
     require(not output.exists(), "Use a new directory for each run")
     import numpy as np
@@ -110,14 +136,41 @@ def experiment(train, test, output, device):
         return kl, scores.argmax(1)
 
     runs = [load(folder) for folder in train]
+    rl = None
+    if team_ppo:
+        games = [g for run, _ in runs for g in run.games]
+        advantages = team_advantages(games)
+        # Within an episode a long preparation sequence must not outvote
+        # the whole return of a shorter one. Use the same scaling per batch.
+        mean_steps = sum(len(ids) for _,ids in runs) / len(advantages)
+        for run, ids in runs:
+            run.advantage = np.zeros(run.N, np.float32)
+            for seed, (start, end) in seed_rows(run.games).items():
+                n = int((run.kc[start:end] > 1).sum())
+                require(n > 0, "No on-policy decisions")
+                run.advantage[start:end] = advantages[seed] * mean_steps / n
+        rl = dict(episodes=len(advantages), reward=dict(win=.4, hid=.1, hcl=.5), clip=.15,
+                  coefficient=.1, negative=sum(v < 0 for v in advantages.values()))
     losses = []
     for _ in range(EPOCHS):
         batches = [(run, ix) for run, ids in runs
                    for ix in np.array_split(rng.permutation(ids), (len(ids)+BATCH-1)//BATCH)]
         for j in rng.permutation(len(batches)):
-            data, target, _ = encode(*batches[j])
-            loss = (divergence(student, missing(data), target)[0].mean()
-                    + divergence(student, data, target)[0].mean()) * .5
+            run, ix = batches[j]
+            data, target, _ = encode(run, ix)
+            masked = divergence(student, missing(data), target)[0].mean()
+            full, _ = student(data)
+            logp = full.log_softmax(1)
+            loss = (masked + F.kl_div(logp, target, reduction="none").sum(1).mean()) * .5
+            if rl:
+                # The Rust actions were sampled with teammate data present.
+                # Only that view can supply the on-policy probability ratio.
+                a = torch.as_tensor(run.a[ix], device=device, dtype=torch.long)
+                old = torch.as_tensor(run.logp[ix], device=device)
+                ratio = (logp.gather(1, a[:,None])[:,0] - old).exp()
+                advantage = torch.as_tensor(run.advantage[ix], device=device)
+                clipped = ratio.clamp(1-rl["clip"], 1+rl["clip"])
+                loss = loss - rl["coefficient"] * torch.minimum(ratio*advantage, clipped*advantage).mean()
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(head, 1, error_if_nonfinite=True)
@@ -164,7 +217,7 @@ def experiment(train, test, output, device):
                 torchVersion=str(torch.__version__), train=sources[:-1], test=sources[-1], seed=SEED,
                 trainDecisions=sum(len(rows) for _,rows in runs), parameters=size, epochs=EPOCHS, lr=LR,
                 maxBatch=BATCH, updates=len(losses), meanTrainLoss=sum(losses)/len(losses),
-                student=digest, teacher=reference.EXPECTED[reference.WEIGHTS.name],
+                student=digest, teacher=reference.EXPECTED[reference.WEIGHTS.name], teamPpo=rl,
                 matchesImproved=sum(r["newKL"] < r["oldKL"] for r in by_match), total=total, byMatch=by_match)
 
 
@@ -174,7 +227,8 @@ if __name__ == "__main__":
     parser.add_argument("--train", type=Path, required=True, nargs="+")
     parser.add_argument("--test", type=Path, required=True)
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--team-ppo", action="store_true", help="Also optimize paired four-seat terminal rewards")
     args = parser.parse_args()
-    result = experiment(args.train, args.test, args.output, args.device)
+    result = experiment(args.train, args.test, args.output, args.device, team_ppo=args.team_ppo)
     (args.output/"report.json").write_text(json.dumps(result, indent=2, allow_nan=False)+"\n", encoding="utf8")
     print(json.dumps(result["total"], allow_nan=False))

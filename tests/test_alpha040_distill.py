@@ -11,6 +11,35 @@ from alpha040_pair import combine, export
 
 
 class DistillTests(unittest.TestCase):
+    def test_team_credit_needs_independent_episodes_and_consistent_votes(self):
+        def rows(seed, win, hidden, cleared):
+            return [dict(seed=seed, real=dict(win=win, hid=hidden, hcl=cleared, coop=dict(seat=i)))
+                    for i in range(4)]
+        won = rows(1, True, True, True)
+        lost = rows(2, True, True, False)
+        main = rows(3, False, False, False)
+        result = pilot.team_advantages(won + lost + main)
+        self.assertEqual(len(result), 3)
+        self.assertGreater(result[1], result[2])
+        self.assertGreater(result[2], result[3])
+        for bad in (won + won, won + lost[:3], won + rows(4, True, True, True),
+                    won + rows(5, False, True, True), won + rows(6, True, True, 1)):
+            self.assertRaises(ValueError, pilot.team_advantages, bad)
+        lost[1]["real"]["hcl"] = True
+        self.assertRaises(ValueError, pilot.team_advantages, won + lost)
+
+    def test_greedy_audit_needs_verified_steps_and_separate_reports(self):
+        row = dict(bands=[], bans=[], win=True, hid=True, hcl=False)
+        a = dict(plan=dict(games=1, seed=51, teacher="t", student="s", models={}, greedy=True),
+                 byMatch=dict(base={"51":row}, candidate={"51":row}))
+        self.assertRaisesRegex(ValueError, "not verified", combine, [a])
+        a["checks"] = {k:dict(greedySteps=12, decisions=12) for k in ("base","candidate")}
+        self.assertTrue(combine([a])["greedy"])
+        other = dict(a, plan=dict(a["plan"], seed=52, greedy=False))
+        self.assertRaisesRegex(ValueError, "Mixed policies", combine, [a, other])
+        a["byMatch"]["candidate"]["51"] = dict(row, hid=False, hcl=True)
+        self.assertRaisesRegex(ValueError, "Invalid team", combine, [a])
+
     def test_matched_games_count_once_across_blocks(self):
         left = dict(bands=[], bans=[], win=True, hid=True, hcl=False)
         right = dict(left, hcl=True)
@@ -44,6 +73,15 @@ class DistillTests(unittest.TestCase):
             for name, obj in (("games.json", dict(games=games)), ("engine.log", status), ("plan.json", plan)):
                 (folder/name).write_text(json.dumps(obj), encoding="utf8")
             self.assertEqual(pilot.provenance([folder])[0]["seeds"], [50])
+            with self.assertRaisesRegex(ValueError, "Wrong teacher"):
+                pilot.provenance([folder], greedy=True)
+            plan["args"][6] = "1"
+            (folder/"plan.json").write_text(json.dumps(plan), encoding="utf8")
+            self.assertEqual(pilot.provenance([folder], greedy=True)[0]["seeds"], [50])
+            with self.assertRaisesRegex(ValueError, "Wrong teacher"):
+                pilot.provenance([folder])
+            plan["args"][6] = "0"
+            (folder/"plan.json").write_text(json.dumps(plan), encoding="utf8")
             with self.assertRaisesRegex(ValueError, "distinct matches"):
                 pilot.provenance([folder, folder])
             plan["args"][4] = "49"

@@ -1,19 +1,169 @@
-"""Reprice the remaining preparation window when a board move hid the shop.
+"""Recheck optional preparation commands before starting an input.
 
-Prep.OpenForCommand is the last data-only routing point before Prep.Dispatch.
-It may still choose Prep.Ready without starting a transaction. Never issue a
-click here. Both normal Ready reads, the real input and its receipt are required.
+Reopening the shop and entering the equipment branch may consume the
+reserve. Never issue a click here. Both normal Ready reads, the real
+input and its receipt are required.
 """
 from copy import deepcopy
+from dataclasses import dataclass
 from math import isfinite
 from time import perf_counter
 
 OPTIONAL = frozenset(("buy", "refresh", "level", "freeze", "equip", "destroy",
                       "g.buy", "g.refresh", "g.levelUp", "g.freeze", "g.equip", "g.destroy"))
+EQUIP_CLOCK = "equip-clock"
+_EQUIP_ACTION = 201  # harness.adapters.alpha.EQUIP, also checked during offline log review
 
 
 def _number(n):
     return type(n) in (int, float) and isfinite(n) and n > 0
+
+
+def install(resource):
+    """Allow an unstarted Equip to return to the native Ready branch."""
+    for op, following in (("equip", "Prep.Exit"), ("ready", "Live.BattleWait")):
+        node = resource.get_node_data("Prep." + op.title()) or {}
+        action, recog = node.get("action") or {}, node.get("recognition") or {}
+        call, test = action.get("param") or {}, recog.get("param") or {}
+        if (node.get("enabled") is not True or node.get("inverse") is not False
+                or node.get("repeat") != 1 or node.get("on_error")
+                or node.get("next") != [dict(name=following, anchor=False, jump_back=False)]
+                or action.get("type") != "Custom" or call.get("custom_action") != "ArkLive"
+                or call.get("custom_action_param") != [op] or recog.get("type") != "Custom"
+                or test.get("custom_recognition") != "ArkLiveFact"
+                or test.get("custom_recognition_param") != dict(command=[op, "g."+op])):
+            return False
+    # No new input node. Successful equipment use still exits. Only a
+    # rewritten command matches Prep.Ready and continues into BattleWait.
+    return resource.override_pipeline({"Prep.Equip": {"next": ["Prep.Ready", "Prep.Exit"]}})
+
+
+def _binding(command, own):
+    """Resolve two distinct UIDs without guessing either slot."""
+    item, target = command.get("itemUid"), command.get("targetUid")
+    if (not all(type(uid) is int and uid > 0 for uid in (item, target)) or item == target
+            or command != dict(name="equip", itemUid=item, targetUid=target)):
+        return None
+    slots = {}
+    for area in ("temp", "board", "hand"):
+        pieces = own.get(area)
+        if not isinstance(pieces, list):
+            return None
+        for index, piece in enumerate(pieces):
+            if not isinstance(piece, dict) or piece.get("uid") not in (item, target):
+                continue
+            uid, ident = piece["uid"], piece.get("id")
+            if (type(uid) is not int or uid in slots or not isinstance(ident, str) or not ident
+                    or (uid == item and (area != "temp" or index >= 5 or piece.get("kind") != "item"))
+                    or (uid == target and (area == "temp" or piece.get("kind") != "chess"))):
+                return None
+            slots[uid] = (ident, area, index)
+    if len(slots) == 2:
+        return dict(itemUid=item, itemId=slots[item][0], rackSlot=slots[item][2],
+                    targetUid=target, targetId=slots[target][0], targetArea=slots[target][1])
+
+
+def _proposal(live):
+    row = live.row
+    binding = _binding(live.command, row["state"]["self"])
+    if (not binding or row.get("decisionSource") or "proposedCommand" in row
+            or row.get("action") != "equip" or type(row.get("actionId")) is not int
+            or row["actionId"] != _EQUIP_ACTION
+            or (row.get("alphaArk") or {}).get("action") != dict(
+                kind="equip", item=binding["itemUid"], target=binding["targetUid"])
+            or any(_binding(live.command, view["self"]) != binding for view in
+                   (live.observed, live.model_state, live.track.to_screen()))):
+        return None
+    return binding
+
+
+@dataclass(frozen=True)
+class _EquipBudget:
+    row: dict
+    state: object
+    track: object
+    clock: object
+    deadline: float
+    key: tuple
+    binding: dict
+    before: float
+    reserve: float
+    band: str
+
+
+def remember_equip(live):
+    """Bind just this prediction. A changed transaction cannot borrow its budget."""
+    live._equip_budget = None
+    if (getattr(live, "_equip_ready_route", False) is not True or live.command.get("name") != "equip"
+            or live.row.get("decision") != "prep" or live.clock is None
+            or "handGuard" in live.row or "economyClock" in live.row):
+        return
+    binding = _proposal(live)
+    if binding:
+        live._equip_budget = _EquipBudget(
+            live.row, live.state, live.track, live.clock, live.prep_deadline(),
+            _session(live, opening=False), binding, live.row.get("timeLeftSec"),
+            live.row.get("reserveSec"), live.state.band_id)
+
+
+def _late_equip(live, key, deadline, left):
+    token = getattr(live, "_equip_budget", None)
+    live._equip_budget = None
+    row = live.row
+    if (not token or live._equip_ready_route is not True or token.row is not row
+            or token.state is not live.state or token.track is not live.track or token.clock is not live.clock
+            or not _number(token.deadline) or deadline > token.deadline or token.key != key
+            or token.before != row["timeLeftSec"] or token.reserve != row["reserveSec"]
+            or not token.band or token.band != live.state.band_id
+            or not 5 < left <= token.reserve < token.before <= key[0][3] or live.state.round in (14, 15)
+            or any(k in row for k in ("equipmentClock", "handGuard", "economyClock"))
+            or token.binding != _proposal(live)
+            or any(getattr(live, k, None) is not None for k in ("_coupon_scan", "_desktop_equip_offer"))
+            or not _ready_allowed(live)):
+        return False
+    live.guard.check()
+    live.clock.clear_pending()
+    row["equipmentClock"] = dict(token.binding, beforeSec=row["timeLeftSec"], afterSec=round(left, 3),
+                                 reserveSec=row["reserveSec"], commandId=row["commandId"], round=row["round"])
+    row["timeLeftSec"] = round(left, 3)
+    live.replace_command(EQUIP_CLOCK, {"name": "ready"}, None, "ready")
+    return True
+
+
+def valid_equipment_window(row, limit):
+    """Reconstruct the skipped equipment command separately from the Ready receipt."""
+    from desktop_clock import PrepClock
+    try:
+        proof, command = row["equipmentClock"], row["proposedCommand"]
+        before, left, reserve = proof["beforeSec"], row["timeLeftSec"], row["reserveSec"]
+        state = row["state"]
+        own = state["self"]
+        binding = _binding(command, own)
+        if (not binding or row.get("decisionSource") != EQUIP_CLOCK or row.get("decision") != "prep"
+                or row["command"] != {"name": "ready"} or row["action"] != "ready"
+                or row["actionId"] is not None or row["proposedAction"] != "equip"
+                or type(row["proposedActionId"]) is not int or row["proposedActionId"] != _EQUIP_ACTION
+                or own["canReady"] is not True
+                or type(own["deployCount"]) is not int or own["deployCount"] <= 0
+                or type(row["round"]) is not int or not 1 <= row["round"] <= 13
+                or row["round"] != state["match"]["round"] or not row["commandId"]
+                or row["alphaArk"]["action"] != dict(kind="equip", item=binding["itemUid"], target=binding["targetUid"])
+                or any(k in row for k in ("handGuard", "economyClock", "rackGuard"))
+                or not all(_number(v) for v in (before, left, reserve))
+                or not 5 <= left <= reserve < before <= (limit or 215)
+                or reserve < PrepClock().reserve(command, before, rnd=row["round"], boss=False, view=state)):
+            return False
+        expected = dict(binding, beforeSec=before, afterSec=left, reserveSec=reserve,
+                        commandId=row["commandId"], round=row["round"])
+        if proof != expected or any(type(proof[k]) is not type(v) for k, v in expected.items()):
+            return False
+        if "shopOpenClock" in row:
+            # The shop was still affordable immediately after opening.
+            original = dict(row, command=command, timeLeftSec=before, decisionSource=None)
+            return valid_window(original, limit) and left <= row["shopOpenClock"]["afterSec"]
+        return True
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        return False
 
 
 def valid_window(row, limit):
@@ -121,7 +271,11 @@ def dispatch(live, operation):
     # a separate budget. Never turn that exception into a last-second click.
     empty = (live.track.deployed_chess_count() == 0 and
              all((v.get("self") or {}).get("deployCount") == 0 for v in (live.observed,live.model_state)))
-    if not 5 < left <= min(key[0][3], budget + .006) or left <= reserve and not empty:
+    if not 5 < left <= min(key[0][3], budget + .006):
+        raise RuntimeError("商店分派时整备余量不足或计时失效，未执行交易，请手动接管")
+    if left <= reserve and not empty:
+        if operation == cmd == "equip" and _late_equip(live, key, deadline, left):
+            return True
         raise RuntimeError("商店分派时整备余量不足或计时失效，未执行交易，请手动接管")
 
 

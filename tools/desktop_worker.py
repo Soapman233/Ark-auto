@@ -39,6 +39,7 @@ import desktop_squad
 import desktop_final_guard
 import desktop_reverse
 import desktop_shop_debit
+import desktop_shop_window
 import desktop_rack_layout
 from desktop_probe import find_adb, local_token
 from desktop_core_guard import protect_core, observe_core_guard
@@ -268,7 +269,7 @@ class Report:
                 and row["commandId"] not in self.protected_ids):
             self.protected_ids.add(row["commandId"])
             self.doc["protected"] = self.doc.get("protected", 0) + 1
-        if row.get("decisionSource") in ("clock", "scan-clock", hand_guard.SOURCE) and kind == "prep":
+        if row.get("decisionSource") in ("clock", "scan-clock", hand_guard.SOURCE, desktop_shop_window.EQUIP_CLOCK) and kind == "prep":
             guarded = row.get("handGuard")
             if not guarded or guarded.get("status") == "confirmed":
                 self.doc["earlyReady"] = self.doc.get("earlyReady", 0) + 1
@@ -312,6 +313,8 @@ class Report:
                 receipt = result.get("ready") or result
                 message = ("朝向冲突，已保留阵容并就绪" if receipt.get("submitted") is True
                            and receipt.get("startedRound") == row.get("round") else "朝向冲突，未核实就绪，请检查游戏画面")
+            elif row.get("decisionSource") == desktop_shop_window.EQUIP_CLOCK:
+                message = "整备时间缩短，已跳过装备，优先就绪"
             elif row.get("decisionSource") in ("clock", "scan-clock", hand_guard.SOURCE):
                 message = "整备倒计时，优先就绪"
                 if row.get("handGuard"):
@@ -672,6 +675,8 @@ class DesktopLive(PrepLink):
             import desktop_joint
             import desktop_read_timing
             self.report.doc["scanBudget"] = desktop_joint.install(self.tasker.screen_recognizers.resource)
+            self._equip_ready_route = desktop_shop_window.install(self.tasker.screen_recognizers.resource)
+            self.report.doc["equipmentReadyRoute"] = self._equip_ready_route
             desktop_read_timing.install(self)
             import desktop_text
             self.report.doc.update(desktop_text.warm_joint(self.tasker, pc=self.guard.pc))
@@ -1148,6 +1153,7 @@ class DesktopLive(PrepLink):
         if not self._defer_core_guard:
             protect_core(self)
         self.guard.check()
+        desktop_shop_window.remember_equip(self)
 
     def _desktop_decide(self):
         if getattr(self, "_coupon_scan", None) is not None:

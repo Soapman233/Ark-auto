@@ -203,7 +203,10 @@ class CouponTests(unittest.TestCase):
                 self.live.state._deadline=perf_counter()+6
             if kind=="wrong":
                 self.fx.pick.return_value["id"]="4"
-            self.assertRaises(RuntimeError,self.submit)
+            if kind == "late":
+                self.assertRaisesRegex(RuntimeError, "促销券选取余时不足，本次未提交", self.submit)
+            else:
+                self.assertRaises(RuntimeError,self.submit)
             self.assertEqual(self.fx.pick.call_count,2 if kind=="wrong" else 1)
             self.assertEqual(self.live.track.temp[4].id,coupon.ELITE)
             self.assertEqual(len(self.rows),1)

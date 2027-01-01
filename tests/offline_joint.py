@@ -68,7 +68,7 @@ SUITES = {
     "wait_clock": ["WaitClockTests"],
     "core_carry": ["CarryTests"],
     "shop_folded": ["TestFoldedShop"],
-    "shop_window": ["ShopWindowTests"],
+    "shop_window": ["ShopWindowTests", "EquipWindowTests"],
     "shop_gate": ["ShopGateTests"],
     "supply_capture": ["CaptureTests", "HandoffTests"],
     "supply_route": ["SupplyRouteTests"],

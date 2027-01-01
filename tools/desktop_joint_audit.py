@@ -26,7 +26,7 @@ import desktop_hand_guard as hand_guard
 import desktop_first_field
 from desktop_resolution import has_draft
 from desktop_joint import scan_window
-from desktop_shop_window import valid_window
+from desktop_shop_window import EQUIP_CLOCK, valid_equipment_window, valid_window
 
 
 MODES = {"mode_multi_" + key for key in ("funny", "normal", "hard", "abyss")}
@@ -1452,6 +1452,8 @@ def _candidate_evidence(row):
         if (row.get("proposedCommand") != expected or type(row.get("proposedActionId")) is not int
                 or row["proposedActionId"] != code or row.get("proposedAction") != proposed_name):
             return False
+        if source == EQUIP_CLOCK:
+            return valid_equipment_window(row, None)
         if source in ("clock", hand_guard.SOURCE):
             return command == {"name": "ready"}
         if source == "rack-guard":
@@ -2235,7 +2237,11 @@ def _clock_evidence(rows, ready_start, before, errors, require_budget, limit, *,
     sales = _sale_times(rows, gestures) if timed else {}
     previous = None
     for row in rows:
-        if "shopOpenClock" in row and not valid_window(row, limit):
+        if "equipmentClock" in row or row.get("decisionSource") == EQUIP_CLOCK:
+            if (not valid_equipment_window(row, limit)
+                    or last is not None and row["equipmentClock"]["beforeSec"] > last + .01):
+                errors.add("clockMismatch")
+        elif "shopOpenClock" in row and not valid_window(row, limit):
             errors.add("clockMismatch")
         if row.get("decision") == "prep start" and limit and epoch(row.get("t")):
             end = row["t"] + limit
@@ -3295,7 +3301,7 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
     if ((require_candidates or changes) and
             (type(status.get("candidateChanges")) is not int or status["candidateChanges"] != changes)):
         errors.add("candidateCount")
-    early_ready = sum(r.get("decision") == "prep" and r.get("decisionSource") in ("clock", "scan-clock", hand_guard.SOURCE)
+    early_ready = sum(r.get("decision") == "prep" and r.get("decisionSource") in ("clock", "scan-clock", hand_guard.SOURCE, EQUIP_CLOCK)
                       and ("handGuard" not in r or obj(r["handGuard"]).get("status") == "confirmed") for r in rows)
     openings = sum("openingGuard" in obj(row.get("alphaArk")) for row in rows)
     for key, count in (("earlyReady", early_ready), ("recoveries", counts["prep recovery"]), ("openingMoves", openings)):
