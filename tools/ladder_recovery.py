@@ -26,6 +26,10 @@ class _BuyWindowClosed(_NoPurchaseInput):
     """A paid order lost its dispatch budget before the first press."""
 
 
+class _OperatorNameUnverified(_NoPurchaseInput):
+    """The current card name did not corroborate the paid operator."""
+
+
 def _capacity_stop(job, order):
     return _passive_stop(job, order, "_operator_full", "Desktop.OperatorFull")
 
@@ -166,6 +170,8 @@ def _recover(live, error, guard):
         result["operatorFull"] = True
     if isinstance(error, _BuyWindowClosed):
         result["buyWindowClosed"] = True
+    if isinstance(error, _OperatorNameUnverified):
+        result["operatorNameUnverified"] = True
     live.log({"decision": "prep recovery", "round": rnd, "screen": "preparation", "result": result})
     return True
 
@@ -190,6 +196,8 @@ def _install(bridge, shop, guard, *, pc=False):
                          "Scene.ConfirmPurchase": {"enabled": False}},)
         job = task(tasker, name, *args, **kwargs)
         if order is not None:
+            if _passive_stop(job, order, "_name_blocked", "Desktop.OperatorNameUnverified"):
+                raise _OperatorNameUnverified("干员姓名未核实，未点击购买")
             if _passive_stop(job, order, "_buy_window_closed", "Desktop.BuyWindowClosed"):
                 raise _BuyWindowClosed("选卡前的时限或订单已变化，未点击购买")
             if _capacity_stop(job, order):

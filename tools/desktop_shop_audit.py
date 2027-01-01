@@ -24,7 +24,7 @@ _ACTION = {"prep", "prep recovery", "recruitment reward", "holdings refresh", "p
 _PURCHASE = {"Shop.Buy", "Scene.ShopChoice", "Shop.BuySlot", "Shop.BuyPopup", "Shop.Submitted",
              "Scene.ReopenPurchase", "Scene.ConfirmPurchase", "__ScenePrivate.Shop.OpenSlot",
              "Shop.ConfirmationUnavailable", "Desktop.ShopBlocked", "Desktop.OperatorFull", "Observe.UnexpectedScreen",
-             "Reward.Submit", "Prep.Buy", "Desktop.BuyWindowClosed"}
+             "Reward.Submit", "Prep.Buy", "Desktop.BuyWindowClosed", "Desktop.OperatorNameUnverified"}
 _ROUTE = ("Live.Step", "Live.Snapshot", "Prep.Entry", "Prep.Read", "Prep.State")
 _TRACK = _PURCHASE | set(_ROUTE) | set(_AREAS.values()) | {
     "Prep.Dispatch", "Prep.Decide", "Reward.Encode", "Holdings.Start", "Holdings.Done", "Battle.ClickReady"}
@@ -130,6 +130,9 @@ def _failed(events, row, device):
     blocked = "shopBlocked" in result
     capacity = "operatorFull" in result
     closed = "buyWindowClosed" in result
+    name = "operatorNameUnverified" in result
+    if name and (reward or selected or capacity or closed or result["operatorNameUnverified"] is not True):
+        return False
     if closed and (reward or selected or capacity or result["buyWindowClosed"] is not True):
         return False
     if capacity and (reward or selected or result["operatorFull"] is not True):
@@ -147,7 +150,8 @@ def _failed(events, row, device):
         expected.extend([("Shop.BuySlot","Click" if device=="adb" else "LongPress"),
                          ("Desktop.ShopBlocked" if blocked else "Shop.ConfirmationUnavailable","StopTask")])
     else:
-        last = "Desktop.BuyWindowClosed" if closed else "Desktop.OperatorFull" if capacity else "Observe.UnexpectedScreen"
+        last = ("Desktop.OperatorNameUnverified" if name else "Desktop.BuyWindowClosed" if closed
+                else "Desktop.OperatorFull" if capacity else "Observe.UnexpectedScreen")
         expected.append((last,"StopTask"))
     expected.append(("Reward.Submit" if reward else "Prep.Buy","Custom"))
     if ([(v["name"],v["action"]) for v in trace] != expected

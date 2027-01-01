@@ -16,12 +16,29 @@ _POPUP = "Desktop.VerifyShopPopup"
 _BLOCKED = "Desktop.ShopBlocked"
 _CLOSED = "Desktop.BuyWindowClosed"
 _CAPACITY = "Desktop.OperatorFull"
+_NAME = "Desktop.OperatorNameUnverified"
 _PENDING = "Desktop.PriorPurchase"
 _HAND = "Desktop.HandUnavailable"
 
 
 def _joint(reader):
     return (getattr(reader, "mode_id_hint", None) or "").startswith("mode_multi_")
+
+
+def _operator_identity(order, frame, position):
+    """Only the unobscured pre-click frame can corroborate a paid portrait."""
+    if not _joint(order.reader) or position["kind"] != "chess":
+        return True
+    from ark_shop_name import inspect_name
+    check = inspect_name(order.reader, frame, position, order.expected_id, slot=order.slot)
+    if check.ok:
+        return True
+    order._name_blocked = order._shop_blocked = True
+    order._name_reason = check.reason
+    ticket = getattr(order, "_shop_copy", None)
+    if ticket is not None:
+        ticket.revoked = True
+    return False
 
 
 def _prompt_clear(shop, order, context, image, selected=None):
@@ -267,6 +284,12 @@ def _install(shop):
                 return None
             if kind == _HAND:
                 return (0,0,1,1) if getattr(self,"_hand_blocked",False) is True else None
+            if kind == _NAME:
+                if (getattr(self, "_name_blocked", False) is True and self.reward_kind is None
+                        and getattr(self, "_shop_blocked", False) is True
+                        and not getattr(self, "_joint_selection", None)):
+                    return (0, 0, 1, 1)
+                return None
             if kind == _CAPACITY:
                 if (getattr(self, "_operator_full", False) is True
                         and not getattr(self, "_joint_selection", None)):
@@ -356,6 +379,8 @@ def _install(shop):
                 return None
             result = super().target(frame, current_round, level, funds, pending=pending)
             if result is not None:
+                if not _operator_identity(self, frame, pos):
+                    return None
                 self._matched = True
                 return result
 
@@ -383,6 +408,8 @@ def _install(shop):
             ocr.face_keys = {}
             check = native(ocr, self.slot, self.expected_id, self.expected_price, self.expected_round)
             result = check.target(frame, current_round, level, funds)
+            if result is not None and not _operator_identity(self, frame, pos):
+                return None
             self._reconciled = result is not None
             return result
 
@@ -446,7 +473,7 @@ def _install(shop):
             # Exit passively before generic detail dismissal for paid and free offers.
             paid = getattr(order, "reward_kind", None) is None
             override["Scene.ShopChoice"] = {"next":[
-                "[Anchor]Scene.ShopFirst","[Anchor]Scene.ShopSecond",_PENDING,*([_HAND,_CLOSED] if paid else []),
+                "[Anchor]Scene.ShopFirst","[Anchor]Scene.ShopSecond",_PENDING,*([_NAME,_HAND,_CLOSED] if paid else []),
                 "Shop.SlotSold","Scene.ActionBoundary","[JumpBack]Scene.CloseMatchInfo",
                 "[JumpBack]Scene.CloseEnemyPreview","[JumpBack]Scene.CloseEquipmentFull",
                 "[JumpBack]Scene.CloseOperator","[JumpBack]Scene.CloseBond","[JumpBack]Scene.OpenRack"]}
@@ -454,6 +481,7 @@ def _install(shop):
                                       custom_recognition_param=_PENDING,action="StopTask",
                                       pre_delay=0,post_delay=0,max_hit=1)
             if paid:
+                override[_NAME] = dict(override[_PENDING],custom_recognition_param=_NAME)
                 override[_HAND] = dict(override[_PENDING],custom_recognition_param=_HAND)
                 override[_CLOSED] = dict(override[_PENDING],custom_recognition_param=_CLOSED)
             ticket = getattr(order.reader, "_shop_copy", None)

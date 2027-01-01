@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace as Obj
 import unittest
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLE = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", ROOT)).resolve()
@@ -104,6 +104,40 @@ class ShopTests(unittest.TestCase):
 
     def check(self, **kwargs):
         return self.order.target(self.frame, 10, 4, 3, **kwargs)
+
+    @patch("desktop_recovery._joint_mode",lambda frame,mode: None)
+    def test_paid_portrait_needs_current_operator_name_before_selection(self):
+        self.reader.mode_id_hint = "mode_multi_funny"
+        self.reader.face_keys = {}
+        self.order._shop_copy = None
+        with patch("ark_shop_name.inspect_name", return_value=Obj(ok=False,reason="mismatch")) as read:
+            self.assertIsNone(self.check())
+            read.assert_called_once_with(self.reader,self.frame,self.position,ETHAN,slot=0)
+            self.assertTrue(self.order._shop_blocked)
+            self.assertTrue(self.order._name_blocked)
+            self.assertFalse(self.order._matched)
+            read.return_value = Obj(ok=True)
+            self.assertIsNone(self.check())
+            self.assertEqual(read.call_count,1)
+            self.order = self.shop.BuyRecognition(self.reader,0,ETHAN,3,10)
+            self.assertEqual(self.check(),"ocr-target")
+            self.assertTrue(self.order._matched)
+            self.assertEqual(read.call_count,2)
+            self.assertIsNone(self.check(pending=True))
+            self.assertEqual(read.call_count,2)
+
+    def test_paid_name_veto_revokes_copy_and_keeps_reward_out(self):
+        self.reader.mode_id_hint = "mode_multi_funny"
+        ticket = self.order._shop_copy = Obj(revoked=False)
+        with patch("ark_shop_name.inspect_name", return_value=Obj(ok=False,reason="lowScore")) as read:
+            self.assertTrue(desktop_shop._operator_identity(self.order,self.frame,dict(kind="item")))
+            read.assert_not_called()
+            self.assertFalse(desktop_shop._operator_identity(self.order,self.frame,self.position))
+            self.assertTrue(ticket.revoked)
+            argv = Obj(custom_recognition_param=json.dumps(desktop_shop._NAME))
+            self.assertTrue(self.order.analyze(None,argv))
+            self.order.reward_kind = "chess"
+            self.assertIsNone(self.order.analyze(None,argv))
 
     def test_joint_paid_requires_independent_price_and_balance(self):
         self.reader.mode_id_hint = "mode_multi_funny"

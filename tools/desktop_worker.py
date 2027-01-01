@@ -349,7 +349,8 @@ class Report:
                 self.doc["keptRosterReady"] = self.doc.get("keptRosterReady",0) + 1
             if reason == "shop_confirmation":
                 self.doc["shopInterruptions"] = self.doc.get("shopInterruptions", 0) + 1
-            messages = {"shop_preflight": ("干员已满，未点击购买，重新核对手牌" if result.get("operatorFull")
+            messages = {"shop_preflight": ("干员姓名未核实，未点击购买，重新读取商店" if result.get("operatorNameUnverified")
+                                           else "干员已满，未点击购买，重新核对手牌" if result.get("operatorFull")
                                            else "购卡前校验未通过，未点击，重新读取商店"),
                         "deployment_not_sent": "未拖动手牌，已复核在场人数并保留阵容就绪",
                         "shop_confirmation": ("未确认卡牌到账，复核满员后已就绪" if result.get("continuation") == "ready"

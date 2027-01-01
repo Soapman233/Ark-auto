@@ -71,7 +71,7 @@ internal static class Program
               "tools/desktop_supply_rack.py","tools/desktop_supply_audit.py","tools/desktop_supply_native.py",
               "tools/desktop_mumu_supply_view.py","tools/desktop_mumu_supply_policy.py","tools/desktop_phase_watch.py",
               "tools/ladder_idle.py","tools/ladder_performance.py","tools/ladder_vision.py",
-              "tools/desktop_portrait.py","tools/desktop_shop.py","tools/desktop_funds.py","tools/desktop_fastview.py","tools/ladder_recovery.py","tools/desktop_reward.py","tools/desktop_beacon.py","tools/desktop_equipment_reward.py","tools/desktop_coupon.py","tools/desktop_equipment_detail.py",
+              "tools/desktop_portrait.py","tools/desktop_shop.py","tools/ark_shop_name.py","tools/desktop_funds.py","tools/desktop_fastview.py","tools/ladder_recovery.py","tools/desktop_reward.py","tools/desktop_beacon.py","tools/desktop_equipment_reward.py","tools/desktop_coupon.py","tools/desktop_equipment_detail.py",
               "tools/desktop_diagnostics.py",".runtime/ark-full/ArkHarness/runtime/python.exe",".runtime/ark-full/ArkHarness/config.yaml",
               "tools/desktop_alpha.py","tools/desktop_alpha040.py","tools/desktop_alpha040.mjs","tools/desktop_alpha_state.mjs",
               ".runtime/ark-full/ArkHarness/engines/alpha040/ark_alpha040.exe",

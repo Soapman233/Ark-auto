@@ -68,7 +68,7 @@ def log(event, idx, origin=T):
     if name in ("Shop.BuySlot","Shop.BuyPopup","Battle.ClickReady"):
         action="Click"
     if name in ("Shop.ConfirmationUnavailable","Observe.UnexpectedScreen","Desktop.ShopBlocked","Desktop.OperatorFull",
-                "Desktop.BuyWindowClosed"):
+                "Desktop.BuyWindowClosed","Desktop.OperatorNameUnverified"):
         action="StopTask"
     info = dict(name=name,action=action,action_id=idx+1,success=name not in ("Reward.Submit","Prep.Buy"))
     if name=="Shop.BuySlot":
@@ -112,6 +112,19 @@ class ShopAuditTests(unittest.TestCase):
         rows[2]["result"]["operatorFull"]=True
         self.assertIn("shopRecoveryNative",self.check_run(rows,events))
         del rows[2]["result"]["operatorFull"]
+        events.insert(3,(2,"Shop.BuySlot"))
+        self.assertIn("shopRecoveryNative",self.check_run(rows,events))
+
+    def test_name_veto_requires_its_exact_trace(self):
+        rows,events=fixture(paid=True,pre=True)
+        rows[2]["result"]["operatorNameUnverified"]=True
+        self.assertIn("shopRecoveryNative",self.check_run(rows,events))
+        events[3]=(4,"Desktop.OperatorNameUnverified")
+        self.assertFalse(self.check_run(rows,events))
+        for other in ("operatorFull","buyWindowClosed"):
+            rows[2]["result"][other]=True
+            self.assertIn("shopRecoveryNative",self.check_run(rows,events))
+            del rows[2]["result"][other]
         events.insert(3,(2,"Shop.BuySlot"))
         self.assertIn("shopRecoveryNative",self.check_run(rows,events))
 

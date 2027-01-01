@@ -74,6 +74,25 @@ class RecoveryTests(unittest.TestCase):
         job.nodes.insert(2,node("Shop.BuySlot","Click"))
         self.assertFalse(recovery._capacity_stop(job,order))
 
+    def test_name_veto_uses_one_verified_passive_recovery(self):
+        order=Obj(_name_blocked=True,_shop_blocked=True,reward_kind=None)
+        job=selected_trace()
+        del job.nodes[2:4]
+        job.nodes[-1].name="Desktop.OperatorNameUnverified"
+        def check():
+            return recovery._passive_stop(job,order,"_name_blocked",job.nodes[-1].name)
+        self.assertTrue(check())
+        job.nodes.insert(2,node("Shop.BuySlot","LongPress"))
+        self.assertFalse(check())
+        live=sample("buy")
+        self.bridge.dispatch.__wrapped__.side_effect=recovery._OperatorNameUnverified("mismatch")
+        self.assertEqual(self.step(live),"Live.Yield")
+        proof=live.log.call_args.args[0]["result"]
+        self.assertIs(proof["operatorNameUnverified"],True)
+        self.assertIs(proof["inputReplayed"],False)
+        with self.assertRaises(recovery._OperatorNameUnverified):
+            self.step(live)
+
     def test_buy_window_expiry_proves_no_input_only_before_selection(self):
         order = Obj(_buy_window_closed=True, _shop_blocked=True, reward_kind=None)
         job = selected_trace()
