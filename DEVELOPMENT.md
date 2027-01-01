@@ -4,6 +4,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[第 138 批 · 桌面换位与全程预算](docs/桌面换位与全程预算-138.md) · [持有区与路径检查](tools/ark_route_cost.py) · [左侧和右侧复算](tools/ark_route_experiment.py) · [桌面关联对照](tools/ark_route_projection.py)<!-- runs/desktop/assessment138/README.md -->
+
 [第 137 批 · 保阵与召唤物](docs/保阵与召唤物-v0.13.0.md) · [保阵检查](tools/desktop_end_guard.py) · [整局复核](tools/desktop_joint_audit.py) · [异常回放](tests/test_desktop_retained_summons.py) · [原生日志](tests/test_desktop_retained_native.py)<!-- runs/desktop/assessment137/README.md -->
 
 [第 136 批 · 本人布局与换位排序](docs/本人布局与单次预演排序-136.md) · [布局特征](tools/ark_own_board.py) · [风险训练](tools/ark_own_experiment.py) · [收益排序](tools/ark_rescue.py) · [改选重跑](tools/ark_rescue_trial.py) · [限时预演](tools/ark_rescue_speed.py) · [操作复核](tools/ark_rescue_window.py)<!-- runs/desktop/assessment136/README.md -->
