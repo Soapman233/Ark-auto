@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -15,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 APP = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", ROOT)).resolve()
 sys.path[:0] = [str(APP/"tools"), str(ROOT/"tests")]
 import desktop_joint_audit as audit
+from desktop_sale_evidence import Capture
 import test_desktop_joint_audit as fixture
 from test_desktop_ready_collisions import make_session
 
@@ -237,6 +239,139 @@ class SaleEvidenceTests(unittest.TestCase):
             self.assertEqual(self.ledger(dict(sale, result=receipt)), set() if valid else {"saleEstimateMismatch"})
         # Compact receipts don't claim to have estimated proceeds.
         self.assertFalse(self.ledger(dict(sale, result=dict(submitted=True, action="sell", after=dict(round=1)))))
+
+
+class SaleCaptureTests(unittest.TestCase):
+    class Handle:
+        pass
+
+    @staticmethod
+    def line(text, score):
+        return SimpleNamespace(text=text, score=score, box=[8, 20, 100, 24])
+
+    def frame(self):
+        return SimpleNamespace(context=self.ctx, image=self.args.image, results={})
+
+    def put(self, frame, name, text, score):
+        frame.results[name] = SimpleNamespace(name=name, algorithm="OCR", hit=True,
+                                              filtered_results=[self.line(text, score)])
+
+    def setUp(self):
+        self.ctx = self.Handle()
+        self.args = SimpleNamespace(image=self.Handle())
+        self.capture = Capture(self.ctx, self.args.image)
+        self.button_frame, self.hud, self.detail = self.frame(), self.frame(), self.frame()
+        self.put(self.button_frame, "Board.CarriedName", "甲", .965)
+        self.put(self.hud, "Round.Number", "回合 9", .979)
+        self.put(self.hud, "Screen.PrepSeconds", "83", .982)
+        self.put(self.detail, "Board.OperatorLevel", "60", .993)
+        self.buttons = [self.line("出售", .963)]
+        self.names = [self.line("甲", .971)]
+        self.rec = SimpleNamespace(name="甲", sell_button=self.button)
+        self.detail.rows = self.rows
+        self.result = SimpleNamespace()
+        self.identity = dict(name="甲", id="b", candidateIds=["b"])
+        self.calls = []
+
+    def button(self, frame, buttons):
+        self.calls.append("button")
+        return buttons[0].box
+
+    def original(self, ctx, args):
+        self.calls.append("original")
+        self.assertIs(ctx, self.ctx)
+        self.assertIs(args, self.args)
+        self.rec.sell_button(self.button_frame, self.buttons)
+        return self.result
+
+    def rows(self, key, **kw):
+        self.calls.append("name")
+        self.assertEqual(key, "Board.CarriedName")
+        self.assertEqual(kw, {"expected": "name-filter"})
+        return self.names
+
+    def read(self, reader, frame):
+        self.calls.append("identity")
+        self.assertIs(frame, self.detail)
+        self.assertIs(frame.rows("Board.CarriedName", expected="name-filter"), self.names)
+        return self.identity
+
+    def observe(self, seconds=83):
+        button, rows = self.rec.sell_button, self.detail.rows
+        self.assertIs(self.capture.original(self.rec, self.original, self.ctx, self.args), self.result)
+        self.assertIs(self.rec.sell_button, button)
+        self.capture.hud(self.hud, 9, seconds)
+        self.assertIs(self.capture.identity(self.read, None, self.detail), self.identity)
+        self.assertIs(self.detail.rows, rows)
+        self.assertEqual(self.calls, ["original", "button", "identity", "name"])
+        return self.capture.scores()
+
+    def test_separate_numeric_scores_only_and_no_extra_calls(self):
+        result = self.observe()
+        self.assertEqual(result, dict(titleScore=.965, catalogNameScore=.971, levelScore=.993,
+                                      buttonScore=.963, roundScore=.979, timerScore=.982))
+        result["levelScore"] = None
+        self.assertEqual(self.capture.scores()["levelScore"], .993)
+
+    def test_changed_context_or_new_image_discards_entire_record(self):
+        for target in ("button_frame", "hud", "detail"):
+            for attr in ("context", "image"):
+                with self.subTest(frame=target, field=attr):
+                    self.setUp()
+                    setattr(getattr(self, target), attr, self.Handle())
+                    self.assertIsNone(self.observe())
+
+    def test_duplicate_or_missing_rows_have_no_score(self):
+        self.names *= 2
+        self.buttons *= 2
+        self.hud.results.pop("Round.Number")
+        self.detail.results["Board.OperatorLevel"].filtered_results *= 2
+        result = self.observe(seconds=81)
+        self.assertEqual(result, dict(titleScore=.965, catalogNameScore=None, levelScore=None,
+                                      buttonScore=None, roundScore=None, timerScore=None))
+
+    def test_invalid_values_and_conflicting_digits_are_not_backfilled(self):
+        self.put(self.hud, "Round.Number", "回合1", .999)
+        self.put(self.hud, "Screen.PrepSeconds", "8", .99)
+        self.put(self.detail, "Board.OperatorLevel", "60", float("nan"))
+        self.put(self.button_frame, "Board.CarriedName", "乙", .999)
+        self.buttons[0].score = True
+        result = self.observe()
+        self.assertEqual(result, dict(titleScore=None, catalogNameScore=.971, levelScore=None,
+                                      buttonScore=None, roundScore=None, timerScore=None))
+
+    def test_ambiguous_identity_and_repeated_record_do_not_emit(self):
+        self.identity["candidateIds"].append("a")
+        self.assertIsNone(self.observe())
+        self.setUp()
+        self.assertIsNotNone(self.observe())
+        self.capture.hud(self.hud, 9, 83)
+        self.assertIsNone(self.capture.scores())
+
+    def test_reader_without_button_is_still_called_once(self):
+        calls = []
+        def simple(ctx, args):
+            calls.append((ctx, args))
+            return self.result
+        self.assertIs(self.capture.original(object(), simple, self.ctx, self.args), self.result)
+        self.assertEqual(calls, [(self.ctx, self.args)])
+        self.hud.results = None
+        self.capture.hud(self.hud, 9, None)
+        self.assertIs(self.capture.identity(self.read, None, self.detail), self.identity)
+        self.assertIsNone(self.capture.scores()["titleScore"])
+
+    def test_restore_and_propagate_original_error(self):
+        def fail(*args):
+            raise RuntimeError("original error")
+        self.rec.sell_button = fail
+        with self.assertRaisesRegex(RuntimeError, "original error"):
+            self.capture.original(self.rec, self.original, self.ctx, self.args)
+        self.assertIs(self.rec.sell_button, fail)
+        self.assertIsNone(self.capture.scores())
+
+    def test_no_binding_on_unsupported_context_still_preserves_calls(self):
+        self.capture = Capture(object(), object())
+        self.assertIsNone(self.observe())
 
 
 if __name__ == "__main__":

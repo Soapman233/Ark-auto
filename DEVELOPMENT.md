@@ -4,6 +4,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[0.11.7 配对收益训练与手牌回执](docs/配对收益训练与手牌回执-v0.11.7.md) · [配对训练](tools/ark_pair_train.py) · [独立复赛](tools/ark_pair_match.py) · [逐步核验](tools/ark_pair_score.py) · [出售复核](tools/ark_sale_review.py)<!-- runs/desktop/assessment121/README.md -->
+
 [0.11.6 低金决策与多人误售](docs/低金决策与多人误售-v0.11.6.md) · [自主决策与双重验收](docs/自主决策与双重验收.md) · [收益拟合](tools/ark_policy_fit.py) · [动作安全条件](tools/ark_policy.py)<!-- runs/desktop/assessment120/README.md -->
 
 [0.11.5 免费奖励确认与复奏单步复盘](docs/多人奖励确认与决策复盘-v0.11.5.md) · [商店识别](tools/desktop_shop_gate.py) · [复盘脚本](tools/alpha040_branch.py) · [单步约束测试](tests/test_alpha040_branch.py)<!-- runs/desktop/assessment119/README.md -->

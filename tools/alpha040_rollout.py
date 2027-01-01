@@ -38,7 +38,17 @@ def read_verified(path):
     return data
 
 
-def collect(directory, games, seed, *, bonus_net=None, greedy=False):
+# Rotate teammates only. Keep the same learner, slot, difficulty and rules.
+COHORTS = {
+    "standard": "band_bonus,band_amiya,band_fund,band_takecare",
+    "sargon": "band_bonus,band_bond,band_sargon,band_jesica",
+    "ursus": "band_bonus,band_bond,band_kjerag2,band_ursus",
+    "iberia": "band_bonus,band_limit,band_victoria,band_iberia",
+    "yan": "band_bonus,band_yan2,band_fund,band_limit",
+}
+
+
+def collect(directory, games, seed, *, bonus_net=None, greedy=False, cohort=None):
     """Create fresh offline data with the local engine. Never replace a previous run."""
     require(1 <= games <= 128 and seed is not None and 0 <= seed <= 2**32-games, "Invalid count or seed")
     runtime = ROOT/".runtime"
@@ -46,6 +56,9 @@ def collect(directory, games, seed, *, bonus_net=None, greedy=False):
     engine = upstream/"engine/target/release/sh_env.exe"
     config = json.loads(Path(__file__).with_suffix(".json").read_bytes())
     settings = config["environment"]
+    if cohort is not None:
+        require(cohort in COHORTS and greedy is True and bonus_net is not None, "Invalid training cohort")
+        settings["ECON_COOP_BANDS"] = COHORTS[cohort]
     for key, name in config["files"].items():
         path = runtime/name
         require(path.exists(), str(path))

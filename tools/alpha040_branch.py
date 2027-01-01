@@ -59,6 +59,11 @@ def setting(folder, arm, seed):
     plan = read(folder/(arm+"-run")/"plan.json")
     cfg = read(CONFIG)
     env = cfg["environment"]
+    if "cohort" in manifest:
+        cohort = manifest["cohort"]
+        require(cohort in ref.COHORTS and arm == "base" and manifest.get("diagnostic") is True,
+                "Unexpected training cohort")
+        env["ECON_COOP_BANDS"] = ref.COHORTS[cohort]
     runtime = ref.ROOT/".runtime"
     env.update({key:str(runtime/name) for key,name in cfg["files"].items()})
     env["ECON_COOP_NETS"] = "band_bonus=" + str(model)

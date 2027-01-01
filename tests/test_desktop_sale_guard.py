@@ -337,6 +337,7 @@ class HandSaleTests(unittest.TestCase):
         self.assertEqual(self.sent, ["open"] if opened else [])
         self.assertEqual(self.rec.analyze,self.original)
         self.assertNotIn("removalClock",self.live.row)
+        self.assertNotIn("handSaleEvidence",self.live.row)
 
     def test_confirmed_hand_order_bound_once(self):
         sale._install(*self.install)
@@ -345,6 +346,12 @@ class HandSaleTests(unittest.TestCase):
         self.assertEqual(self.rec.analyze,self.original)
         self.port.remove_context_sink.assert_called_once_with(42)
         self.assertNotIn("removalClock",self.live.row)
+        fields = self.live.row["handSaleEvidence"]
+        self.assertEqual((fields["hudSec"], fields["round"], fields["uid"], fields["slot"],
+                          fields["taskId"], fields["recognitionId"], fields["actionId"], fields["commandId"]),
+                         (48, 6, 7, 1, 3, 4, 5, "one"))
+        self.assertTrue(fields["identityVerified"])
+        self.assertIsNone(fields["scores"])  # Fake Frame contains no direct raw OCR results.
         with self.assertRaises(RuntimeError):
             self.run_order()
         self.assertEqual(self.sent,["open","sell"])

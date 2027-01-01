@@ -43,6 +43,40 @@ def seats(seed):
 
 
 class ActionPairTests(unittest.TestCase):
+    def test_rotating_teammates_is_balanced_and_requires_actual_in_game_draft(self):
+        cohorts = pairs.branch.ref.COHORTS
+        cfg = dict(config(), blocks=15, size=16, trainBlocks=list(range(10)), validBlocks=list(range(10,15)),
+                   rosters=cohorts, cohorts=list(cohorts)*3, extraPerTrainSeed=2)
+        rows = [r for seed in range(41,57) for r in seats(seed)]
+        info = dict(seed=41, games=16, cohort="standard")
+        for row in rows:
+            row["real"]["coop"]["draft"] = list(reversed(list(enumerate(cohorts["standard"].split(",")))))
+        with patch.object(pairs, "read", return_value=info):
+            check = lambda plan=cfg: pairs.verify_cohort(plan, 0, Path("block0"), rows)
+            check()
+            for bad in (dict(cohorts=list(reversed(cfg["cohorts"]))), dict(rosters={}), dict(extraPerTrainSeed=3),
+                        dict(validBlocks=[11]), dict(size=17)):
+                with self.assertRaises(ValueError):
+                    check(dict(cfg, **bad))
+            with self.assertRaises(ValueError):
+                check(config())
+            rows[-1]["band"] = "band_ursus"
+            with self.assertRaises(ValueError):
+                check()
+            rows[-1]["band"] = "band_takecare"
+            rows[-1]["real"]["coop"]["draft"].append((1, "band_amiya"))
+            with self.assertRaises(ValueError):
+                check()
+
+    def test_curriculum_reserves_all_240_seeds_before_starting(self):
+        with TemporaryDirectory() as tmp, patch.object(pairs.branch, "build") as build:
+            root = Path(tmp)/"data"
+            for seed, reserved in ((0, [[239,1]]), (500, [[499,2]]), (2**32-239, [[0,1]])):
+                with self.assertRaises(ValueError):
+                    pairs.initialize(root, seed, 1, reserved, curriculum=True)
+            build.assert_not_called()
+            self.assertFalse(root.exists())
+
     def test_receipt_kinds_must_match_both_ranked_actions_in_order(self):
         actions = [dict(kind="end"), dict(kind="buy", idx=1), dict(kind="sell", uid=3),
                    dict(kind="refresh"), dict(kind="level"), dict(kind="freeze"),

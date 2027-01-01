@@ -30,7 +30,7 @@ def reward(result):
 
 def dataset(root, split, enriched):
     from alpha040_branch import team
-    from ark_action_pairs import validate_actions
+    from ark_action_pairs import validate_actions, verify_cohort
     cfg = read(root/"config.json")
     train, valid = set(cfg["trainBlocks"]), set(cfg["validBlocks"])
     require(cfg["purpose"] == "preference-training-only" and cfg["offline"] is True
@@ -46,6 +46,7 @@ def dataset(root, split, enriched):
         expected = set(range(seed, seed+cfg["size"]))
         original = {}
         base_games = read(source/"base-run/games.json")["games"]
+        verify_cohort(cfg, i, source, base_games)
         for file, sub in [("outcomes","branches")] + ([("enriched","enriched")] if enriched else []):
             path = source/(file+".json")
             data = read(path)
@@ -54,6 +55,10 @@ def dataset(root, split, enriched):
                     "Invalid split or unsafe provenance")
             selected = read(source/sub/"selected.json")
             require(len(selected) == len(data["labels"]) > 0, "Incomplete labels")
+            if "cohorts" in cfg:
+                quota = 1 if file == "outcomes" else cfg["extraPerTrainSeed"]
+                require(Counter(r["seed"] for r in selected) == {s:quota for s in expected},
+                        "Unbalanced training or validation seeds")
             for r, plan in zip(data["labels"],selected):
                 s, j = r["seed"], r["plan"]["step"]
                 validate_actions(r["actions"], r["original"], r["changed"])
@@ -79,6 +84,10 @@ def dataset(root, split, enriched):
                 require(old == r["before"] and new == r["after"]
                         and all((a["band"], a["hardBan"]) == (b["band"], b["hardBan"])
                                 for a,b in zip(before,after)), "Team outcome drift")
+                if "cohorts" in cfg:
+                    require(all(len(b["real"]["coop"]["draft"]) == 4
+                                and dict(a["real"]["coop"]["draft"]) == dict(b["real"]["coop"]["draft"])
+                                for a,b in zip(before,after)), "Changed teammate draft")
                 rows.append(r)
             require(set(original) == expected, "Missing control seeds")
     return rows, digests

@@ -90,6 +90,31 @@ def additional(run, game, skip, count):
     return sorted(available, key=priority)[:count]
 
 
+def verify_cohort(cfg, i, source, games):
+    """Check both the precommitted roster and the actual four seats of every match."""
+    cohorts = branch.ref.COHORTS
+    if "cohorts" not in cfg:
+        require("rosters" not in cfg and "extraPerTrainSeed" not in cfg
+                and "cohort" not in read(source/"pair.json"), "Unplanned teammate rotation")
+        return
+    require(cfg["cohorts"] == list(cohorts)*3 and cfg["rosters"] == cohorts
+            and cfg["extraPerTrainSeed"] == 2 and cfg["blocks"] == 15 and cfg["size"] == 16
+            and cfg["trainBlocks"] == list(range(10)) and cfg["validBlocks"] == list(range(10,15))
+            and type(i) is int and 0 <= i < 15, "Altered teammate curriculum")
+    cohort = cfg["cohorts"][i]
+    info = read(source/"pair.json")
+    first = cfg["start"] + i*cfg["size"]
+    require(info.get("cohort") == cohort and info["seed"] == first and info["games"] == cfg["size"]
+            and len(games) == 4*cfg["size"], "Unplanned roster or opening")
+    wanted = cohorts[cohort].split(",")
+    for seed in range(first, first+cfg["size"]):
+        rows, _ = branch.team(games, seed)
+        for seat, g in enumerate(rows):
+            draft = g["real"]["coop"]["draft"]
+            require(g["band"] == wanted[seat] and len(draft) == 4
+                    and dict(draft) == dict(enumerate(wanted)), "Substituted commander")
+
+
 def prepare(folder, salt, *, enrich=False):
     import numpy as np
     from alpha040_distill import seed_rows
@@ -111,6 +136,13 @@ def prepare(folder, salt, *, enrich=False):
     run, ids, _ = ref.load_run(source, np)
     ref.verify_choices(run, ids, np)
     require(sorted(seed_rows(run.games)) == seeds, "Wrong seed range")
+    extra = None
+    if "cohort" in info:
+        cfg = read(folder.parent/"config.json")
+        i = (seeds[0]-cfg["start"])//cfg["size"]
+        verify_cohort(cfg, i, folder, run.games)
+        require(salt == cfg["seedSalt"] and (not enrich or i in cfg["trainBlocks"]), "Altered sampling plan")
+        extra = cfg["extraPerTrainSeed"]
     trace = branch.timeline(source, run.games)
     if enrich:
         previous = read(folder/"outcomes.json")
@@ -118,8 +150,9 @@ def prepare(folder, salt, *, enrich=False):
                 "Do not enrich validation")
         originals = {x["seed"]:x for x in previous["labels"]}
         require(sorted(originals) == seeds and len(previous["labels"]) == len(seeds), "Incomplete prior labels")
-        winners = sorted(x["seed"] for x in previous["labels"] if x["before"]["hcl"])
-        controls = sorted(winners, key=lambda s: hashlib.sha256(f"{salt}/{s}".encode()).digest())[:8]
+        if extra is None:
+            winners = sorted(x["seed"] for x in previous["labels"] if x["before"]["hcl"])
+            controls = sorted(winners, key=lambda s: hashlib.sha256(f"{salt}/{s}".encode()).digest())[:8]
     samples = []
     cursor = 0
     for game in run.games:
@@ -145,8 +178,10 @@ def prepare(folder, salt, *, enrich=False):
             require(state == row["state"] and original["before"] == outcome
                     and original["view"] == line[step]["view"] and original["pairedOutcomeOnly"] is True
                     and all(original[k] == row[k] for k in ("plan","actions","gap")), "Drifted original label")
-            if not outcome["hcl"] or seed in controls:
-                for alt in additional(run, game, step, 4 if outcome["hcl"] else 12):
+            if extra is not None or not outcome["hcl"] or seed in controls:
+                alternatives = additional(run, game, step, extra or (4 if outcome["hcl"] else 12))
+                require(extra is None or len(alternatives) == extra, "Insufficient competing choices")
+                for alt in alternatives:
                     require(alt["plan"]["step"] != step, "Repeated intervention")
                     samples.append((seed, folder, alt, line[:alt["plan"]["step"]+1], team, outcome))
     require(cursor == len(trace) and (enrich or len(samples) == len(seeds)), "Incomplete teacher")
@@ -172,21 +207,27 @@ def intervene(engine, output, sample):
     return evidence
 
 
-def initialize(root, first, jobs, excluded):
-    """Collect an untouched 96/32 development split, not a win-rate benchmark."""
+def initialize(root, first, jobs, excluded, *, curriculum=False):
+    """Collect a 96/32 or balanced 160/80 development split, never a benchmark."""
     from alpha040_pair import export
-    require(0 <= first <= 2**32-128 and not root.exists(), "Expected a fresh training range and output")
+    ref = branch.ref
+    cohorts = list(ref.COHORTS)*3 if curriculum else []
+    blocks, size, split = (len(cohorts), 16, 2*len(ref.COHORTS)) if curriculum else (4, 32, 3)
+    total = blocks*size
+    require(type(first) is int and 0 <= first <= 2**32-total and not root.exists(),
+            "Expected a fresh training range and output")
     require(isinstance(excluded, list) and excluded, "Declare the held-out ranges")
     for start, count in excluded:
         require(type(start) is int and type(count) is int and start >= 0 and count >= 1
-                and start+count <= 2**32 and (start+count <= first or start >= first+128),
+                and start+count <= 2**32 and (start+count <= first or start >= first+total),
                 "Overlap with previously reserved seeds")
-    ref = branch.ref
     teacher = ref.read_verified(ref.WEIGHTS)
     spec = ref.read_verified(Path(str(ref.WEIGHTS)+".json"))
     branch.build()
     root.mkdir(parents=True)
-    branch.save(root/"config.json", dict(start=first, blocks=4, size=32, trainBlocks=[0,1,2], validBlocks=[3],
+    extra = dict(cohorts=cohorts, extraPerTrainSeed=2, rosters=ref.COHORTS) if curriculum else {}
+    branch.save(root/"config.json", dict(start=first, blocks=blocks, size=size,
+                trainBlocks=list(range(split)), validBlocks=list(range(split, blocks)), **extra,
                 purpose="preference-training-only", source="masked AlphaArk", range=[6,13], maxFunds=2,
                 types=sorted(SENSITIVE), main=.4, hiddenEntry=.1, hiddenWin=.5, seedSalt=120033,
                 offline=True, verifiedLive=False, deviceInputs=0, reserved=excluded))
@@ -195,13 +236,15 @@ def initialize(root, first, jobs, excluded):
         folder = root/f"block{i}"
         folder.mkdir()
         model = export(teacher,teacher,spec,folder/"base")
-        seed = first+32*i
-        branch.save(folder/"pair.json", dict(seed=seed, games=32, teacher=hashlib.sha256(teacher).hexdigest(),
-                    models=dict(base=model), greedy=True, diagnostic=True))
-        ref.collect(folder/"base-run",32,seed,bonus_net=folder/"base",greedy=True)
+        seed = first+size*i
+        party = dict(cohort=cohorts[i]) if curriculum else {}
+        branch.save(folder/"pair.json", dict(seed=seed, games=size, teacher=hashlib.sha256(teacher).hexdigest(),
+                    models=dict(base=model), greedy=True, diagnostic=True, **party))
+        ref.collect(folder/"base-run",size,seed,bonus_net=folder/"base",greedy=True,**party)
+        print("Collected controls", i, size, flush=True)
 
     with ThreadPoolExecutor(max_workers=min(4,jobs)) as pool:
-        list(pool.map(run, range(4)))
+        list(pool.map(run, range(blocks)))
 
 
 def collect(root, jobs, *, enrich=False):
@@ -218,6 +261,8 @@ def collect(root, jobs, *, enrich=False):
         if enrich and i not in train:
             continue
         source = root/f"block{i}"
+        if "cohorts" in cfg:
+            verify_cohort(cfg, i, source, read(source/"base-run/games.json")["games"])
         dest = source/("enriched" if enrich else "branches")
         samples = prepare(source, cfg["seedSalt"], enrich=enrich)
         start = cfg["start"]+cfg["size"]*i
@@ -239,14 +284,18 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("--jobs", type=int, default=4, choices=range(1,9))
-    parser.add_argument("--enrich", action="store_true", help="Training-only extra decisions for losses and controls")
-    parser.add_argument("--initialize", type=int, metavar="SEED", help="Collect 128 new controls first")
+    parser.add_argument("--enrich", action="store_true", help="Training-only extra decisions per the collection plan")
+    parser.add_argument("--initialize", type=int, metavar="SEED", help="Collect new controls first")
+    parser.add_argument("--curriculum", action="store_true", help="Use 240 seeds with five teammate sets")
+    parser.add_argument("--controls-only", action="store_true", help="Stop after initialization")
     parser.add_argument("--reserved", type=Path, help="JSON list of [first, count] blocks excluded from training")
     args = parser.parse_args()
     if args.initialize is not None:
         if args.enrich or args.reserved is None:
             parser.error("Initialization requires --reserved and cannot use --enrich")
-        initialize(args.root.resolve(), args.initialize, args.jobs, read(args.reserved))
-    elif args.reserved is not None:
-        parser.error("--reserved is required only for --initialize")
+        initialize(args.root.resolve(), args.initialize, args.jobs, read(args.reserved), curriculum=args.curriculum)
+        if args.controls_only:
+            sys.exit(0)
+    elif args.reserved is not None or args.curriculum or args.controls_only:
+        parser.error("--reserved, --curriculum and --controls-only apply only to --initialize")
     collect(args.root.resolve(), args.jobs, enrich=args.enrich)

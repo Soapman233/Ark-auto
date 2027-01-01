@@ -2,7 +2,7 @@
 # training task is started. Repack from a fresh staging area on every build.
 #   .\client\package.ps1
 #   .\client\package.ps1 -WithEngine   # folder + ZIP + self-extracting WinExe
-#   .\client\package.ps1 -WithEngine -Squad 10 -Phase valid -Name ArkAuto-Joint116-Alliance13-win-x64
+#   .\client\package.ps1 -WithEngine -Squad 10 -Phase valid -Name ArkAuto-Joint117-Alliance13-win-x64
 #   .\client\package.ps1 -WithEngine -Squad 4 -Phase valid -Name ArkAuto-Lab033-win-x64
 #   .\client\package.ps1 -FrameworkDependent -Name ArkAuto-Small-win-x64
 [CmdletBinding()]
@@ -141,7 +141,7 @@ function Add-EngineBundle {
                        'desktop_facing.py','desktop_read_timing.py','desktop_board_evidence.py',
                        'desktop_shop_recovery.py','desktop_shop_orders.py','desktop_shop_debit.py','desktop_shop_hand.py','desktop_shop_elite.py','desktop_shop_gear.py','desktop_shop_cascade.py','desktop_rack_layout.py','desktop_rack_pc.py','desktop_rack_receipt.py','desktop_rescan_budget.py','desktop_shop_audit.py',
                        'desktop_ready_dispatch.py','desktop_ready_failure.py','desktop_round_order.py','desktop_obstruction.py','desktop_task_stop.py',
-                       'desktop_replacement.py','desktop_sale_guard.py',
+                       'desktop_replacement.py','desktop_sale_guard.py','desktop_sale_evidence.py','desktop_sale_receipt.py',
                        'desktop_move_guard.py','desktop_drag_geometry.py','desktop_move_audit.py','desktop_deployment_recovery.py','desktop_first_field.py','desktop_bench.py',
                        'desktop_bench_review.py','desktop_lesson_economy.py',
                        'desktop_squad.py','desktop_squad.mjs','desktop_squad_rules.mjs',

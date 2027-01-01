@@ -9,6 +9,7 @@ from time import perf_counter
 
 from desktop_rescan_budget import full_window
 import desktop_shop_debit as debit
+import desktop_sale_receipt as sale
 import desktop_shop_field
 import desktop_shop_orders as orders
 import desktop_shop_window
@@ -778,6 +779,7 @@ class ShopRecovery:
                                                   view=_refresh_view(self.observed)))
         value = super()._receipt(result)
         debit.submitted(self, getattr(self, '_debit_order', None), result)
+        sale.submitted(self, result)
         self._shop_withdraw = desktop_shop_field.withdrawn(self, result)
         if proof and self.state.actions == proof[1]:
             self._shop_refresh = proof
@@ -804,8 +806,9 @@ class ShopRecovery:
         desktop_shop_field.invalidate(self)
         fresh, self._order_refresh = getattr(self,"_order_refresh",None), None
         proof, self._shop_refresh = self._shop_refresh, None
-        result = debit.read(self, entry, super().io_read)
-        self._check_shop_rescan(self.observed)
+        with sale.observe(self, entry):
+            result = debit.read(self, entry, super().io_read)
+            self._check_shop_rescan(self.observed)
         if (entry == "Screen.ReadPreparation" and getattr(self, "_previous_paid", None)
                 and not self._refresh_seen and self._shop_rescan is None
                 and self.row.get("commandId") == self._previous_paid[2] and _stale_paid(self, self.observed)):

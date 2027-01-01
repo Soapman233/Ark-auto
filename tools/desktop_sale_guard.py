@@ -5,6 +5,7 @@ from functools import wraps
 import json
 from math import isfinite
 from time import perf_counter
+import desktop_sale_evidence as evidence
 
 
 def _number(value):
@@ -179,6 +180,9 @@ class _Removal:
             raise RuntimeError(operation + "倒计时异常")
         else:
             self.deadline = min(self.deadline, start + self.seconds)
+        probe = getattr(self, "_sale_probe", None)
+        if probe is not None:
+            probe.hud(frame, rnd, self.seconds)
 
     def matched(self, ctx, details):
         if self.error or details.get("name") != self.node or self.relay is None:
@@ -338,7 +342,11 @@ class _HandSale(_Removal):
             if self.error:
                 return None
             self.check()
-            result = original(ctx, args)  # includes pc_hand_rounds when installed
+            if kind == "sell":
+                probe = self._sale_probe = evidence.Capture(ctx, args.image)
+                result = probe.original(self.recognition, original, ctx, args)
+            else:
+                result = original(ctx, args)  # includes pc_hand_rounds when installed
             if getattr(self.recognition, "_desktop_round_blocked", False):
                 raise RuntimeError(self.recognition.reason)
             if result is None:
@@ -353,7 +361,7 @@ class _HandSale(_Removal):
                 raise RuntimeError("手牌出售识别顺序异常")
             elif kind == "sell":
                 self.inspect(ctx, args, start, result)
-                identity = chess_identity(self.live.reader, frame)
+                identity = probe.identity(chess_identity, self.live.reader, frame)
                 if (self.recognition.identity_mismatch or identity.get("id") != self.cid
                         or identity.get("candidateIds") != [self.cid]):
                     raise RuntimeError("手牌详情与预计干员或阶级不符，未点击出售，请核对手牌")
@@ -361,12 +369,16 @@ class _HandSale(_Removal):
                 # Keep the original no-sale recovery path for a different name.
                 self.hud(frame, start, result)
             self.check()
+            if kind == "sell":
+                self.sale_evidence = probe.scores()
             return result
         except Exception as exc:
             self.error = exc
             if kind in (None, "open"):
                 self.cancel(ctx, exc)
             return None
+        finally:
+            self._sale_probe = None
 
 
 def _install(module, entry, node, key, command):
@@ -461,7 +473,12 @@ def _install(module, entry, node, key, command):
                     or gate.controller is not None and gate.presses != 1
                     or job.nodes[-1].recognition.reco_id != gate.match):
                 raise RuntimeError("场上操作缺少最终核验")
-            if not hand:
+            if hand and gate.direct:
+                # This binds the native click, not the financial result. Keep
+                # the model's earlier timeLeftSec separate from the final HUD.
+                gate.row["handSaleEvidence"] = dict(gate.record, scores=gate.sale_evidence,
+                    uid=gate.uid, slot=gate.slot, commandId=gate.command_id, identityVerified=True)
+            elif not hand:
                 gate.row["removalClock"] = gate.record
             if gate.deadline < live.prep_deadline():
                 live.start_prep_timer(gate.rnd, gate.began, gate.deadline - gate.began)

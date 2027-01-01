@@ -251,10 +251,14 @@ def frames(app,ctrl,resources,logs):
         app.state._deadline=perf_counter()+20
         app.row.pop("moveProof",None)
         ctrl.events.clear()
+        started = perf_counter()
         try:
             live_bridge.dispatch(app,"Prep.Move",app.facts)
         except guard.DeploymentNotSent as exc:
-            assert exc.reason==reason and guard.is_unsent(app,exc)
+            bound = guard.is_unsent(app,exc)
+            elapsed = round(1000*(perf_counter()-started), 1)
+            assert exc.reason==reason and bound, (name, reason, exc.reason, bound, elapsed,
+                                                   app.row["reserveSec"], ctrl.events)
             assert exc.proof is app.row["moveProof"]
             assert not guard.is_unsent(app,copy(exc))
             assert app.state.pending_action is None and set(app.state.dirty_areas)=={"hand","board"}
@@ -279,7 +283,7 @@ def frames(app,ctrl,resources,logs):
                 assert ctrl.events[0][2:4]==(1180,675)
             else:
                 assert not ctrl.events and exc.proof["noInput"]["nodes"]==guard._PASSIVE
-            report["trials"][name]=dict(proof=deepcopy(exc.proof),events=list(ctrl.events))
+            report["trials"][name]=dict(proof=deepcopy(exc.proof),events=list(ctrl.events),elapsedMs=elapsed)
             print(name,reason,ctrl.events,flush=True)
         else:
             raise AssertionError("Failed preflight produced a move receipt")
