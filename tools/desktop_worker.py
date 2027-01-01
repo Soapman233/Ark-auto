@@ -1157,6 +1157,8 @@ class DesktopLive(PrepLink):
             protect_core(self)
         self.guard.check()
         desktop_shop_window.remember_equip(self)
+        from desktop_prep_evidence import attach
+        attach(self)
 
     def _desktop_decide(self):
         if getattr(self, "_coupon_scan", None) is not None:

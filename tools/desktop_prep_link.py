@@ -220,6 +220,7 @@ class PrepLink:
         return super().io_shop_entry(entry)
 
     def read_observation(self, *, screen_tasks=None, entry="ReadScreen"):
+        self._prep_evidence = None
         read = super().read_observation
         prep = entry == "Screen.ReadPreparation"
         facts = getattr(self, "facts", None) or {}
@@ -289,10 +290,15 @@ class PrepLink:
             except Exception as exc:
                 rejected = exc
                 raise
+            if capture is not None:
+                return capture.read(original, frame, observations[0] if observations else None)
             return original(frame)
 
         previous = None
         for attempt in range(2):
+            from desktop_prep_evidence import Capture
+            self._prep_evidence = None
+            capture = Capture(self) if prep and joint else None
             started = perf_counter()
             reader.read = checked
             try:
@@ -305,6 +311,8 @@ class PrepLink:
             self.guard.check()
             if rejected is not None:
                 raise rejected
+            if capture is not None:
+                capture.bind(result)
             if initial:
                 return result
             if not shop:

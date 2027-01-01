@@ -211,6 +211,7 @@ def main():
               "test_ark_swap_roster", "test_ark_swap_context", "test_ark_swap_cost", "test_ark_swap_chain", "test_desktop_move_evidence",
               "test_ark_buy_value", "test_ark_buy_follow", "test_ark_buy_keep",
               "test_ark_buy_retain", "test_ark_early", "test_ark_overflow",
+              "test_ark_life", "test_ark_mimic", "test_desktop_prep_evidence",
               "test_desktop_blind_tiles",
               "test_ark_pair_audit", "test_ark_pair_training", "test_desktop_sale_receipt",
               "test_alpha_tempo", "test_alpha_joint_series", "test_alpha040_distill",

@@ -2,7 +2,7 @@
 # training task is started. Repack from a fresh staging area on every build.
 #   .\client\package.ps1
 #   .\client\package.ps1 -WithEngine   # folder + ZIP + self-extracting WinExe
-#   .\client\package.ps1 -WithEngine -Squad 10 -Phase valid -Name ArkAuto-Joint125-Alliance13-win-x64
+#   .\client\package.ps1 -WithEngine -Squad 10 -Phase valid -Name ArkAuto-Joint126-Alliance13-win-x64
 #   .\client\package.ps1 -WithEngine -Squad 4 -Phase valid -Name ArkAuto-Lab033-win-x64
 #   .\client\package.ps1 -FrameworkDependent -Name ArkAuto-Small-win-x64
 [CmdletBinding()]
@@ -154,7 +154,7 @@ function Add-EngineBundle {
                        'desktop_tutorial_board.py','desktop_lesson.py','desktop_lesson_board.py','desktop_course.py',
                        'desktop_bison_probe.py','desktop_lesson_view.py','desktop_lesson_move.py','desktop_text.py',
                        'desktop_lesson_follow.py','desktop_lesson_evidence.py',
-                       'desktop_prep_link.py','desktop_shop_window.py','desktop_shop_field.py',
+                       'desktop_prep_link.py','desktop_prep_evidence.py','desktop_shop_window.py','desktop_shop_field.py',
                        'ladder_idle.py','ladder_performance.py','ladder_vision.py',
                        'desktop_diagnostics.py','desktop_specialist.py','desktop_joint_trial.py','ladder_adb.py','ladder_recovery.py') {
         Copy-BundleFile "$root\tools\$file" "$stage\tools\$file"
