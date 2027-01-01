@@ -8,7 +8,7 @@ import json
 import os
 from pathlib import Path
 import sys
-from time import perf_counter, time
+from time import perf_counter, process_time, time
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock, patch
@@ -161,7 +161,7 @@ def scan_fixture(live):
                 unreadTiles=[],boardSource="screen",facingSource="field",remaining=0,totalMs=1)
 
 
-def replay():
+def replay(*, cold=False):
     if not __debug__:
         raise RuntimeError("Run with assertions")
     output = Path(os.environ.get("ARK_EVIDENCE_OUTPUT",ROOT/"runs/desktop/assessment058")).resolve()/"supply-flow"
@@ -223,6 +223,19 @@ def replay():
     tasker=Tasker()
     assert tasker.bind(resources,ctl)
     tasker.screen_recognizers=SessionRecognizers(resources)
+    # Match DesktopLive startup before any supply snapshot. The cold control
+    # retains the original lazy model loading, with the same clock limits.
+    startup = dict(cold=cold, warmMs=0, warmCpuMs=0, warmFlags={})
+    if not cold:
+        from desktop_text import warm_joint
+        wall, cpu = perf_counter(), process_time()
+        flags = warm_joint(tasker, pc=True)
+        startup.update(warmMs=round((perf_counter()-wall)*1000, 2),
+                       warmCpuMs=round((process_time()-cpu)*1000, 2), warmFlags=flags)
+    (logdir/"startup.json").write_text(json.dumps(startup, indent=2)+"\n", encoding="utf8")
+    assert not ctl.taps
+    if not cold:
+        assert flags == dict(shopWarm=True, nativeTextWarm=True, nativeDigitsWarm=True), startup
     slots=merge(read_json(KIT/"calib/slots.json"),read_json(KIT/"calib/pc/slots.json"))
     backend=AlphaBackend(AlphaPolicy(KIT/"models/alpha-ark/econ-v0.3.0"))
     sc=DesktopSidecar(str(KIT/"engines/newsim-lifted"),version=native.NEWSIM_VERSION,**backend.engine_options)
@@ -321,12 +334,15 @@ def replay():
         assert not valid_supply(changed,nodes,"pc",mode)
         result=live.logs[0]["result"]
         checks=result["supplyTiming"]["checks"]
-        summary=dict(offline=True,verifiedLive=False,deviceInputs=0,actualFrames=1,
+        summary=dict(offline=True,verifiedLive=False,deviceInputs=0,actualFrames=1,**startup,
                      simulated=["confirmation","clock ticks","preparation","rack scan","battle markers"],
                      modelSlot=live.command["slot"],id=live.offer["id"],round=live.state.round,
                      virtualInputs=len(ctl.taps),duplicateInputs=0,receiptVerified=True,nativeNodes=len(nodes),
+                     observedMs=[r["observedMs"] for r in checks],
                      checkedMs=[r["checkedMs"] for r in checks],remainingMs=[r["leftMs"] for r in checks])
         label="source" if APP==ROOT else "bundle"
+        if cold:
+            label="cold-"+label
         (output/(label+".json")).write_text(json.dumps(summary,indent=2)+"\n",encoding="utf8")
         print(json.dumps(summary))
     finally:
@@ -337,5 +353,7 @@ def replay():
 if __name__=="__main__":
     if sys.argv[1:]==["--replay"]:
         replay()
+    elif sys.argv[1:]==["--cold-replay"]:
+        replay(cold=True)
     else:
         unittest.main()
