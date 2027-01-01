@@ -4,6 +4,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[第 135 批 · 独立复赛](docs/四人终极模拟独立复赛-135.md) · [预注册](tools/ark_scout_trial.py) · [大样本区间](tools/ark_paired.py) · [逐局复核](tools/ark_scout_score.py)<!-- runs/desktop/assessment135/README.md -->
+
 [第 134 批 · 隐藏战预演与购卡复核](docs/隐藏战预演与购卡复核-v0.12.8.md) · [预演](tools/ark_scout.rs) · [训练](tools/ark_scout_fit.py) · [重跑](tools/ark_scout_review.py) · [单人移动](tools/ark_scout_single.py) · [时限](tools/ark_scout_budget.py) · [并行计算](tools/ark_scout_direct.rs) · [腾位代价](tools/ark_space.py) · [姓名](tools/ark_shop_name.py)<!-- runs/desktop/assessment134/README.md -->
 
 [第 133 批 · 核心保护与买后部署](docs/核心保护与买后部署-v0.12.7.md) · [开局采集](tools/ark_guard_collect.py) · [连续动作](tools/ark_guard_field.rs) · [核心保护](tools/ark_shield.rs) · [收益模型](tools/ark_guard_fit.py) · [开发对照](tools/ark_guard_dev.py) · [收尾预警](tools/ark_guard_end.py) · [延迟出售](tools/ark_defer_audit.py)<!-- runs/desktop/assessment133/README.md -->
