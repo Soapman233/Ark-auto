@@ -4,6 +4,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[第 136 批 · 本人布局与换位排序](docs/本人布局与单次预演排序-136.md) · [布局特征](tools/ark_own_board.py) · [风险训练](tools/ark_own_experiment.py) · [收益排序](tools/ark_rescue.py) · [改选重跑](tools/ark_rescue_trial.py) · [限时预演](tools/ark_rescue_speed.py) · [操作复核](tools/ark_rescue_window.py)<!-- runs/desktop/assessment136/README.md -->
+
 [第 135 批 · 手牌出售与缺席预演](docs/手牌出售与缺席预演-v0.12.9.md) · [售前核对](tools/desktop_sale_evidence.py) · [三局回归](tests/test_joint_sale_scores.py) · [空席与召唤物](tools/ark_scout_seats.py) · [Rust 预演](tools/ark_scout_seats.rs)
 
 [第 135 批 · 独立复赛](docs/四人终极模拟独立复赛-135.md) · [预注册](tools/ark_scout_trial.py) · [大样本区间](tools/ark_paired.py) · [逐局复核](tools/ark_scout_score.py)<!-- runs/desktop/assessment135/README.md -->

@@ -215,6 +215,7 @@ def main():
               "test_ark_guard", "test_ark_shield", "test_ark_defer",
               "test_ark_shop_name","test_ark_space","test_ark_scout",
               "test_ark_paired", "test_ark_scout_trial", "test_ark_scout_seats",
+              "test_ark_own_board", "test_ark_own_risk", "test_ark_rescue",
               "test_desktop_shop.ShopTests.test_paid_portrait_needs_current_operator_name_before_selection",
               "test_desktop_shop.ShopTests.test_paid_name_veto_revokes_copy_and_keeps_reward_out",
               "test_ladder_recovery.RecoveryTests.test_name_veto_uses_one_verified_passive_recovery",
