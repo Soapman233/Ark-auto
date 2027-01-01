@@ -119,7 +119,7 @@ def _verify_joint(live, *, layout=False):
     if (tracked["board"] != own["board"] or tracked["hand"] != own["hand"]
             or tracked["temp"][:5] != own["temp"][:5]
             or len(own["temp"]) > 5 and own["temp"] != tracked["temp"]
-            or layout and original != tracked):
+            or layout and not _same(original,tracked)):
         live.mark_holdings_dirty("board", "hand", "temp")
         live.save()
         raise ValueError("调阵前持有棋子或装备已变化，已停止，需重新盘点")
@@ -158,6 +158,8 @@ def protect(live):
     if bound is not None:
         plan = live.end.plan
         live.end.joint_roster = bound + deepcopy((plan["board"], plan["adapterLayout"].get("swaps", [])))
+        if any(p and p.get("kind")=="token" for p in bound[2]["board"]):
+            live.end.summon_origin = deepcopy(_summon_origin(live))
 
 
 def _protect_swaps(live):
@@ -239,6 +241,186 @@ def _summon_slots(live, own, current):
         for (owner,token), total in counts.items())
 
 
+def _same(a,b):
+    # Python equality alone would let True stand in for UID 1.
+    if type(a) is not type(b):
+        return False
+    if isinstance(a,dict):
+        return a.keys()==b.keys() and all(_same(a[k],b[k]) for k in a)
+    if isinstance(a,(tuple,list)):
+        return len(a)==len(b) and all(_same(x,y) for x,y in zip(a,b))
+    return a==b
+
+
+def _summon_origin(live):
+    e = live.end
+    return (e.row.get("commandId"),e.plan.get("adapterLayout"),e.rnd,e.stage,
+            live.state.mode_id,live.state.game,e.st["self"].get("deployField"))
+
+
+def _summon_pieces(own):
+    cells = set()
+    for zone in ("board","hand","temp"):
+        for p in own[zone]:
+            if p is None and zone!="board":
+                continue
+            if not isinstance(p,dict) or p.get("kind") not in ("chess","token","item"):
+                return False
+            if zone!="board":
+                continue
+            row,col = p.get("row"),p.get("col")
+            if (p["kind"]=="item" or p["kind"]=="token" and p.get("count")!=1
+                    or p.get("dir") not in (None,"UP","DOWN","LEFT","RIGHT")
+                    or any(type(n) is not int or n<0 for n in (row,col))
+                    or (row,col) in cells):
+                return False
+            tiles = own.get("deployTiles")
+            if tiles is not None and (not isinstance(tiles,dict) or not tiles.get(f"{row},{col}")):
+                return False
+            cells.add((row,col))
+    return True
+
+
+def _summon_snapshot(live):
+    e, state = live.end, live.state
+    _verify_joint(live,layout=True)
+    meta = e.plan["adapterLayout"]
+    own = e.st["self"]
+    current = [p for p in own["board"] if p and p["kind"]=="chess"]
+    cid = e.row.get("commandId")
+    if (not getattr(e,"joint_roster",None) or not isinstance(cid,str) or not cid.strip()
+            or not _same(getattr(e,"summon_origin",None),_summon_origin(live)) or meta.get("retained") is not True
+            or meta.get("links",[])!=[] or meta.get("swaps",[])!=[] or live.backend.policy.preparation.links
+            or not meta.get("native040") or meta.get("source")!="alpha-ark" or not live.a.multi
+            or live.req.get("mode")!="joint" or live.income_rules or state.reconnecting
+            or getattr(state,"dirty_areas",None)
+            or any(getattr(state,k,None) is not None for k in
+                   ("pending_action","pending_equipment_reward","pending_mimic_recruit","layout_step"))
+            or e.tokens or e.equipment or getattr(e,"queue",None) or getattr(e,"room",None)
+            or (e.receipts.get("sidecar") or {}).get("ops")!=[]
+            or any(e.receipts.get(k) for k in ("makeRoom","equipment","temp","tail","overflow","summons","removed"))
+            or any(k in e.receipts for k in ("ready","layoutTiming"))
+            or own.get("canReady") is not True or not current or not _same(current,e.final)
+            or not _same(e.plan["board"],current) or not _same(e.joint_roster[3],current)
+            or not all(_same(own[k],e.joint_roster[2][k]) for k in ("board","hand","temp"))
+            or len(current)!=live.track.deployed_chess_count() or len(current)!=own["deployCount"]
+            or len(own["hand"])!=10 or len(own["temp"])!=5
+            or not any(p and p.get("kind")=="token" for p in own["board"])
+            or not _summon_pieces(own) or not _summon_slots(live,own,current)):
+        raise ValueError("保阵时无法核实召唤物、持有区或收尾队列，已停止操作")
+    return deepcopy({k:own[k] for k in ("board","hand","temp")})
+
+
+def skip_retained_summons(live):
+    """A retained chess-only projection must not withdraw deployed summons."""
+    e = live.end
+    origin = getattr(e,"summon_origin",None)
+    meta = e.plan.get("adapterLayout") or {}
+    if origin is None:
+        if (live.req.get("mode")=="joint" and live.a.multi and meta.get("native040")
+                and meta.get("source")=="alpha-ark" and meta.get("retained") is True
+                and any(p and p.get("kind")=="token" for p in e.st["self"]["board"])):
+            raise ValueError("缺少保阵前的召唤物记录，未执行调阵")
+        return False
+    if not _same(origin,_summon_origin(live)):
+        raise ValueError("召唤物保阵指令或模型回执已变化，未执行调阵")
+    if meta.get("retained") is not True:
+        return False
+    before = _summon_snapshot(live)
+    if any(k in e.receipts for k in ("layout","retainedSummons","tailSkipped")):
+        raise ValueError("召唤物保阵记录重复，已停止收尾")
+    proof = dict(commandId=origin[0],game=live.state.game,round=e.rnd,stage=e.stage,
+                 mode=live.state.mode_id,before=before)
+    e.receipts.update(adapterLayout=dict(meta,swaps=[],links=[]),rosterSource="alpha-ark",
+                      rosterUids=[p["uid"] for p in e.final],retainedSummons=proof,
+                      layout=dict(actions=[],skipped="retainedSummons"))
+    e.summon_proof = deepcopy((_retained_identity(e),proof))
+    return True
+
+
+def _check_summon_proof(live,ready):
+    e = live.end
+    saved = getattr(e,"summon_proof",None)
+    proof = e.receipts.get("retainedSummons")
+    layout = e.receipts.get("layout") or {}
+    tail = e.receipts.get("tailSkipped")
+    if (saved is None or not isinstance(proof,dict) or not _same(saved[0],_retained_identity(e))
+            or layout!=dict(actions=[],skipped="retainedSummons")
+            or tail not in (None,"retainedSummons") or ready and tail!="retainedSummons"
+            or not _same(proof,saved[1])):
+        raise ValueError("召唤物保阵凭证缺失或发生变化，已停止收尾")
+    now = _summon_snapshot(live)
+    if not _same(now,saved[1]["before"]):
+        raise ValueError("召唤物保阵后持有区发生变化，已停止收尾")
+    if ready:
+        proof["after"] = now
+    return True
+
+
+def valid_retained_summons(row,game_num,mode_id):
+    """Cross-check the no-input branch against the original END and both inventories."""
+    from desktop_core_guard import _summon_limit
+    try:
+        result, st = row["result"],row["state"]
+        proof, own, match = result["retainedSummons"],st["self"],st["match"]
+        meta = result["adapterLayout"]
+        native = meta["native040"]
+        cid = row["commandId"]
+        if (row["decision"]!="prep" or row["command"]!={"name":"end"} or row.get("error")
+                or row["action"]!="end" or not _same(row["actionId"],0)
+                or not row.get("decisionSource") and row["alphaArk"]["action"]["kind"]!="end"
+                or not isinstance(cid,str) or not cid.strip() or type(game_num) is not int or game_num<0
+                or not isinstance(mode_id,str) or not mode_id.startswith("mode_multi")
+                or type(row["round"]) is not int or not 1<=row["round"]<=15
+                or not _same(match["round"],row["round"]) or st["config"]["modeId"]!=mode_id
+                or not isinstance(match["stageId"],str) or not match["stageId"].strip()
+                or type(own["deployCount"]) is not int or own["canReady"] is not True
+                or result["layout"]!={"actions":[],"skipped":"retainedSummons"}
+                or result["tailSkipped"]!="retainedSummons" or result["rosterSource"]!="alpha-ark"
+                or result["sidecar"]["ops"]!=[] or result["ready"]["submitted"] is not True
+                or any(k in result for k in ("layoutTiming","proposedRosterUids","normalLayout"))
+                or any(result.get(k) for k in ("makeRoom","equipment","temp","tail","overflow",
+                                                "summons","skippedSummons","removed","skippedEquipment"))
+                or meta["source"]!="alpha-ark" or meta["retained"] is not True
+                or meta["mode"]!="coop" or meta["placement"]!="placement-v0.3.0"
+                or not (isinstance(meta.get("reason"),str) and meta["reason"].strip()
+                        or meta.get("endGuard") in ("pendingCore","mainBond","mainTier","formation",
+                                                     "completeCore","lastPair","eliteCore"))
+                or meta["links"]!=[] or meta["swaps"]!=[] or native["model"]!="econ-v0.4.0"
+                or native["mode"]!="coop" or native["team"] is not False
+                or type(native["us"]) is not int or native["us"]<0):
+            return False
+        seen, owners, counts = set(), {}, {}
+        saved = {k:own[k] for k in ("board","hand","temp")}
+        if (any(type(v) is not list for v in saved.values())
+                or len(saved["hand"])!=10 or len(saved["temp"])!=5 or not _summon_pieces(own)
+                or not _same(proof,dict(commandId=cid,game=game_num,round=row["round"],
+                                         stage=match["stageId"],mode=mode_id,before=saved,after=saved))):
+            return False
+        for zone,pieces in saved.items():
+            for p in pieces:
+                if p is None and zone!="board":
+                    continue
+                uid,kind = p["uid"],p["kind"]
+                if (type(uid) is not int or uid<=0 or uid in seen
+                        or not isinstance(p["id"],str) or not p["id"] or not isinstance(p["items"],list)):
+                    return False
+                seen.add(uid)
+                if zone=="board" and kind=="chess":
+                    owners[uid]=p["id"]
+                if kind=="token":
+                    owner,count=p["ownerUid"],p["count"]
+                    if type(owner) is not int or type(count) is not int or count<=0 or p["items"]!=[]:
+                        return False
+                    key=owner,p["id"]
+                    counts[key]=counts.get(key,0)+count
+        return (0<len(owners)==own["deployCount"] and _same(list(owners),result["rosterUids"])
+                and len(saved["board"])>len(owners) and all(owner in owners and _summon_limit(owners[owner],tid)==count
+                                                  for (owner,tid),count in counts.items()))
+    except (KeyError,IndexError,TypeError,AttributeError,ValueError,ImportError,OSError,RuntimeError):
+        return False
+
+
 def _full_roster(live):
     e = live.end
     own = e.st["self"]
@@ -302,6 +484,10 @@ def _retained_identity(e):
 def check_retained(live, *, ready=False):
     """Recheck before temporary inventory resolution, on its return and before Ready."""
     e = live.end
+    if (getattr(e,"summon_proof",None) is not None or "retainedSummons" in e.receipts
+            or (e.receipts.get("layout") or {}).get("skipped")=="retainedSummons"
+            or e.receipts.get("tailSkipped")=="retainedSummons"):
+        return _check_summon_proof(live,ready)
     saved = getattr(e,"retained_full",None)
     proof = getattr(e,"retained_proof",None)
     held = ((e.receipts.get("layout") or {}).get("skipped") == "noFreeSlot"
@@ -333,5 +519,5 @@ def keep_full_tail(live):
     e = live.end
     if not check_retained(live):
         return False
-    e.receipts["tailSkipped"] = "noFreeSlot"
+    e.receipts["tailSkipped"] = e.receipts["layout"]["skipped"]
     return True

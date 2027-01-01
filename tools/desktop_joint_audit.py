@@ -352,12 +352,88 @@ def _check_ready_collisions(ready, peers, errors):
             del starts[aid]
 
 
+_END_CHAIN = ("Prep.End", "End.Plan", "End.Roster", "End.Layout", "End.Equipment", "End.Tokens",
+              "End.Temp", "End.TempHead", "End.TempDone", "End.Tail", "End.TailHead", "End.TailDone",
+              "End.Ready", "End.ReportReady")
+_END_MOVES = ("Motion.", "Withdraw.", "Layout.DeploySequence.", "Board.", "Equip.", "HandSale.")
+_END_MARKERS = tuple(k.encode() for k in ("Prep.End", "End.", *_END_MOVES))
+
+
+def _retained_native(lines, pid, zone, previous, click, reported):
+    """Join an unchanged inventory to the enclosing END task and the independently audited Ready."""
+    if (not positive(pid) or zone is None or not all(map(epoch,(previous,click,reported)))
+            or not previous < click <= reported):
+        return False
+    marker = f"[Px{pid}]".encode()
+    nodes = {}
+    try:
+        # Rotation may split a lifecycle. Index each phase before checking chronological order.
+        for line in lines:
+            if not line.split(b"]",2)[-1].startswith(marker) or not any(k in line for k in _END_MARKERS):
+                continue
+            when = datetime.fromisoformat(line[1:24].decode("ascii")).replace(tzinfo=zone).timestamp()
+            if not previous < when <= reported+.1:
+                continue
+            task = None
+            if b"[msg=Node.Action.Starting]" in line:
+                phase = "start"
+                raw = line.split(b"[details=",1)[1].rstrip()[:-1]
+            elif b"PipelineTask node done [result=" in line:
+                phase = "done"
+                raw, rest = line.split(b"[result=",1)[1].rsplit(b"] [task_id_=",1)
+                task, closed, _ = rest.partition(b"]")
+                if not closed or not task.isdigit() or line.count(b"[task_id_=")!=1:
+                    return False
+                task = int(task)
+            elif b"::run_action]" in line and b"[result=" in line:
+                phase = "run"
+                raw = line.split(b"[result=",1)[1].rstrip()[:-1]
+            else:
+                continue
+            node = json.loads(raw)
+            name = node["name"]
+            if name.startswith(_END_MOVES):
+                return False
+            if not name.startswith(("Prep.End","End.")):
+                continue
+            if (name not in _END_CHAIN or (name,phase) in nodes or not positive(node["action_id"])
+                    or phase=="run" and (b"[data.repeat=1]" not in line or b"[i=0]" not in line
+                                         or line.count(b"[i=")!=1 or line.count(b"[data.repeat=")!=1)):
+                return False
+            nodes[name,phase] = when,node,task
+        task_id, last, seen = None, previous, set()
+        for name in _END_CHAIN:
+            start, a, _ = nodes[name,"start"]
+            run, b, _ = nodes[name,"run"]
+            done, c, owner = nodes[name,"done"]
+            if task_id is None:
+                task_id = owner
+            if (not last <= start <= run <= done or not positive(owner) or owner!=task_id
+                    or not positive(a["task_id"]) or owner!=a["task_id"]
+                    or type(a["parent_task_id"]) is not int or a["parent_task_id"]!=0
+                    or a["task_parent"] is not None or a["parent"]["kind"]!="node"
+                    or a["action_id"]!=b["action_id"] or a["action_id"]!=c["action_id"]
+                    or b["success"] is not True or b["action"]!="Custom" or c["completed"] is not True
+                    or not positive(c["reco_id"]) or c["reco_id"]!=a["reco_id"]
+                    or not positive(c["node_id"]) or c["node_id"]!=a["parent"]["id"]):
+                return False
+            for key,value in (("node",a["parent"]["id"]),("reco",a["reco_id"]),("action",a["action_id"])):
+                if not positive(value) or (key,value) in seen:
+                    return False
+                seen.add((key,value))
+            last = done
+        return (nodes["End.Ready","start"][0] <= click <= nodes["End.Ready","run"][0]
+                and start <= reported+.002 and reported <= run+.002)
+    except (IndexError, KeyError, TypeError, ValueError, AttributeError, OverflowError, OSError):
+        return False
+
+
 def native_events(folder, pid, zone, device, errors, window=None, tactics=None, ready=None, supply=None,
                   *, reject_mumu_supply=False, timeline=None, check_shop_inputs=False, check_sales=False,
                   check_ready_origin=False, check_tactic_origin=False, check_tactic_receipts=False,
                   reject_failed_task=False, tactic_bounds=None, strict_tactics=False, ordered_tactics=False,
                   check_ready_status=False, briefing_wait=None, supply_until=None, strict_ready_echo=False,
-                  hand_actions=None, hand_lifecycle=None):
+                  hand_actions=None, hand_lifecycle=None, retained_lines=None):
     """Count actual run_action records. Join lifecycle events only as supporting evidence."""
     clicks, other = [], []
     files = [*folder.glob("maafw*.log"), *folder.glob("maafw*.log.gz")]
@@ -390,6 +466,10 @@ def native_events(folder, pid, zone, device, errors, window=None, tactics=None, 
             opener = gzip.open if path.suffix == ".gz" else open
             with opener(path, "rb") as stream:
                 for line in stream:
+                    if (retained_lines is not None and line.split(b"]",2)[-1].startswith(marker)
+                            and (b"[msg=Node.Action.Starting]" in line or b"PipelineTask node done" in line
+                                 or b"::run_action]" in line) and any(k in line for k in _END_MARKERS)):
+                        retained_lines.append(line)
                     if ready_status is not None and line.split(b"]", 2)[-1].startswith(marker):
                         ready_status.observe(line, path)
                     if (tactic_receipts is not None
@@ -3174,8 +3254,11 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
     tactic_bounds = {} if strict_evidence else None
     hand_actions = {} if release >= (0, 12, 9) else None
     hand_lifecycle = {} if hand_actions is not None else None
+    retained_lines = [] if release >= (0,13,0) and any(
+        "retainedSummons" in obj(r.get("result")) for r in rows) else None
     clicks, other = native_events(root / "maa", status.get("pid"), zone, device, errors, window,
                                   tactic_nodes, native_ready, supply_nodes,
+                                  retained_lines=retained_lines,
                                   hand_actions=hand_actions, hand_lifecycle=hand_lifecycle,
                                   reject_mumu_supply=reject_mumu_supply, timeline=timeline,
                                   check_shop_inputs=check_claims, check_sales=check_sales,
@@ -3196,6 +3279,32 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
     stages, bosses, disabled = set(), set(), set()
     for row_index, row in enumerate(rows):
         kind, rnd = row.get("decision"), row.get("round")
+        if release >= (0,13,0):
+            receipt = obj(row.get("result"))
+            own = obj(obj(row.get("state")).get("self"))
+            original, hand = own.get("board"), own.get("hand")
+            layout_skip = obj(receipt.get("layout")).get("skipped")
+            retained = obj(receipt.get("adapterLayout")).get("retained") is True
+            full = (layout_skip=="noFreeSlot" and receipt.get("tailSkipped")=="noFreeSlot"
+                    and isinstance(hand,list) and len(hand)==10
+                    and all(obj(p).get("kind") in ("chess","token") for p in hand)
+                    and positive(own.get("deployCount")) and own["deployCount"]==own.get("deployCap"))
+            missing = (kind=="prep" and row.get("action")=="end" and verified_model=="econ-v0.4.0"
+                       and not obj(receipt.get("layout")))
+            if ("retainedSummons" in receipt or layout_skip=="retainedSummons"
+                    or receipt.get("tailSkipped")=="retainedSummons"
+                    or ((missing or retained and not full) and isinstance(original,list)
+                        and any(obj(p).get("kind")=="token" for p in original))):
+                from desktop_end_guard import valid_retained_summons
+                _kit_path()
+                previous = next((r.get("t") for r in reversed(rows[:row_index])
+                                 if r.get("decision") in ("prep start","prep","prep recovery")),start_t)
+                at = row.get("t")
+                sent = [t for t in clicks if epoch(previous) and epoch(at) and previous<t<=at]
+                if (verified_model!="econ-v0.4.0" or not isinstance(game,str) or not game[4:].isdigit()
+                        or not valid_retained_summons(row,int(game[4:]),mode_id) or len(sent)!=1
+                        or not _retained_native(retained_lines or [],status.get("pid"),zone,previous,sent[0],at)):
+                    errors.add("retainedSummonsMismatch")
         if release >= (0, 11, 2) and kind in ("equipment reward", "pager reward", "equipment reward already closed"):
             from desktop_equipment_reward import recorded
             if not recorded(row):
@@ -3495,6 +3604,7 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
     if strict_timeline:
         structural.add("settlementMismatch")
     structural.add("alphaModelMismatch")
+    structural.add("retainedSummonsMismatch")
     continuous = bool(eligible and not errors.intersection(structural))
     accepted = continuous and not errors
     return dict(session=session, gameLog=game, preAttachWarnings=prelude,

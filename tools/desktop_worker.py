@@ -1326,8 +1326,8 @@ class DesktopLive(PrepLink):
         return result
 
     def io_end_layout(self):
-        from desktop_end_guard import skip_unknown_facing, skip_unplaceable
-        if not skip_unknown_facing(self) and not skip_unplaceable(self):
+        from desktop_end_guard import skip_retained_summons, skip_unknown_facing, skip_unplaceable
+        if not skip_retained_summons(self) and not skip_unknown_facing(self) and not skip_unplaceable(self):
             return super().io_end_layout()
 
     def io_end_temp(self):
