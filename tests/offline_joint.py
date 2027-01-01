@@ -55,7 +55,7 @@ SUITES = {
     "policy_integrity": ["PolicyIntegrity"],
     "stop_channel": ["StopChannelTests"],
     "replacement": ["ReplacementTests"],
-    "sale_guard": ["SaleGuardTests"],
+    "sale_guard": ["SaleGuardTests", "HandSaleTests"],
     "sale_evidence": ["SaleEvidenceTests"],
     "supply_provenance": ["SupplyProvenance"],
     "shop_copy": ["CopyTests"],
@@ -204,7 +204,8 @@ def main():
     os.environ.pop("ARK_DESKTOP_REPLAY_ROOT", None)
     sys.path.insert(0, str(Path.cwd() / "tests"))
     names = [f"test_desktop_{module}.{case}" for module, cases in SUITES.items() for case in cases]
-    names += ["test_alpha_challenger", "test_alpha040_branch", "test_alpha_tempo", "test_alpha_joint_series", "test_alpha040_distill",
+    names += ["test_alpha_challenger", "test_alpha040_branch", "test_ark_action_pairs", "test_ark_policy",
+              "test_alpha_tempo", "test_alpha_joint_series", "test_alpha040_distill",
               "test_alpha040_lineups", "test_alpha040_explore", "test_alpha040_credit", "test_alpha040_paired_review",
               "test_desktop_shop_orders", "test_desktop_shop_debit", "test_desktop_shop_hand", "test_desktop_shop_elite", "test_desktop_shop_gear", "test_desktop_shop_cascade", "test_desktop_rack_layout", "test_desktop_end_guard",
               "test_ladder_recovery.RecoveryTests.test_capacity_stop_requires_exact_input_free_trace",

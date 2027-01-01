@@ -2,7 +2,7 @@
 # training task is started. Repack from a fresh staging area on every build.
 #   .\client\package.ps1
 #   .\client\package.ps1 -WithEngine   # folder + ZIP + self-extracting WinExe
-#   .\client\package.ps1 -WithEngine -Squad 10 -Phase valid -Name ArkAuto-Joint115-Alliance13-win-x64
+#   .\client\package.ps1 -WithEngine -Squad 10 -Phase valid -Name ArkAuto-Joint116-Alliance13-win-x64
 #   .\client\package.ps1 -WithEngine -Squad 4 -Phase valid -Name ArkAuto-Lab033-win-x64
 #   .\client\package.ps1 -FrameworkDependent -Name ArkAuto-Small-win-x64
 [CmdletBinding()]

@@ -68,14 +68,20 @@ def setting(folder, arm, seed):
     return env
 
 
-def simulate(engine, folder, output, seed, arm, plan):
+def simulate(engine, folder, output, seed, arm, plan, *, paired_label=False):
+    if paired_label:
+        require(plan and arm == "base" and read(folder.parent/"config.json").get("purpose") ==
+                "preference-training-only", "Interventions need a separate data collection plan")
     settings = setting(folder, arm, seed)
     target = output/str(seed)/(arm if plan is None else f"{arm}-at-{plan['step']}")
     target.mkdir(parents=True, exist_ok=False)
     env = {k:v for k,v in os.environ.items() if not k.upper().startswith(("SH_","ECON_","SP_","UPEVAL_",KEY))}
     settings[KEY] = json.dumps({} if plan is None else {seed:plan}, separators=(",",":"))
     args = [str(engine), str(target), "policy", "1", str(seed), str(ref.WEIGHTS), "1", "1"]
+    # No intervention is an on-policy sample. Only separately planned pairs
+    # may supply their outcome difference to the preference estimator.
     save(target/"plan.json", dict(offline=True, deviceInputs=0, trainingEligible=False,
+                                  pairedOutcomeOnly=paired_label,
                                   engine=digest(engine), args=args, settings=settings))
     with (target/"engine.log").open("xb") as f:
         subprocess.run(args, cwd=ENGINE.parents[3], env={**env, **settings}, stdout=f,

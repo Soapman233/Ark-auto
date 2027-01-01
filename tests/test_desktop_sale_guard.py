@@ -248,6 +248,188 @@ class SaleGuardTests(unittest.TestCase):
         self.tasker.add_context_sink.assert_not_called()
 
 
+class HandSaleTests(unittest.TestCase):
+    """Open the hand details and exercise the final sale on a fake task."""
+
+    def setUp(self):
+        self.now = 101.
+        self.frame = NS(round=6, text=Mock(return_value="48"), spectator=False,
+                        identity=dict(id="ordinary", candidateIds=["ordinary"]))
+
+        def require_own(frame):
+            if frame.spectator:
+                raise RuntimeError("观战")
+
+        self.enterContext(patch.object(sale, "perf_counter", lambda: self.now))
+        self.enterContext(patch.dict(sys.modules, {
+            "maa.context": NS(ContextEventSink=object),
+            "harness.screen.native": NS(Frame=lambda ctx, image: image),
+            "harness.screen.read": NS(screen_integer=lambda frame, *a: frame.round,
+                                      chess_identity=lambda reader, frame: frame.identity),
+            "desktop_spectator": NS(require_own=require_own),
+        }))
+        self.rec = NS(expected_round=6, inspect=False, source=(500, 600, 1, 1),
+                      identity_mismatch=False, analyze=self.original)
+        self.session = s = NS(desktop_dispatch_required=True, _recognizers={"ArkHandSale": NS(active=self.rec)})
+        self.port = port = NS(screen_recognizers=s, add_context_sink=Mock(return_value=42),
+                              remove_context_sink=Mock(), post_stop=Mock(return_value=object()))
+        self.piece = NS(kind="chess", id="ordinary", uid=7)
+        self.origin = dict(area="hand", idx=1, piece=self.piece)
+        self.removal = NS(rnd=6, stage="a", tasker=port, loc=self.origin, piece=self.piece)
+        self.state = NS(game=0, round=6, stage_id="a", clock_round=6, end_round=None, reconnecting=False,
+                        pending_action=dict(action="sell", round=6, areas=["hand"]))
+        self.live = s.desktop_wait_owner = NS(
+            tasker=port, reader=object(), req=dict(mode="joint"), a=NS(multi=True),
+            slots={"hand":{"centersByView":{"normal":[(400,600),(500,600)]}}},
+            _removal=self.removal, track=NS(_loc_by_uid=lambda uid: dict(self.origin)),
+            state=self.state, gd=NS(boss_round=14,hidden_round=15), guard=NS(pc=False,check=Mock()),
+            row=dict(commandId="one",round=6,reserveSec=21), command=dict(name="sell",uid=7),
+            clock=NS(_pending_at=100.,layout_reserve=lambda *a,**kw:12),
+            prep_deadline=lambda:155., _joint_ready_bounds=lambda:(155.,120), start_prep_timer=Mock())
+        s.live = NS(active=NS(live=self.live))
+        self.ctx = NS(tasker=port, get_task_job=lambda:NS(job_id=3),
+                      get_node_data=lambda name:dict(action=dict(type="Click",param={}),
+                                                     repeat=1,pre_delay=0,post_delay=200))
+        self.sent = []
+        self.after_open = lambda:None
+        self.code = NS(run_task=self.native)
+        self.install = self.code,"HandSale.Run","HandSale.Click","ArkHandSale","sell"
+        sale._install(*self.install)
+
+    def original(self, ctx, args):
+        box = self.rec.source if args.node_name=="HandSale.Open" else (640,360,1,1)
+        return NS(box=box,detail=dict(round=6))
+
+    def native(self, tasker, name, override):
+        self.assertEqual(override["HandSale.Open"]["next"][1], sale._BLOCKED)
+        sink = tasker.add_context_sink.call_args.args[0]
+        def invoke(node,kind):
+            return self.rec.analyze(self.ctx,NS(node_name=node, image=self.frame,
+                                                 custom_recognition_param=sale.json.dumps(kind)))
+        def halted():
+            self.frame.round = 6
+            self.frame.spectator = False
+            self.frame.identity = dict(id="ordinary",candidateIds=["ordinary"])
+            self.assertIsNone(invoke("HandSale.Click","sell"))
+            self.assertIsNotNone(invoke(sale._BLOCKED,sale._BLOCKED))
+            return NS(finished=lambda key:False,nodes=[])
+        if invoke("HandSale.Open","open") is None:
+            return halted()
+        self.sent.append("open")
+        self.after_open()
+        result = invoke("HandSale.Click","sell")
+        if result is None:
+            return halted()
+        proof = dict(name="HandSale.Click",task_id=3,reco_id=4,action_id=5)
+        sink.on_raw_notification(self.ctx,"Node.Recognition.Succeeded",
+            dict(proof,reco_details=dict(name="HandSale.Click",reco_id=4,box=list(result.box))))
+        sink.on_raw_notification(self.ctx,"Node.Action.Starting",proof)
+        self.sent.append("sell")
+        return NS(finished=lambda key:key=="HandSale.Click",
+                  nodes=[NS(action=NS(action_id=5),recognition=NS(reco_id=4))])
+
+    def run_order(self):
+        return self.code.run_task(self.port,"HandSale.Run")
+
+    def blocked(self, opened=True):
+        with self.assertRaises(RuntimeError):
+            self.run_order()
+        self.assertEqual(self.sent, ["open"] if opened else [])
+        self.assertEqual(self.rec.analyze,self.original)
+        self.assertNotIn("removalClock",self.live.row)
+
+    def test_confirmed_hand_order_bound_once(self):
+        sale._install(*self.install)
+        self.run_order()
+        self.assertEqual(self.sent,["open","sell"])
+        self.assertEqual(self.rec.analyze,self.original)
+        self.port.remove_context_sink.assert_called_once_with(42)
+        self.assertNotIn("removalClock",self.live.row)
+        with self.assertRaises(RuntimeError):
+            self.run_order()
+        self.assertEqual(self.sent,["open","sell"])
+
+    def test_same_name_different_rank_stays_blocked_on_later_clean_frame(self):
+        self.frame.identity = dict(id="elite",candidateIds=["elite"])
+        self.blocked()
+
+    def test_ambiguous_detail_does_not_fall_back_to_base(self):
+        self.frame.identity = dict(id=None,candidateIds=["ordinary","elite"])
+        self.blocked()
+
+    def test_known_elite_intentionally_sold(self):
+        self.piece.id = "elite"
+        self.frame.identity = dict(id="elite",candidateIds=["elite"])
+        self.run_order()
+        self.assertEqual(self.sent,["open","sell"])
+
+    def test_first_round_unreadable_even_with_native_expected_value(self):
+        self.frame.round = None
+        self.blocked(False)
+
+    def test_second_round_changed(self):
+        self.after_open = lambda:setattr(self.frame,"round",7)
+        self.blocked()
+
+    def test_second_frame_is_spectator(self):
+        self.after_open = lambda:setattr(self.frame,"spectator",True)
+        self.blocked()
+
+    def test_previous_pc_wrapper_rejected_round(self):
+        self.rec.reason = "round mismatch"
+        self.after_open = lambda:setattr(self.rec,"_desktop_round_blocked",True)
+        self.blocked()
+
+    def test_hud_shortened_after_open(self):
+        self.after_open = lambda:setattr(self.frame.text,"return_value","8")
+        self.blocked()
+
+    def test_local_clock_expires_during_recognition(self):
+        self.after_open = lambda:setattr(self,"now",138.)
+        self.blocked()
+
+    def test_hand_slot_changed(self):
+        self.after_open = lambda:self.origin.update(idx=0)
+        self.blocked()
+
+    def test_sale_for_another_uid(self):
+        self.live.command["uid"] = 6
+        self.blocked(False)
+
+    def test_pending_request_replaced(self):
+        self.after_open = lambda:setattr(self.state,"pending_action",dict(self.state.pending_action))
+        self.blocked()
+
+    def test_removal_replaced(self):
+        self.after_open = lambda:setattr(self.live,"_removal",NS(**vars(self.removal)))
+        self.blocked()
+
+    def test_missing_session_owner(self):
+        self.session.desktop_wait_owner = None
+        self.blocked(False)
+
+    def test_end_turn_removal_uses_own_source_and_deadline(self):
+        self.live.command = dict(name="end")
+        self.state.end_round = 6
+        self.live.end = NS(rnd=6,stage="a",row=dict(round=6,decision="end recovery"))
+        del self.live.row
+        self.live.clock._pending_at = None
+        self.run_order()
+        self.assertEqual(self.sent,["open","sell"])
+
+    def test_nonjoint_and_inspection_unchanged(self):
+        raw = Mock()
+        mod = NS(run_task=raw)
+        sale._install(mod,*self.install[1:])
+        self.rec.inspect = True
+        self.assertIs(mod.run_task(self.port,"HandSale.Run",{"inspect":True}),raw.return_value)
+        self.rec.inspect = self.session.desktop_dispatch_required = self.live.a.multi = False
+        self.live.req["mode"] = "solo"
+        self.assertIs(mod.run_task(self.port,"HandSale.Run"),raw.return_value)
+        self.port.add_context_sink.assert_not_called()
+        self.assertFalse(hasattr(self.removal,"_hand_sale_started"))
+
+
 if __name__=="__main__":
     if sys.argv[1:]==["--dispatch"]:
         sys.path.insert(0,str(ROOT/"tests"))

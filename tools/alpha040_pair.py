@@ -58,23 +58,34 @@ def simulate(directory, pilot, seed, games, *, greedy=False):
         reference.collect(directory/(key+"-run"), games, seed, bonus_net=directory/key, greedy=greedy)
 
 
-def evaluate(directory, device):
+def shared_baseline(plan, previous):
+    """Only the same teacher, view, seed block and policy can share a reference."""
+    require(all(plan[k] == previous[k] for k in ("games", "seed", "teacher"))
+            and plan.get("greedy", False) is previous.get("greedy", False)
+            and plan["models"]["base"] == previous["models"]["base"],
+            "Unmatched shared reference")
+
+
+def evaluate(directory, device, *, base_directory=None):
     """Check which weights actually generated each seat's logits before scoring."""
     import numpy as np
     import torch
 
     ref = reference.reference_model(device, torch, np)
     plan = json.loads((directory/"pair.json").read_bytes())
+    if base_directory is not None:
+        shared_baseline(plan, json.loads((base_directory/"pair.json").read_bytes()))
     greedy = plan.get("greedy", False)
     require(type(greedy) is bool, "Invalid policy mode")
     expected = list(range(plan["seed"], plan["seed"]+plan["games"]))
     arms, checks = {}, {}
     config = None
     for key in ("base", "candidate"):
-        model = directory/key
+        source = base_directory if key == "base" and base_directory is not None else directory
+        model = source/key
         raw = model.read_bytes()
         require(sha256(raw).hexdigest() == plan["models"][key], "Model changed")
-        loc = directory/(key+"-run")
+        loc = source/(key+"-run")
         settings = json.loads((loc/"plan.json").read_bytes())
         require(settings["args"][2:7] == ["policy", str(plan["games"]), str(plan["seed"]),
                                          str(reference.WEIGHTS), str(int(greedy))], "Wrong rollout configuration")
@@ -88,13 +99,16 @@ def evaluate(directory, device):
         net = copy.deepcopy(ref)
         offset = 0
         state = net.state_dict()
-        for name, shape in json.loads(Path(str(model)+".json").read_bytes())["tensors"]:
+        spec = Path(str(model)+".json").read_bytes()
+        require(spec == reference.read_verified(Path(str(reference.WEIGHTS)+".json")), "Changed model layout")
+        for name, shape in json.loads(spec)["tensors"]:
             n = math.prod(shape)
             value = np.frombuffer(raw, "<f4", n, offset).copy().reshape(shape)
             if name in BLOCK:
                 require(not value.any(), "Teammate projection active")
             state[name] = torch.from_numpy(value)
             offset += 4*n
+        require(offset == len(raw), "Unexpected seat weights")
         net.load_state_dict(state, strict=True)
         run, ids, bonus = reference.load_run(loc, np)
         greedy_steps = reference.verify_choices(run, ids, np) if greedy else 0
@@ -175,6 +189,27 @@ def combine(reports):
     return dict(matches=n, student=identity[2], greedy=identity[3], scores=scores)
 
 
+def student_reference(reports, previous):
+    """Compare two independently audited students against each other by seed."""
+    require(len(previous) == len(reports) > 0, "One prior student per block required")
+    combine(previous)
+    combine(reports)
+    blocks = []
+    for old, new in zip(previous, reports):
+        left, right = old["plan"], new["plan"]
+        shared_baseline(right, left)
+        require(left["student"] != right["student"]
+                and left["models"]["candidate"] != right["models"]["candidate"]
+                and old["byMatch"]["base"] == new["byMatch"]["base"],
+                "Identical challengers or reference drift")
+        plan = dict(right, teacher=left["student"],
+                    models=dict(base=left["models"]["candidate"], candidate=right["models"]["candidate"]))
+        blocks.append(dict(plan=plan,
+                           checks=dict(base=old["checks"]["candidate"], candidate=new["checks"]["candidate"]),
+                           byMatch=dict(base=old["byMatch"]["candidate"], candidate=new["byMatch"]["candidate"])))
+    return combine(blocks)
+
+
 def full_reference(files, folders):
     """Replace the masked baseline with audited original four-seat rollouts."""
     from alpha040_distill import provenance
@@ -218,21 +253,33 @@ if __name__ == "__main__":
     parser.add_argument("--greedy", action="store_true", help="Use the top-scoring action on all four seats")
     parser.add_argument("--combine", type=Path, nargs="+", help="Combine the first JSON report with these reports")
     parser.add_argument("--full", type=Path, nargs="+", help="Full teacher folders with adjacent audit JSON files")
+    parser.add_argument("--base-directory", type=Path, help="Re-audit the matching base run from another pair")
+    parser.add_argument("--previous", type=Path, nargs="+", help="Compare with previous audited student reports")
     parser.add_argument("--device", choices=("cpu","cuda"), default="cpu")
     args = parser.parse_args()
     dest = args.directory.resolve()
     if args.greedy and not args.pilot:
         parser.error("--greedy needs --pilot")
-    if args.combine or args.full:
+    if args.base_directory and (args.pilot or args.combine or args.full or args.previous):
+        parser.error("--base-directory is only for auditing an existing pair")
+    if args.full and args.previous:
+        parser.error("Select either full teachers or previous students")
+    if args.combine or args.full or args.previous:
         if args.pilot or args.games is not None or args.seed is not None:
             parser.error("Combining reports cannot collect new games")
         files = [dest, *(args.combine or [])]
-        stats = full_reference(files, args.full) if args.full else combine([json.loads(f.read_bytes()) for f in files])
+        if args.full:
+            stats = full_reference(files, args.full)
+        elif args.previous:
+            stats = student_reference([json.loads(f.read_bytes()) for f in files],
+                                      [json.loads(f.read_bytes()) for f in args.previous])
+        else:
+            stats = combine([json.loads(f.read_bytes()) for f in files])
         print(json.dumps(stats, indent=2))
         sys.exit(0)
     if args.pilot and args.seed is not None and args.games is not None:
         simulate(dest, args.pilot.resolve(), args.seed, args.games, greedy=args.greedy)
     elif args.pilot or args.seed is not None or args.games is not None:
         parser.error("--pilot, --seed and --games must be supplied together")
-    result = evaluate(dest, args.device)
+    result = evaluate(dest, args.device, base_directory=args.base_directory and args.base_directory.resolve())
     print(json.dumps(result, indent=2, allow_nan=False))

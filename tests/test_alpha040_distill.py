@@ -7,10 +7,45 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"tools"))
 import alpha040_distill as pilot
-from alpha040_pair import combine, export
+from alpha040_pair import combine, export, student_reference, shared_baseline
 
 
 class DistillTests(unittest.TestCase):
+    def test_low_gold_margin_uses_funds_and_competing_kinds_only(self):
+        guard = pilot.low_gold_guard
+        self.assertEqual(guard(0, 7, 0, .13), .13)
+        self.assertEqual(guard(0, 8, 2, .8), .2)
+        self.assertEqual(guard(2, 2, 1, .5), .2)
+        self.assertEqual(guard(2.0005, 0, 6, 0.), 0.)
+        for args in [(3, 7, 0), (0, 8, 8), (0, 1, 3), (0, 14, 0), (0, 2, 10)]:
+            self.assertIsNone(guard(*args, .1))
+        for args in [(0, -1, 0, 0.), (0, 2, 16, .1), (-1, 0, 2, .1),
+                     (0, 0, 2, float("nan")), (float("inf"), 0, 2, .1)]:
+            self.assertRaises(ValueError, guard, *args)
+
+    def test_compare_two_students_reuses_only_the_same_audited_teacher(self):
+        def block(s, won):
+            check = dict(greedySteps=54, decisions=54)
+            base = dict(win=True, hid=True, hcl=False, bans=["a"], bands=["x"])
+            plan = dict(seed=15, games=1, teacher="ref", models=dict(base="ref-mask", candidate=s+"-mask"),
+                        greedy=True, student=s)
+            return dict(plan=plan, checks=dict(base=check, candidate=dict(check)),
+                        byMatch=dict(base={"15":base}, candidate={"15":dict(base, hcl=won)}))
+        old, new = block("old", False), block("new", True)
+        out = student_reference([new], [old])
+        self.assertEqual(out["matches"], 1)
+        self.assertEqual(out["scores"]["hcl"]["gains"], [15])
+        self.assertFalse(new["byMatch"]["base"]["15"]["hcl"])
+        for key, wrong in (("seed", 14), ("games", 4), ("teacher", "other"),
+                           ("greedy", False), ("models", {"base":"other"})):
+            self.assertRaisesRegex(ValueError, "shared reference", shared_baseline,
+                                   dict(new["plan"], **{key:wrong}), old["plan"])
+        self.assertRaisesRegex(ValueError, "Identical challengers", student_reference, [new], [new])
+        old["byMatch"]["base"]["15"]["hcl"] = True
+        self.assertRaisesRegex(ValueError, "reference drift", student_reference, [new], [old])
+        old["checks"]["candidate"]["greedySteps"] = 0
+        self.assertRaisesRegex(ValueError, "not verified", student_reference, [new], [old])
+
     def test_team_credit_needs_independent_episodes_and_consistent_votes(self):
         def rows(seed, win, hidden, cleared):
             return [dict(seed=seed, real=dict(win=win, hid=hidden, hcl=cleared, coop=dict(seat=i)))

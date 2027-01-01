@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-set "ARK_DESKTOP=dist\ArkAuto-Joint115-Alliance13-win-x64.exe"
+set "ARK_DESKTOP=dist\ArkAuto-Joint116-Alliance13-win-x64.exe"
 if /i "%~1"=="--source" goto source
 if not exist "%ARK_DESKTOP%" goto source
 if /i "%~1"=="--path" goto show

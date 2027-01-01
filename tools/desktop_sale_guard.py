@@ -1,4 +1,4 @@
-"""Protect joint board removals and recheck the PC hand sale round."""
+"""Bind joint board removals and hand sales to the current operator and turn."""
 from contextlib import contextmanager
 from copy import deepcopy
 from functools import wraps
@@ -143,12 +143,9 @@ class _Removal:
 
     def inspect(self, ctx, args, start, result):
         from harness.screen.native import Frame
-        from harness.screen.read import screen_integer
-        from desktop_spectator import require_own
         if self.task is not None or args.node_name != self.node:
             raise RuntimeError("场上操作识别顺序异常")
         frame = Frame(ctx, args.image)
-        require_own(frame)
         box = result if isinstance(result, tuple) else getattr(result, "box", None)
         if (not isinstance(box, (tuple,list)) or len(box) != 4
                 or any(type(n) is not int for n in box)
@@ -156,18 +153,7 @@ class _Removal:
                 or not 0 <= box[1] < box[1]+box[3] <= 720):
             raise RuntimeError("场上操作目标区域异常")
         self.relay = tuple(box)
-        rnd = screen_integer(frame, "Round.Number", r"回合([0-9]+)")
-        if type(rnd) is not int or rnd != self.rnd or (self.node == "Board.ClickSell" and result.detail["before"]["round"] != rnd):
-            raise RuntimeError("场上操作回合无法核实")
-        text = frame.text("Screen.PrepSeconds", min_score=.95)
-        self.seconds = int(text) if text.isascii() and text.isdecimal() and len(text) <= 3 else None
-        if self.seconds is None:
-            if not self.live.guard.pc:
-                raise RuntimeError("场上操作无法读取倒计时")
-        elif not 0 < self.seconds <= self.limit:
-            raise RuntimeError("场上操作倒计时异常")
-        else:
-            self.deadline = min(self.deadline, start + self.seconds)
+        self.hud(frame, start, result)
         node = ctx.get_node_data(self.node)
         action = node["action"]
         if action["type"] not in ("Click", "LongPress") or node["pre_delay"] != 0 or node["repeat"] != 1:
@@ -175,6 +161,24 @@ class _Removal:
         self.tail = (node["post_delay"] + action["param"].get("duration", 0)) / 1000
         self.task = ctx.get_task_job().job_id
         self.check()
+
+    def hud(self, frame, start, result):
+        from harness.screen.read import screen_integer
+        from desktop_spectator import require_own
+        require_own(frame)
+        operation = "手牌出售" if self.node == "HandSale.Click" else "场上操作"
+        rnd = screen_integer(frame, "Round.Number", r"回合([0-9]+)")
+        if type(rnd) is not int or rnd != self.rnd or (self.node == "Board.ClickSell" and result.detail["before"]["round"] != rnd):
+            raise RuntimeError(operation + "回合无法核实")
+        text = frame.text("Screen.PrepSeconds", min_score=.95)
+        self.seconds = int(text) if text.isascii() and text.isdecimal() and len(text) <= 3 else None
+        if self.seconds is None:
+            if not self.live.guard.pc:
+                raise RuntimeError(operation + "无法读取倒计时")
+        elif not 0 < self.seconds <= self.limit:
+            raise RuntimeError(operation + "倒计时异常")
+        else:
+            self.deadline = min(self.deadline, start + self.seconds)
 
     def matched(self, ctx, details):
         if self.error or details.get("name") != self.node or self.relay is None:
@@ -238,6 +242,133 @@ class _Removal:
             self.cancel(ctx, exc)
 
 
+_BLOCKED = "Desktop.HandSaleBlocked"
+
+
+class _HandSale(_Removal):
+    """The button and base name alone cannot distinguish a newly merged elite."""
+    def __init__(self, live, session, recognition):
+        self.live, self.session, self.recognition = live, session, recognition
+        self.node = "HandSale.Click"
+        self.port = session.live.active
+        self.controller = getattr(session, "desktop_pc_controller", None)
+        self.request = request = live._removal
+        self.piece, self.slot = request.piece, request.loc["idx"]
+        self.uid, self.cid = self.piece.uid, self.piece.id
+        self.game, self.rnd, self.stage = live.state.game, request.rnd, request.stage
+        self.direct = live.state.end_round is None
+        # A resumed end-of-turn plan has its own row and no model sale command.
+        self.owner = live if self.direct else live.end
+        self.row = self.owner.row
+        self.intent = live.state.pending_action
+        self.command_id = self.row.get("commandId")
+        self.deadline, self.limit = live._joint_ready_bounds()
+        self.after = live.clock.layout_reserve(0, boss=self.rnd in (live.gd.boss_round, live.gd.hidden_round))
+        self.began = live.clock._pending_at if self.direct else perf_counter()
+        self.reserve = self.row.get("reserveSec") if self.direct else self.after
+        if (not isinstance(self.intent, dict) or not _positive(self.uid)
+                or type(self.slot) is not int or not 0 <= self.slot < 10
+                or not _positive(self.rnd) or not _number(self.began) or not _number(self.reserve)
+                or not _number(self.after) or not 0 < self.after <= self.reserve
+                or self.direct and (not isinstance(self.command_id, str) or not self.command_id.strip())
+                or getattr(request, "_hand_sale_started", False)):
+            raise RuntimeError("手牌出售缺少有效指令、位置或时限，已停止操作")
+        self.task = self.error = self.match = self.relay = None
+        self.records, self.presses = [], 0
+        self.tail = 0
+        self.opened = False
+        self.check()
+        request._hand_sale_started = True
+
+    def check(self):
+        live, session, req = self.live, self.session, self.request
+        live.guard.check()
+        state, rec = live.state, self.recognition
+        loc = live.track._loc_by_uid(self.uid)
+        expected = live.slots["hand"]["centersByView"]["normal"][self.slot]
+        if (session.desktop_wait_owner is not live or live.tasker.screen_recognizers is not session
+                or session.live.active is not self.port or self.port.live is not live
+                or session._recognizers["ArkHandSale"].active is not rec
+                or live.req.get("mode") != "joint" or not live.a.multi or state.reconnecting
+                or state.pending_action is not self.intent or self.intent.get("action") != "sell"
+                or self.intent.get("round") != self.rnd or "hand" not in self.intent.get("areas", ())
+                or getattr(session, "desktop_pc_controller", None) is not self.controller
+                or live.guard.pc != (self.controller is not None)
+                or self.controller is not None and live.controller is not self.controller
+                or state.game != self.game or state.stage_id != self.stage or state.round != self.rnd
+                or type(state.round) is not int or state.clock_round != self.rnd
+                or live._removal is not req or req.tasker is not live.tasker or req.piece is not self.piece
+                or req.rnd != self.rnd or req.stage != self.stage or hasattr(req, "receipt")
+                or self.piece.kind != "chess" or self.piece.uid != self.uid or self.piece.id != self.cid
+                or not loc or loc.get("area") != "hand" or loc.get("idx") != self.slot
+                or loc.get("piece") is not self.piece or req.loc.get("piece") is not self.piece
+                or req.loc.get("area") != "hand" or req.loc.get("idx") != self.slot
+                or rec.source != (*expected, 1, 1) or rec.expected_round != self.rnd or rec.inspect
+                or self.owner.row is not self.row or self.row.get("commandId") != self.command_id):
+            raise RuntimeError("手牌出售的会话、干员或位置已变化，已停止操作")
+        if self.direct:
+            if (state.end_round is not None or live.command.get("name") not in ("sell", "g.sell")
+                    or type(live.command.get("uid")) is not int or live.command["uid"] != self.uid
+                    or live.clock._pending_at != self.began
+                    or self.row.get("reserveSec") != self.reserve):
+                raise RuntimeError("手牌出售的目标或预算已变化，已停止操作")
+        elif (live.end is not self.owner or state.end_round != self.rnd
+              or live.end.rnd != self.rnd or live.end.stage != self.stage):
+            raise RuntimeError("回合末手牌出售与当前整备不符，已停止操作")
+        deadline = live.prep_deadline()
+        if not _number(deadline):
+            raise RuntimeError("手牌出售缺少整备时限")
+        self.deadline = min(self.deadline, deadline)
+        now = perf_counter()
+        need = max(self.reserve - (now - self.began), self.after + self.tail)
+        if now < self.began or self.deadline <= now + need:
+            raise RuntimeError("手牌出售后余时不足，已停止操作")
+        return dict(spentMs=round((now-self.began)*1000), leftMs=int((self.deadline-now)*1000),
+                    requiredMs=round(need*1000))
+
+    def analyze(self, ctx, args, original):
+        from harness.screen.native import Frame
+        from harness.screen.read import chess_identity
+        kind = None
+        start = perf_counter()
+        try:
+            kind = json.loads(args.custom_recognition_param)
+            if kind == _BLOCKED:
+                return (0, 0, 1, 1) if self.error else None
+            if self.error:
+                return None
+            self.check()
+            result = original(ctx, args)  # includes pc_hand_rounds when installed
+            if getattr(self.recognition, "_desktop_round_blocked", False):
+                raise RuntimeError(self.recognition.reason)
+            if result is None:
+                return None
+            frame = Frame(ctx, args.image)
+            if kind == "open":
+                self.hud(frame, start, result)
+                if self.opened or result.detail.get("round") != self.rnd or tuple(result.box) != self.recognition.source:
+                    raise RuntimeError("手牌出售来源不一致，未打开详情")
+                self.opened = True
+            elif not self.opened or kind not in ("sell", "dismiss"):
+                raise RuntimeError("手牌出售识别顺序异常")
+            elif kind == "sell":
+                self.inspect(ctx, args, start, result)
+                identity = chess_identity(self.live.reader, frame)
+                if (self.recognition.identity_mismatch or identity.get("id") != self.cid
+                        or identity.get("candidateIds") != [self.cid]):
+                    raise RuntimeError("手牌详情与预计干员或阶级不符，未点击出售，请核对手牌")
+            else:
+                # Keep the original no-sale recovery path for a different name.
+                self.hud(frame, start, result)
+            self.check()
+            return result
+        except Exception as exc:
+            self.error = exc
+            if kind in (None, "open"):
+                self.cancel(ctx, exc)
+            return None
+
+
 def _install(module, entry, node, key, command):
     run = module.run_task
     if getattr(run, "_desktop_sale_guard", False) is True:
@@ -247,22 +378,45 @@ def _install(module, entry, node, key, command):
     def checked(tasker, name, override=None):
         session = getattr(tasker, "screen_recognizers", None)
         live = getattr(session, "desktop_wait_owner", None)
+        hand = key == "ArkHandSale"
+        if name != entry:
+            return run(tasker, name, override)
+        if hand:
+            if (not getattr(session, "desktop_dispatch_required", False)
+                    and (not live or live.req.get("mode") != "joint")):
+                return run(tasker, name, override)
+            recognition = getattr(session._recognizers.get(key), "active", None)
+            if recognition is not None and recognition.inspect:
+                return run(tasker, name, override)
+            if not live or tasker is not live.tasker or recognition is None or override:
+                raise RuntimeError("手牌出售缺少当前操作或识别任务")
+            try:
+                gate = _HandSale(live, session, recognition)
+            except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
+                raise RuntimeError("无法绑定当前手牌出售请求，未打开详情") from exc
+            override = {"HandSale.Open": {"next": [node, _BLOCKED, "HandSale.Dismiss"]},
+                        _BLOCKED: dict(recognition="Custom", custom_recognition="ArkHandSale",
+                                       custom_recognition_param=_BLOCKED, action="StopTask",
+                                       pre_delay=0, post_delay=0, max_hit=1)}
         # Layout batches use nested tasks. Only direct commands on the
         # owning device tasker have their own per-decision budget.
-        if name == entry and live is None and getattr(session, "desktop_dispatch_required", False) is True:
+        elif live is None and getattr(session, "desktop_dispatch_required", False) is True:
             raise RuntimeError("场上操作缺少当前会话")
-        if (name != entry or live is None or tasker is not live.tasker
+        elif (live is None or tasker is not live.tasker
                 or live.command.get("name") not in (command, "g." + command)
                 or command == "move" and live.command.get("to", {}).get("area") != "hand"):
             return run(tasker, name, override)
+        else:
+            gate = _Removal(live, session, node)
+            recognition = session._recognizers[key].active
         from maa.context import ContextEventSink
         from desktop_ready_dispatch import window_checks
-        gate = _Removal(live, session, node)
-        recognition = session._recognizers[key].active
         previous = vars(recognition).get("analyze")
         original = recognition.analyze
 
         def analyze(ctx, args):
+            if hand:
+                return gate.analyze(ctx, args, original)
             if gate.error:
                 return None
             start = perf_counter()
@@ -301,12 +455,14 @@ def _install(module, entry, node, key, command):
         if (gate.record or gate.presses) and not job.finished(node):
             raise RuntimeError("场上操作已请求，结果未确认，请核对后再操作")
         if job.finished(node):
-            if (not gate.record or live.row is not gate.row or live.state.game != gate.game
+            owner = gate.owner if hand else live
+            if (not gate.record or owner.row is not gate.row or live.state.game != gate.game
                     or live.state.round != gate.rnd or job.nodes[-1].action.action_id != gate.record["actionId"]
                     or gate.controller is not None and gate.presses != 1
                     or job.nodes[-1].recognition.reco_id != gate.match):
                 raise RuntimeError("场上操作缺少最终核验")
-            gate.row["removalClock"] = gate.record
+            if not hand:
+                gate.row["removalClock"] = gate.record
             if gate.deadline < live.prep_deadline():
                 live.start_prep_timer(gate.rnd, gate.began, gate.deadline - gate.began)
         return job
@@ -316,6 +472,7 @@ def _install(module, entry, node, key, command):
 
 
 def install():
-    from harness.screen import sell, withdraw
+    from harness.screen import hand_sale, sell, withdraw
+    _install(hand_sale, "HandSale.Run", "HandSale.Click", "ArkHandSale", "sell")
     _install(sell, "Board.Sell", "Board.ClickSell", "ArkSell", "sell")
     _install(withdraw, "Withdraw.Board", "Withdraw.Click", "ArkWithdraw", "move")
