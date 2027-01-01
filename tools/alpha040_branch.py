@@ -103,7 +103,15 @@ def simulate(engine, folder, output, seed, arm, plan, *, paired_label=False):
     return target, receipts
 
 
-def timeline(folder, games, plan=None):
+def repeat_selection(actions, best, changes):
+    """Verify all overrides of one seat in one offline game, including their order."""
+    require(len(actions) == len(best), "Missing choice")
+    observed = [(i, a, b) for i, (a, b) in enumerate(zip(best, actions)) if a != b]
+    require(all(type(v) is int and v >= 0 for row in changes for v in row)
+            and observed == list(changes), "Incorrect sustained intervention")
+
+
+def timeline(folder, games, plan=None, *, changes=None):
     """Use native half precision tensors. Compare every input and its candidate ordering."""
     import numpy as np
     data = read(folder/"tok.json")
@@ -128,6 +136,8 @@ def timeline(folder, games, plan=None):
     chosen, scores, rounds = load("a.i16","<i2"),load("lg.f32","<f4"),load("round.i16","<i2")
     require(len(chosen) == len(rounds) == n and len(scores) == ks[-1]
             and np.isfinite(scores).all() and (np.diff(ks)>0).all(), "Incomplete logits")
+    require(changes is None or (plan is None and len(games) == 4
+            and sum(g['band'] == 'band_bonus' for g in games) == 1), 'Expected one controlled seat')
     focus = []
     for game in games:
         target = game["band"] == "band_bonus"
@@ -145,7 +155,10 @@ def timeline(folder, games, plan=None):
                     sha.update(tensor[offset[i]:offset[i+1]])
                 focus.append(dict(view=sha.hexdigest(), action=k, count=len(logits),
                                   round=int(rounds[i]), logits=hashlib.sha256(logits).hexdigest()))
-        selection(actions,best,target,plan)
+        if target and changes is not None:
+            repeat_selection(actions, best, changes)
+        else:
+            selection(actions,best,target,plan)
     return focus
 
 

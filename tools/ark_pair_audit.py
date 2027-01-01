@@ -100,7 +100,7 @@ def layout(games, seeds, bands, offsets):
     require(cursor == len(offsets)-1, "Unassigned decisions")
 
 
-def trajectory(folder, seeds, bands, np, plan=None):
+def trajectory(folder, seeds, bands, np, plan=None, *, changes=None):
     data, meta = read(folder/"games.json"), read(folder/"tok.json")
     n, k, t = meta["N"], meta["K"], meta["T"]
     require(data["mode"] == "policy" and data["N"] == n and data["K"] == k and data["DYN"] == 92
@@ -124,7 +124,9 @@ def trajectory(folder, seeds, bands, np, plan=None):
                           round=tensor("round.i16", "<i2", n))
     # This checks every seat's chosen index against its logits, and hashes all
     # input tensors, ordered legal choices and logits for the intervened seat.
-    trace = branch.timeline(folder, run.games, plan)
+    require(changes is None or (len(seeds) == 1 and plan is None and isinstance(changes, tuple)),
+            'Expected one repeated decision trial')
+    trace = branch.timeline(folder, run.games, plan, changes=changes)
     cursor = 0
     sections = {}
     for g in run.games:
@@ -136,8 +138,9 @@ def trajectory(folder, seeds, bands, np, plan=None):
     # must come from the legal scores, including after the intervention.
     logp = tensor("logp.f32", "<f4", n)
     expected = run.lg[koff[:-1]+run.a] - np.logaddexp.reduceat(run.lg.astype(float), koff[:-1])
-    if plan is not None:
-        j = sections[seeds[0]][0]["start"] + plan["step"]
+    forced = [plan["step"]] if plan is not None else [x[0] for x in changes or ()]
+    for step in forced:
+        j = sections[seeds[0]][0]["start"] + step
         require(logp[j] == 0, "Wrong intervention log probability")
         expected[j] = 0.
     require(np.max(np.abs(expected-logp)) < .002, "Stored log probability mismatch")

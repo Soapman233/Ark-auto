@@ -206,6 +206,7 @@ def main():
     names = [f"test_desktop_{module}.{case}" for module, cases in SUITES.items() for case in cases]
     names += ["test_alpha_challenger", "test_alpha040_branch", "test_ark_action_pairs", "test_ark_policy",
               "test_ark_confirm_score", "test_ark_final_board", "test_ark_core_pairs",
+              "test_ark_hold", "test_ark_sale_sequence",
               "test_ark_pair_audit", "test_ark_pair_training", "test_desktop_sale_receipt",
               "test_alpha_tempo", "test_alpha_joint_series", "test_alpha040_distill",
               "test_alpha040_lineups", "test_alpha040_explore", "test_alpha040_credit", "test_alpha040_paired_review",
