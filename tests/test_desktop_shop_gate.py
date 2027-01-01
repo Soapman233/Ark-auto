@@ -150,6 +150,133 @@ class ShopGateTests(unittest.TestCase):
         gate.children(last)[0].raw_detail["all"] = [dict(text="other", score=.6)]
         self.check("fallback")
 
+    def test_paid_order_still_checks_details_then_existing_gate(self):
+        self.frame.hit.return_value = False
+        trace = []
+        with patch.object(gate, "active", return_value=self.cfg):
+            self.assertFalse(gate.blocked(self.frame, self.order, trace))
+        self.frame.hit.assert_called_once_with(gate.D)
+        self.assertEqual(trace, ["reused"])
+        self.run_reco.assert_called_once()
+
+
+class PcRewardGateTests(unittest.TestCase):
+    def setUp(self):
+        modules = patch.dict(sys.modules, {
+            "harness.screen.native": Obj(Frame=Obj),
+            "maa.pipeline": Obj(JOr=Obj, JRecognitionType=Obj(Or="Or")),
+        })
+        modules.start()
+        self.addCleanup(modules.stop)
+        self.middle = ["ArkAuto.PcMatchInfo", "Screen.EnemyPanelIcon", "Scene.DirectionPicker",
+                       "Screen.BondPanel", "Board.SellText"]
+        details = ["Screen.OperatorDetailsVisible", "Scene.EquipmentFull", gate.C]
+        self.cfg = {k: node() for k in details + self.middle + [gate.E]}
+        self.cfg[gate.D] = node("Or", any_of=details)
+        self.details = branch(gate.D, "Or", *map(leaf, details))
+        self.result = branch("recognition/Or/probe", "Or", self.details, *map(leaf, self.middle))
+        self.run = Mock(return_value=self.result)
+        self.ctx = Obj(get_task_job=lambda: Obj(job_id=9), tasker=Obj(resource=Obj(hash="v")),
+                       run_recognition_direct=self.run)
+        self.memo = Obj(nested={}, matches=Mock(return_value=True))
+        self.results = {gate.E: leaf(gate.E, True), gate.C: leaf(gate.C)}
+        self.frame = Obj(context=self.ctx, results=self.results, hit=Mock(return_value=False),
+                         _ladder_vision=self.memo, image=Obj(shape=(720, 1280, 3),
+                         dtype=Obj(name="uint8"), flags=Obj(c_contiguous=True)))
+        mode, stage = "mode_multi_abyss", "act3autochess_m01"
+        reader = Obj(mode_id_hint=mode, stage_hint=stage, offer_kinds={"id": "item"})
+        self.session = Obj()
+        self.owner = Obj(tasker=Obj(screen_recognizers=self.session), guard=Obj(pc=True),
+                         reader=reader, req=dict(mode="joint", device="pc", modeId=mode),
+                         state=Obj(mode_id=mode, stage_id=stage, game=2, round=9))
+        self.order = Obj(reader=reader, _shop_owner=self.owner, reward_kind="item",
+                         expected_id="id", slot=4, expected_round=9, expected_price=0)
+        self.session.desktop_wait_owner = self.owner
+        self.session._recognizers = {"ArkShopBuy": Obj(active=self.order)}
+        self.active = Mock(return_value=self.cfg)
+
+    def check(self, expected="pc-blocked"):
+        trace = []
+        with patch.object(gate, "active", self.active):
+            blocked = gate.blocked(self.frame, self.order, trace)
+        self.assertEqual(trace, [expected])
+        self.assertIs(blocked, expected != "pc-reused")
+        names = [c.args[0] for c in self.frame.hit.call_args_list]
+        self.assertEqual(names, {"details": [gate.D], "stock": [gate.D, gate.O]}.get(expected, []))
+
+    def test_exact_negative_checks_every_branch_without_caching(self):
+        self.check("pc-reused")
+        kind, params, image = self.run.call_args.args
+        self.assertEqual(kind, "Or")
+        self.assertEqual(params.any_of, [gate.D, *self.middle])
+        self.assertIs(image, self.frame.image)
+        self.assertEqual(list(self.results), [gate.E, gate.C])
+        self.assertFalse(self.memo.nested)
+        self.assertEqual(self.active.call_count, 2)
+        self.active.assert_called_with(self.ctx, pc=True)
+
+    def test_unpinned_resource_and_other_layouts_keep_original_checks(self):
+        self.active.return_value = None
+        self.frame.hit.side_effect = [False, True]
+        self.check("stock")
+        for field, value in (("mode", "single"), ("device", "adb"), ("modeId", "other")):
+            with self.subTest(field=field), patch.dict(self.owner.req, {field: value}):
+                self.frame.hit.reset_mock()
+                self.frame.hit.side_effect = [True]
+                self.check("details")
+        self.run.assert_not_called()
+
+    def test_wrong_owner_price_round_or_popup_blocks(self):
+        for obj, field, value in ((self.session, "desktop_wait_owner", None),
+                                  (self.session._recognizers["ArkShopBuy"], "active", Obj()),
+                                  (self.order, "expected_price", 1), (self.order, "expected_round", 8),
+                                  (self.order, "_prior_popup", True), (self.order, "_joint_selection", True),
+                                  (self.order, "reader", Obj()), (self.owner.state, "mode_id", "other")):
+            with self.subTest(field=field), patch.object(obj, field, value, create=True):
+                self.check()
+        self.run.assert_not_called()
+
+    def test_stale_frame_and_preloaded_results_block(self):
+        for table in (self.results, self.memo.nested):
+            for name in (gate.D, gate.O):
+                with patch.dict(table, {name: leaf(name)}):
+                    self.check()
+        self.memo.matches.return_value = False
+        self.check()
+        self.run.assert_not_called()
+
+    def test_changed_session_image_or_profile_blocks_after_read(self):
+        for obj, field, value in ((self.owner.tasker, "screen_recognizers", Obj()),
+                                  (self.frame, "image", deepcopy(self.frame.image)),
+                                  (self.ctx.tasker.resource, "hash", "changed"),
+                                  (self.owner.state, "game", 3)):
+            with self.subTest(field=field), patch.object(obj, field, getattr(obj, field)):
+                self.run.side_effect = lambda *_: setattr(obj, field, value) or self.result
+                self.check()
+        self.run.side_effect = None
+        self.active.side_effect = [self.cfg, None]
+        self.check()
+
+    def test_missing_positive_exception_and_conflicting_confirmation_block(self):
+        self.run.side_effect = [None, Obj(hit=True), RuntimeError("no result"), self.result]
+        gate.children(self.details)[-1].raw_detail["all"] = [dict(text="different", score=.8)]
+        for _ in range(4):
+            self.check()
+
+    def test_unsupported_result_must_run_original_checks(self):
+        self.result.raw_detail.pop()
+        self.frame.hit.side_effect = [False, True]
+        self.check("stock")
+
+    def test_missing_or_ambiguous_preconditions_block_before_read(self):
+        with patch.dict(self.results, {gate.E: leaf(gate.E)}):
+            self.check()
+        with patch.dict(self.results, clear=True):
+            self.check()
+        self.results[gate.C].raw_detail["all"] = [dict(text="确认升级", score=.5)]
+        self.check()
+        self.run.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -97,8 +97,9 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 > [!WARNING]
 > **Avoid public matchmaking.** Automation can put your account at risk and affect teammates. Supply picks still require manual input.
 
-| Check | Status for the 0.11.4 test build |
+| Check | Status for the 0.11.5 test build |
 | --- | --- |
+| [Free rewards](docs/多人奖励确认与决策复盘-v0.11.5.md) | Across 15 PC and emulator replays, the new build stopped all five conflicting confirmations seen in the previous build. Both clean orders were submitted. Live inventory checks are pending. |
 | [Equipment and Ready](docs/多人装备分派前就绪-v0.11.4.md) | In six offline tests where the timer shortened before an equipment action, the assistant skipped the item and confirmed Ready once. It stopped without input in 16 unsafe cases. |
 | [Co-op training](docs/复奏席团队奖励与独立复赛.md) | On 128 paired openings, the new student cleared 122 hidden battles. AlphaArk cleared 126. The desktop default stays on 0.4.0. |
 | [AlphaArk 0.4.0](docs/AlphaArk-0.4.0-v0.9.7.md) | Across 100 multiplayer positions, warm decision latency at P95 fell from 48 to 12 ms. Median working set grew by 180 MiB. With three fixed model teammates, both versions cleared 32/32 simulated hidden bosses. |

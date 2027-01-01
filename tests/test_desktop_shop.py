@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace as Obj
 import unittest
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLE = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", ROOT)).resolve()
@@ -22,6 +22,50 @@ def row(text, score=.999, box=(313, 671, 41, 25)):
 
 
 class ShopTests(unittest.TestCase):
+    def test_joint_prompt_is_exclusive_across_levels_and_devices(self):
+        image = MagicMock(shape=(720, 1280, 3))
+        image.__getitem__.return_value.__ge__.return_value = Obj(sum=lambda: 300)
+        for pc, x, y, dy in ((True, 1037, 625, 87), (False, 1013, 617, 95)):
+            with self.subTest(pc=pc):
+                target, alias, other = (dict(center=[x, y]), dict(center=[x+4, y+3]),
+                                        dict(center=[x-160, y]))
+                self.reader.slots = {"shop": {"layouts": {"1": [target, other], "4": [alias]}}}
+                self.order._shop_owner = Obj(guard=Obj(pc=pc))
+                self.order.reward_kind = "item"
+                frame = self.shop.Frame = Mock()
+                active = set()
+
+                def native(key, roi, roi_offset):
+                    self.assertEqual(key, "InScene.PurchaseConfirmation")
+                    self.assertEqual(roi_offset, [0] * 4)
+                    self.assertEqual(roi[2:], [100, 4])
+                    return Obj(hit=(roi[0]+50, roi[1]-dy) in active)
+
+                frame.return_value.node.side_effect = native
+
+                def clear(selected=None):
+                    return desktop_shop._prompt_clear(self.shop, self.order, None, image, selected)
+
+                self.assertTrue(clear())
+                self.assertFalse(clear(target))
+                active.update([(x, y), (x+4, y+3)])
+                self.assertFalse(clear())
+                self.assertTrue(clear(alias))
+                self.assertTrue(clear(target))
+                self.assertFalse(clear(other))
+                self.assertFalse(clear(dict(center=[x+1, y])))
+                active.add((x-160, y))
+                self.assertFalse(clear(target))
+                active.difference_update([(x, y), (x+4, y+3)])
+                self.assertFalse(clear())
+                self.assertFalse(clear(target))
+                frame.return_value.node.side_effect = None
+                frame.return_value.node.return_value = None
+                self.assertFalse(clear())
+                self.assertFalse(clear(target))
+                self.reader.slots = {}
+                self.assertFalse(clear())
+
     def setUp(self):
         self.position = dict(kind="chess", engineIndex=0, screenIndex=1,
                              nameROI=[317, 672, 119, 32], priceROI=[358, 528, 22, 23])

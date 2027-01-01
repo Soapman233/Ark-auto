@@ -4,6 +4,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[0.11.5 免费奖励确认与复奏单步复盘](docs/多人奖励确认与决策复盘-v0.11.5.md) · [商店识别](tools/desktop_shop_gate.py) · [复盘脚本](tools/alpha040_branch.py) · [单步约束测试](tests/test_alpha040_branch.py)<!-- runs/desktop/assessment119/README.md -->
+
 [0.11.4 装备分派与就绪](docs/多人装备分派前就绪-v0.11.4.md) · [复奏席团队奖励和对照](docs/复奏席团队奖励与独立复赛.md) · [分派测试](tests/test_desktop_shop_window.py) · [策略及切分测试](tests/test_alpha040_distill.py)<!-- runs/desktop/assessment118/README.md -->
 
 [0.11.3 促销券选取与入库](docs/多人促销券选取与入库-v0.11.3.md) · [连续选取及五格盘点](tools/desktop_coupon.py) · [回执测试](tests/test_desktop_coupon.py)<!-- runs/desktop/assessment117/README.md -->

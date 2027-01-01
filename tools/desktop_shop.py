@@ -9,7 +9,7 @@ from functools import wraps
 import json
 from math import isfinite
 from time import perf_counter
-from desktop_shop_gate import obstruction
+from desktop_shop_gate import blocked
 
 
 _POPUP = "Desktop.VerifyShopPopup"
@@ -23,25 +23,47 @@ def _joint(reader):
     return (getattr(reader, "mode_id_hint", None) or "").startswith("mode_multi_")
 
 
-def _prior_popup(shop, order, context, image):
-    # A previous round's prompt can also pass the generic operator details
-    # check. Check the union of calibrated centers before relying on the HUD.
-    if (getattr(order,"reward_kind",None) is not None or
-            getattr(image,"shape",None)!=(720,1280,3)):
+def _prompt_clear(shop, order, context, image, selected=None):
+    """Require no prompt before selection, or only the chosen column on confirmation."""
+    if getattr(image, "shape", None) != (720, 1280, 3):
         return False
-    layouts = (getattr(order.reader,"slots",{}) or {}).get("shop",{}).get("layouts",{})
-    centers = {tuple(pos["center"]) for layout in layouts.values() for pos in layout}
-    owner = getattr(order,"_shop_owner",None)
-    dy = 87 if getattr(getattr(owner,"guard",None),"pc",False) else 95
-    for x,y in centers:
-        # The pinned ColorMatch needs at least 300 pixels with green >= 190.
-        # A positive result must still pass the native color check.
-        if (image[y+dy:y+dy+4,x-50:x+50,1]>=190).sum()<300:
-            continue
-        frame = shop.Frame(context,image)
-        if frame.hit("InScene.PurchaseConfirmation",roi=[x-50,y+dy,100,4],roi_offset=[0,0,0,0]):
-            return True
-    return False
+    try:
+        layouts = order.reader.slots["shop"]["layouts"]
+        centers = {tuple(p["center"]) for layout in layouts.values() for p in layout}
+        # The native shop API also runs without a desktop session. Infer the
+        # calibrated row then reject any disagreement with a bound device.
+        rows = {y for _, y in centers}
+        if not rows or not (rows <= {617, 620} or rows <= {625, 628}):
+            return False
+        pc = rows <= {625, 628}
+        owner = getattr(order, "_shop_owner", None)
+        if owner is not None and owner.guard.pc is not pc:
+            return False
+        dy = 87 if pc else 95
+        if selected is not None:
+            sx, sy = selected["center"]
+            if (sx, sy) not in centers:
+                return False
+        found = False
+        for x, y in centers:
+            if (type(x) is not int or type(y) is not int or not 50 <= x <= 1230
+                    or not 0 <= y <= 720 - dy - 4):
+                return False
+            # A green channel match is only a prefilter for the native ColorMatch.
+            if (image[y+dy:y+dy+4, x-50:x+50, 1] >= 190).sum() < 300:
+                continue
+            result = shop.Frame(context, image).node(
+                "InScene.PurchaseConfirmation", roi=[x-50, y+dy, 100, 4], roi_offset=[0, 0, 0, 0])
+            if result is None or type(result.hit) is not bool:
+                return False
+            if result.hit:
+                # Levels 1/2 and 4 have slightly different centers for one column.
+                if selected is None or abs(x - sx) > 4 or abs(y - sy) > 3:
+                    return False
+                found = True
+        return found == (selected is not None)
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError, RuntimeError):
+        return False
 
 
 def _capacity_veto(order, image):
@@ -152,7 +174,7 @@ def _joint_offer(shop, order, frame, current_round, level, funds, position, popu
             or shop.shop_reward_phase(frame) is not reward
             or shop.shop_status(frame) != (current_round, level, funds)
             or frame.hit("Shop.ConfirmLevelText")
-            or (not popup and (frame.hit("Shop.DismissibleDetails") or obstruction(frame, order)))):
+            or (not popup and blocked(frame, order))):
         return False
     # A dim, unaffordable card can still have a perfectly recognizable face.
     # The normal classifier uses a catalog price; check the badge separately.
@@ -249,9 +271,14 @@ def _install(shop):
                 self._shop_started = perf_counter()
                 if _capacity_veto(self, argv.image):
                     return None
-                if kind=="target" and _prior_popup(shop,self,context,argv.image):
+                if kind == "target" and not _prompt_clear(shop, self, context, argv.image):
                     self._prior_popup = self._shop_blocked = True
                     return None
+                if kind == _POPUP and self.reward_kind is not None:
+                    selected = getattr(self, "_joint_selection", None)
+                    if not selected or not _prompt_clear(shop, self, context, argv.image, selected[2]):
+                        self._prompt_conflict = self._shop_blocked = True
+                        return None
             if kind == _POPUP:
                 if argv.image.shape != (720, 1280, 3):
                     return None
@@ -395,17 +422,17 @@ def _install(shop):
                                        pre_delay=0, post_delay=0, max_hit=1),
                         _POPUP: {"recognition": "Custom", "custom_recognition": "ArkShopBuy",
                                  "custom_recognition_param": _POPUP}}
-            if getattr(order,"reward_kind",None) is None:
-                # Keep the native navigation order, with a passive exit before
-                # generic detail dismissal. No prior prompt may be confirmed.
-                override["Scene.ShopChoice"] = {"next":[
-                    "[Anchor]Scene.ShopFirst","[Anchor]Scene.ShopSecond",_PENDING,_HAND,
-                    "Shop.SlotSold","Scene.ActionBoundary","[JumpBack]Scene.CloseMatchInfo",
-                    "[JumpBack]Scene.CloseEnemyPreview","[JumpBack]Scene.CloseEquipmentFull",
-                    "[JumpBack]Scene.CloseOperator","[JumpBack]Scene.CloseBond","[JumpBack]Scene.OpenRack"]}
-                override[_PENDING] = dict(recognition="Custom",custom_recognition="ArkShopBuy",
-                                          custom_recognition_param=_PENDING,action="StopTask",
-                                          pre_delay=0,post_delay=0,max_hit=1)
+            # Exit passively before generic detail dismissal for paid and free offers.
+            paid = getattr(order, "reward_kind", None) is None
+            override["Scene.ShopChoice"] = {"next":[
+                "[Anchor]Scene.ShopFirst","[Anchor]Scene.ShopSecond",_PENDING,*([_HAND] if paid else []),
+                "Shop.SlotSold","Scene.ActionBoundary","[JumpBack]Scene.CloseMatchInfo",
+                "[JumpBack]Scene.CloseEnemyPreview","[JumpBack]Scene.CloseEquipmentFull",
+                "[JumpBack]Scene.CloseOperator","[JumpBack]Scene.CloseBond","[JumpBack]Scene.OpenRack"]}
+            override[_PENDING] = dict(recognition="Custom",custom_recognition="ArkShopBuy",
+                                      custom_recognition_param=_PENDING,action="StopTask",
+                                      pre_delay=0,post_delay=0,max_hit=1)
+            if paid:
                 override[_HAND] = dict(override[_PENDING],custom_recognition_param=_HAND)
             ticket = getattr(order.reader, "_shop_copy", None)
             if ticket is not None:
@@ -419,7 +446,11 @@ def _install(shop):
                 if getattr(order,"_hand_blocked",False) is True:
                     raise RuntimeError("购买前无法核实预计的手牌空格，未提交交易") from getattr(order,"_hand_error",None)
                 if getattr(order,"_prior_popup",False) is True and getattr(result,"last",None)==_PENDING:
-                    raise RuntimeError("商店已有待确认的购买，未点击或关闭，请手动核对")
+                    if paid:
+                        raise RuntimeError("商店已有待确认的购买，未点击或关闭，请手动核对")
+                    raise RuntimeError("商店存在待确认提示或格位不清，未点击或关闭，请手动核对")
+                if getattr(order, "_prompt_conflict", False) is True:
+                    raise RuntimeError("无法核实唯一的奖励确认位置，未提交，请手动核对")
                 window = getattr(order, "_shop_clock", None)
                 if (owner is not None and window and owner.state.mode_id == window[0]
                         and owner.state.round == order.expected_round):

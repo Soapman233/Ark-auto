@@ -1,10 +1,8 @@
-"""Check shop obstruction on one verified MuMu M01 frame.
+"""Check shop obstruction on one verified M01 frame.
 
-Only the last conjunction in Scene.Obstruction changes order. A separate
-upgrade prompt check and the whole DismissibleDetails check have already
-run. Re-evaluate the prompt before the expanded-shop test. Any positive
-obstruction blocks. Keep the original path for missing or conflicting
-evidence. Never write a synthetic recognition into the frame."""
+MuMu paid orders can reverse the last conjunction of Scene.Obstruction.
+PC item rewards can evaluate the two overlapping groups in one native Or.
+Neither path writes a synthetic recognition into the frame."""
 from hashlib import sha256
 import json
 from threading import get_ident
@@ -16,9 +14,12 @@ E='Shop.Expanded'
 PREFIX=['Screen.OperatorDetailsVisible','Scene.EquipmentFull','Screen.MatchInfoCross','Screen.EnemyPanelIcon',
         'Scene.DirectionPicker','Screen.BondPanel','Board.SellText']
 CONFIG='72e5e9fcd176825784f47337c0ed2b1bc1ccb9e3ec80c63da41d58c916c2d9bc'
+PC_CONFIG='23d7b3572f9bfa8f72af8a99dd0558f11daf8953b02e9d68533e19389a6e58f8'
+_PC_BRANCHES=(D,'ArkAuto.PcMatchInfo','Screen.EnemyPanelIcon','Scene.DirectionPicker',
+              'Screen.BondPanel','Board.SellText')
 ERRORS=(AttributeError,IndexError,KeyError,TypeError,ValueError,RuntimeError,OverflowError)
 
-def active(ctx):
+def active(ctx,pc=False):
     found={}
     def visit(node):
         if isinstance(node,str):
@@ -32,7 +33,8 @@ def active(ctx):
             visit(child)
     for k in (D,O,'Screen.Funds','Round.Number'):visit(k)
     raw=json.dumps(found,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()
-    return found if len(found)==22 and sha256(raw).hexdigest()==CONFIG else None
+    count,signature=(24,PC_CONFIG) if pc else (22,CONFIG)
+    return found if len(found)==count and sha256(raw).hexdigest()==signature else None
 
 def children(x):return x.best_result.sub_results
 
@@ -79,6 +81,108 @@ def confirmed(result,cfg,confirm):
     last=children(result)[-1]
     leaf,=children(last)
     return (leaf.name==C and leaf.hit is False and leaf.raw_detail==confirm.raw_detail)
+
+
+def _pc_scope(frame, order):
+    """Limit the combined check to PC joint equipment picks on the measured layout."""
+    if getattr(order, "reward_kind", None) != "item":
+        return False
+    try:
+        owner = order._shop_owner
+        if (owner.guard.pc is not True or owner.req["device"] != "pc" or owner.req["mode"] != "joint"
+                or owner.req["modeId"] != "mode_multi_abyss" or owner.state.stage_id != "act3autochess_m01"
+                or getattr(frame, "_ladder_vision", None) is None):
+            return False
+        from harness.screen.native import Frame
+        return type(frame) is Frame
+    except (ImportError, *ERRORS):
+        return False
+
+
+def _pc_result(frame, order):
+    """Return None for the original checks. Changed bindings and positive hits block."""
+    from maa.pipeline import JOr, JRecognitionType
+    owner, reader = order._shop_owner, order.reader
+    tasker, state, guard = owner.tasker, owner.state, owner.guard
+    session = tasker.screen_recognizers
+    ctx, image, results, memo = frame.context, frame.image, frame.results, frame._ladder_vision
+
+    def bound():
+        return (order._shop_owner is owner and owner.tasker is tasker and owner.state is state
+                and owner.guard is guard and guard.pc is True and tasker.screen_recognizers is session
+                and session.desktop_wait_owner is owner and session._recognizers["ArkShopBuy"].active is order
+                and owner.reader is order.reader is reader and owner.req["device"] == "pc"
+                and owner.req["mode"] == "joint" and order.reward_kind == "item"
+                and owner.req["modeId"] == state.mode_id == reader.mode_id_hint == "mode_multi_abyss"
+                and state.stage_id == reader.stage_hint == "act3autochess_m01"
+                and type(order.slot) is int and 0 <= order.slot < 6
+                and type(state.round) is int and type(order.expected_round) is int
+                and state.round == order.expected_round > 0
+                and type(order.expected_price) is int and order.expected_price == 0
+                and isinstance(order.expected_id, str) and reader.offer_kinds.get(order.expected_id) == "item"
+                and not any(getattr(order, k, None) for k in
+                            ("_prior_popup", "_joint_selection", "_matched", "_shop_blocked"))
+                and frame.image is image and frame.context is ctx and frame.results is results
+                and image.shape == (720, 1280, 3) and image.dtype.name == "uint8" and image.flags.c_contiguous
+                and frame._ladder_vision is memo and memo.matches(frame)
+                and not any(k in results or k in memo.nested for k in (D, O)))
+
+    def token():
+        return (ctx.get_task_job().job_id, ctx.tasker.resource.hash, get_ident(),
+                state.game, state.round, order.slot, order.expected_id)
+
+    if not bound():
+        return True
+    key = token()
+    if type(key[0]) is not int or key[0] <= 0 or not key[1]:
+        return True
+    cfg = active(ctx, pc=True)
+    if not cfg:
+        return None
+    confirm, expanded = results[C], results[E]
+
+    def evidence():
+        return (results.get(C) is confirm and results.get(E) is expanded
+                and confirm.hit is False and expanded.hit is True
+                and complete(confirm, C, cfg) and complete(expanded, E, cfg))
+
+    if not evidence():
+        return True
+    # D includes the first two obstruction branches and C. Two matching C
+    # misses rule out the last branch (E and C). Keep every other branch.
+    result = ctx.run_recognition_direct(JRecognitionType.Or, JOr(any_of=list(_PC_BRANCHES)), image)
+    if result is None or result.hit is not False:
+        return True
+    if not bound() or token() != key or active(ctx, pc=True) != cfg or not evidence():
+        return True
+    if not isinstance(result.name, str) or not result.name.startswith("recognition/Or/"):
+        return True
+    ref = {"recognition": {"type": "Or", "param": {"any_of": _PC_BRANCHES}}, "sub_name": result.name}
+    if not complete(result, ref, cfg):
+        # Custom timer callbacks are outside complete()'s verified formats.
+        return None
+    details = children(result)[0]
+    return children(details)[-1].raw_detail != confirm.raw_detail
+
+
+def blocked(frame, order, trace=None):
+    """Pre-selection only. The caller independently checks for existing purchase prompts."""
+    if _pc_scope(frame, order):
+        try:
+            outcome = _pc_result(frame, order)
+        except ImportError:
+            outcome = None
+        except ERRORS:
+            outcome = True
+        if outcome is not None:
+            if trace is not None:
+                trace.append("pc-blocked" if outcome else "pc-reused")
+            return outcome
+    if frame.hit(D):
+        if trace is not None:
+            trace.append("details")
+        return True
+    return obstruction(frame, order, trace=trace)
 
 def obstruction(frame,order,*,trace=None):
     """Only for the last non-popup condition immediately after a negative D. True blocks."""
