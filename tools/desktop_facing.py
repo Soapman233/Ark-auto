@@ -9,6 +9,36 @@ Leave the native scan and ledger intact and guard only the affected moves.
 _DIRECTIONS = ("UP", "DOWN", "LEFT", "RIGHT")
 
 
+def pc_blind_tiles(state):
+    """Avoid the clipped picker and its two neighbours outside the native cancel ROI."""
+    match = state.get("match") or {}
+    mode = (state.get("config") or {}).get("modeId")
+    if (isinstance(mode, str) and mode.startswith("mode_multi_")
+            and match.get("stageId") == "act3autochess_m06" and match.get("round") in (14, 15)
+            and (state.get("self") or {}).get("deployField") == "bossRight"):
+        return ((9, 9), (9, 8), (9, 7))
+    return ()
+
+
+def _blind_move(live):
+    if ((getattr(live,"req",None) or {}).get("device") != "pc"
+            or live.command.get("name") not in ("move","g.move")):
+        return False
+    avoid = pc_blind_tiles(getattr(live,"model_state",None) or {})
+    if not avoid:
+        return False
+    to = live.command.get("to") or {}
+    if to.get("area") == "board":
+        return (to.get("row"),to.get("col")) in avoid
+    if to.get("area") == "hand":
+        # A swap drags the occupant of the hand slot to the original tile.
+        occupant = live.track.hand[to["idx"]]
+        if occupant is not None and occupant.kind == "chess":
+            loc = live.track._loc_by_uid(live.command["uid"])
+            return bool(loc and loc["area"]=="board" and tuple(map(int,loc["key"].split(","))) in avoid)
+    return False
+
+
 def _snapshot(track):
     # reconcile_holdings updates Piece.dir in place. Never retain Piece objects.
     return {tuple(map(int, key.split(","))): (p.id, p.uid, p.dir)
@@ -129,13 +159,17 @@ class FacingGuard:
         self.replace_command("facing-guard", {"name": "ready"}, None, "ready")
 
     def io_move(self):
+        if _blind_move(self):
+            raise RuntimeError("右侧首领战的朝向框可能超出画面，已在拖动前停止，请手动接管")
         if self._blocked_move():
             raise RuntimeError("朝向读数冲突，已阻止移动，请手动接管")
         return super().io_move()
 
     def execute_end_layout(self, st, board, final, state, layout, receipts):
         issues = self._active_facings()
-        if not issues:
+        avoid = pc_blind_tiles(st) if ((getattr(self,"req",None) or {}).get("device") == "pc"
+                                    and board.get("deployField") == "bossRight") else ()
+        if not issues and not avoid:
             return super().execute_end_layout(st, board, final, state, layout, receipts)
         from harness.planning.layout import calibrated_layout_tiles, plan_layout
 
@@ -143,6 +177,21 @@ class FacingGuard:
         # Include temporary withdrawals, swaps and staging moves. Only check the
         # actual candidate chosen by timed_layout, not the discarded full plan.
         steps = plan_layout(self.track, state, layout, calibrated_layout_tiles(board))
+        targets = [list(step.target) for step in steps if step.target in avoid]
+        if targets:
+            # Include staging tiles. Do not execute the first half of an unsafe swap.
+            if "native040" in receipts.get("adapterLayout", {}):
+                self.backend.policy.preparation.links = []
+            timing = receipts.get("layoutTiming")
+            if timing is not None:
+                timing.update(selectedSteps=0, clippedSkippedSteps=len(steps))
+                timing.pop("selectedScore",None)
+            if "rosterUids" in receipts:
+                receipts["proposedRosterUids"] = receipts.pop("rosterUids")
+            receipts["layout"] = dict(actions=[], skipped="clippedPicker", moves=len(steps), targets=targets)
+            return
+        if not issues:
+            return super().execute_end_layout(st, board, final, state, layout, receipts)
         blocked = any(_touches(issues, step.uid, step.source, step.target) for step in steps)
         receipts["facingGuard"] = dict(pending=list(issues.values()), blocked="layout" if blocked else None)
         if blocked:

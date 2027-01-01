@@ -191,6 +191,17 @@ class CandidateTests(unittest.TestCase):
                 kwargs = request.call_args.kwargs
                 self.assertEqual(kwargs, dict(phase=phase, jointCandidateGuard=True) if expected else dict(phase=phase))
 
+    def test_only_pc_worker_can_exclude_right_field_tiles(self):
+        sc = object.__new__(DesktopSidecar)
+        self.state["match"] = dict(stageId="act3autochess_m06", round=15)
+        self.state["self"]["deployField"] = "bossRight"
+        with patch.object(Sidecar, "request", return_value=self.record) as request:
+            for pc, phase, allowed in ((False,"econ",False),(True,"card",False),(True,"econ",True)):
+                sc.pc_joint = pc
+                sc.request("alphaArk", self.state, phase=phase, jointAvoidField=["2,2"])
+                self.assertEqual(request.call_args.kwargs.get("jointAvoidField"),
+                                 ["9,9","9,8","9,7"] if allowed else None)
+
     def test_joint_beacon_rejects_unverified_actor_and_protected_sale(self):
         sc = object.__new__(DesktopSidecar)
         self.state["self"]["temp"][0]["id"] = "chess_item_5_02_e_a"

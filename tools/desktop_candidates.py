@@ -7,6 +7,7 @@ import threading
 
 from harness.config import ROOT as KIT
 from harness.sidecar import ENGINE, Sidecar, SidecarError
+from desktop_facing import pc_blind_tiles
 import desktop_first_field
 import desktop_replacement
 import desktop_shop_field
@@ -69,7 +70,8 @@ class DesktopSidecar(Sidecar):
     """Keep the upstream IPC and engine options, scoped to this worker only."""
 
     def __init__(self, engine: str = ENGINE, *, version: str | None = None, dynamic_upper=False,
-                 boss10_budget=None, allow_direct=True):
+                 boss10_budget=None, allow_direct=True, pc_joint=False):
+        self.pc_joint = pc_joint is True
         command = [str(KIT / "runtime/node.exe"), "--import", _HOOK.as_uri(),
                    str(KIT / "bridge/sidecar.mjs"), engine]
         if version is not None:
@@ -89,6 +91,7 @@ class DesktopSidecar(Sidecar):
         self.ms: dict[str, list] = {}
 
     def request(self, op: str, state: dict, **kw) -> dict:
+        kw.pop("jointAvoidField", None)
         kw.pop("jointSpentSlots", None)
         kw.pop("jointBeaconTargets", None)
         kw.pop("jointBeaconProtected", None)
@@ -103,6 +106,8 @@ class DesktopSidecar(Sidecar):
         beacon_targets, protected = [], []
         if joint:
             kw["jointCandidateGuard"] = True
+            if getattr(self,"pc_joint",False) and (avoid := pc_blind_tiles(state)):
+                kw["jointAvoidField"] = [f"{row},{col}" for row,col in avoid]
             if desktop_beacon.present(state):
                 beacon_targets, protected = desktop_shop_orders.beacon_policy(self, state)
                 kw["jointBeaconTargets"] = list(beacon_targets)

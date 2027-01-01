@@ -4,6 +4,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[第 126 批 · 首领战站位与右侧部署](docs/首领战站位与右侧部署-v0.12.1.md) · [Rust 同局分支](tools/ark_hidden.rs) · [训练](tools/ark_hidden_train.py) · [整局复核](tools/ark_hidden_replay.py) · [换人对照](tools/ark_hidden_swap.py) · [PC 历史回放](tools/desktop_boss_probe.py)<!-- runs/desktop/assessment126/README.md -->
+
 [第 125 批 · 同格换号与转购决策](docs/同格换号与转购决策-v0.12.0.md) · [目标提取](tools/ark_trade_targets.py) · [Rust 操作](tools/ark_trade.rs) · [整局核验](tools/ark_trade_audit.py) · [目标评分](tools/ark_trade_value.py) · [开发验证](tools/ark_trade_validate.py)<!-- runs/desktop/assessment125/README.md -->
 
 [第 124 批 · 卖牌防重与转购收益](docs/卖牌防重与转购收益-v0.11.9.md) · [训练标签](tools/ark_followup_labels.py) · [决策模型](tools/ark_followup_value.py) · [新开局对照](tools/ark_followup_validate.py) · [输入前核验](tools/desktop_sale_guard.py)<!-- runs/desktop/assessment124/README.md -->

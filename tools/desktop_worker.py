@@ -1513,7 +1513,8 @@ def launch(req, report, guard):
     install_perf(req, KIT)
     if req["mode"] == "joint" or model == desktop_alpha.DEFAULT:
         from desktop_candidates import DesktopSidecar
-        live.Sidecar = DesktopSidecar
+        from functools import partial
+        live.Sidecar = partial(DesktopSidecar, pc_joint=req["mode"]=="joint" and req["device"]=="pc")
     if req["mode"] == "joint":
         from harness.screen.withdraw import WithdrawRecognition
         _guard_withdrawal(WithdrawRecognition, guard)

@@ -177,6 +177,12 @@ if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===entry.href){
     const native = 'import {modern,run040,score040} from ' +
       JSON.stringify(new URL('./desktop_alpha040.mjs', import.meta.url).href) + ';\n';
     const code = source.toString().replace(original,extension)
+      // Preserve the original destination order, legality and ownership checks.
+      // Restrict only a new hand-to-board move. Never change the model's map.
+      .replace('function destination(ps, uid, tiles) {','function destination(ps, uid, tiles, avoid) {')
+      .replace('for (const key of Object.keys(tiles)) {', '$&\n    if (avoid?.includes(key)) continue;')
+      .replace('destination(ps, act.uid, deployTiles);',
+        'destination(ps, act.uid, deployTiles, req.jointCandidateGuard===true ? req.jointAvoidField : undefined);')
       .replace("case 'link': case 'skipOffer': return false;", "$&\n        case 'equip': return canUseEquipment(req,act);")
       .replace("case 'sell': {", "$&\n          if(req.jointCandidateGuard===true&&req.jointBeaconProtected?.includes(act.uid))return false;")
       .replace('return prices.has(ps.shop.slots[act.idx]);',

@@ -97,8 +97,10 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 > [!WARNING]
 > **Avoid public matchmaking.** Automation can put your account at risk and affect teammates. Supply picks still require manual input.
 
-| Check | Status for the 0.12.0 test build |
+| Check | Status for the 0.12.1 test build |
 | --- | --- |
+| [PC boss deployment](docs/首领战站位与右侧部署-v0.12.1.md) | On the right side of map m06, the PC client avoids three tiles where the facing picker may be clipped. Two archived candidates changed destination in a 12-request comparison. Live placement remains unverified. |
+| [Hidden battle layouts](docs/首领战站位与右侧部署-v0.12.1.md) | The new ranker changed 81 choices in 200 development games. It cleared 193 hidden battles against AlphaArk’s 194. The guarded version retained all 194 wins. The ranker remains offline. |
 | [Reassigned IDs](docs/同格换号与转购决策-v0.12.0.md) | PC and ADB replays blocked 14 additional sale attempts involving unverified replacements. All 20 known or distinct targets still passed. A new session loses this history. |
 | [Trade decisions](docs/同格换号与转购决策-v0.12.0.md) | Both offline models cleared 97 of 99 hidden battles. Unit attributes helped one team reach the hidden battle. The guarded selector kept the original policy throughout. |
 | [Repeat sales](docs/卖牌防重与转购收益-v0.11.9.md) | In 50 offline PC and ADB cases, the client blocked all 24 duplicate requests before capture. The check covers a tracked ID within one game and worker. A rescan can assign a different ID. |
