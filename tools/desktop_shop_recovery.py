@@ -425,12 +425,11 @@ def _standard_refresh(live):
     if live.clock is None or live.req.get("mode") != "joint":
         return False
     mode, device = live.state.mode_id, live.req.get("device")
-    return ((mode == "mode_multi_funny" and device in ("adb", "pc"))
-            or (mode == "mode_multi_abyss" and device == "pc"))
+    return device in ("adb", "pc") and mode in ("mode_multi_funny", "mode_multi_abyss")
 
 
 def _pending_key(live):
-    """An approved D key may have fired even if Maa never returned Submitted."""
+    """An approved tap or D key may have fired even if Maa never returned Submitted."""
     key = getattr(live, "_refresh_key", None)
     if key and key[0][:2] == (live.state.game, live.state.round):
         return key
@@ -509,10 +508,9 @@ class _RefreshQuote:
         left = min(self._shop_clock[2], live.prep_deadline()) - perf_counter()
         if left <= 5 or (left <= self.reserve and not self.empty):
             return None
-        if live.req.get("device") == "pc":
-            # Keep this barrier across exceptions and even a new command ID.
-            # Only a matching native receipt can replace it with the debit check.
-            live._refresh_key = self.turn, live.state.actions, self.command, self.quote
+        # Keep this barrier across exceptions and even a new command ID.
+        # Only a matching native receipt can replace it with a shop check.
+        live._refresh_key = self.turn, live.state.actions, self.command, self.quote
         self.approved = True
         return (0, 0, 1, 1)
 
@@ -547,9 +545,13 @@ def refresh_task(live, task, tasker, entry, override):
     return result
 
 
-def _carry_paid(live, result):
-    """Keep a pending debit over receipts that cannot settle it or change the rack."""
-    prior = live._previous_paid
+def _previous_refresh(live):
+    return getattr(live, "_previous_paid", None) or getattr(live, "_previous_free", None)
+
+
+def _carry_refresh(live, result):
+    """Keep a pending refresh over receipts that cannot settle it or change the rack."""
+    prior = _previous_refresh(live)
     if not prior or prior[0] != _shop_turn(live.state) or prior[1] != live.state.actions:
         return None
     command = live.command.get("name", "").removeprefix("g.")
@@ -562,7 +564,7 @@ def _carry_paid(live, result):
 
 def _refresh_ready_window(live):
     """Let the outer joint clock veto a late proposal. Dispatch always rechecks."""
-    if not live._previous_paid or live.clock is None:
+    if not _previous_refresh(live) or live.clock is None:
         return False
     from desktop_clock import remaining_seconds
     left = remaining_seconds(live.prep_deadline())
@@ -596,8 +598,20 @@ def _paid_snapshot(live, receipt):
     return _shop_turn(state), state.actions + 1, row.get("commandId"), level, before, rack, offers
 
 
-def _stale_paid(live, view):
-    proof = getattr(live, "_previous_paid", None)
+def _free_snapshot(live, key):
+    """The tactic counter is decremented locally, so it cannot prove a new rack."""
+    turn, actions, command, (_, level, funds, _) = key
+    first = _refresh_read(live.state, live.observed, level)
+    model = _refresh_read(live.state, live.model_state, level)
+    offers = None
+    if (first and first == model and first[:2] == (funds, 0)
+            and all(_complete_rack(live.state, v, level) for v in (live.observed, live.model_state))):
+        offers = first[2]
+    return turn, actions + 1, command, level, funds, (), offers
+
+
+def _stale_refresh(live, view):
+    proof = _previous_refresh(live)
     if not proof:
         return False
     turn, actions, _, level, before, _, offers = proof
@@ -608,8 +622,20 @@ def _stale_paid(live, view):
     if current != turn or not read:
         return True
     funds, price, slots = read
+    if proof is live._previous_free:
+        # Neither a changed price nor the disappearance of FREE proves delivery.
+        # Require a new, available identity and an unchanged balance.
+        return (not _complete_rack(live.state, view, level) or funds != before or not offers or not slots
+                or len(slots) != len(offers)
+                or not any(new != ("sold",) and new[:2] != old[:2] for old, new in zip(offers, slots)))
     if price == 0:
-        return False
+        # A new FREE badge alone cannot settle the preceding paid input.
+        # A paid-to-free switch needs the debit or an actual replacement,
+        # not a repriced card, a sold badge or a local tactic counter.
+        return (before is None or not slots or len(slots) != len(offers)
+                or not _complete_rack(live.state, view, level)
+                or not (funds == before - 1 or funds == before and any(
+                    new != ("sold",) and new[:2] != old[:2] for old, new in zip(offers, slots))))
     # A sold badge can appear after a declined purchase. At unchanged
     # balance it does not establish that a new offer was drawn.
     return (price != 1 or before is None or not slots or len(slots) != len(offers)
@@ -797,16 +823,19 @@ class ShopRecovery:
     _shop_rescan = None
     _shop_refresh = None
     _previous_paid = None
+    _previous_free = None
 
     def _receipt(self, result):
         key = _key_receipt(self, result)
         desktop_shop_field.invalidate(self)
         self._order_refresh = _order_refresh(self,result)
-        carry = _carry_paid(self, result)
+        carry = _carry_refresh(self, result)
+        carry_free = carry and self._previous_free is not None
         self._shop_refresh = None
-        self._previous_paid = None
+        self._previous_paid = self._previous_free = None
         self._refresh_seen = False
-        paid = (_paid_snapshot(self, result) if isinstance(result, dict)
+        free = _free_snapshot(self, key) if key and key[3][3] == 0 else None
+        paid = (_paid_snapshot(self, result) if not free and isinstance(result, dict)
                 and result.get("action") == "refresh" else None)
         proof = (_refresh_proof(self, result) if getattr(self, "_unconfirmed_card", None)
                  and isinstance(result, dict) and result.get("action") == "refresh" else None)
@@ -819,14 +848,19 @@ class ShopRecovery:
         self._shop_withdraw = desktop_shop_field.withdrawn(self, result)
         if proof and self.state.actions == proof[1]:
             self._shop_refresh = proof
-        if paid and self.state.actions == paid[1]:
+        if free and self.state.actions == free[1]:
+            self._previous_free = free
+        elif paid and self.state.actions == paid[1]:
             self._previous_paid = paid
         elif carry and self.state.actions == carry[1]:
-            self._previous_paid = carry
+            if carry_free:
+                self._previous_free = carry
+            else:
+                self._previous_paid = carry
             self._refresh_seen = True
         if key:
-            if self.state.actions != key[1] + 1 or (key[3][3] and self._previous_paid is None):
-                raise RuntimeError("刷新按键未能关联扣费记录，请手动核对商店")
+            if self.state.actions != key[1] + 1 or _previous_refresh(self) is None:
+                raise RuntimeError("刷新按键未能关联商店记录，请手动核对商店")
             self._refresh_key = None
         return value
 
@@ -849,9 +883,10 @@ class ShopRecovery:
         with sale.observe(self, entry):
             result = debit.read(self, entry, super().io_read)
             self._check_shop_rescan(self.observed)
-        if (entry == "Screen.ReadPreparation" and getattr(self, "_previous_paid", None)
+        previous_refresh = _previous_refresh(self)
+        if (entry == "Screen.ReadPreparation" and previous_refresh
                 and not self._refresh_seen and self._shop_rescan is None
-                and self.row.get("commandId") == self._previous_paid[2] and _stale_paid(self, self.observed)):
+                and self.row.get("commandId") == previous_refresh[2] and _stale_refresh(self, self.observed)):
             self._refresh_seen = True
             from desktop_recovery import _remaining
             # Only re-read the screen. The policy, tracker and input graph have
@@ -861,9 +896,10 @@ class ShopRecovery:
                 prior = self.observed
                 result = super().io_read(entry)
                 self.guard.check()
-                turn, actions, cid, level = self._previous_paid[:4]
+                turn, actions, cid, level = previous_refresh[:4]
                 current = self.prep_deadline()
-                if (_shop_turn(self.state) != turn or self.state.actions != actions or self.observed is prior
+                if (_previous_refresh(self) is not previous_refresh or _shop_turn(self.state) != turn
+                        or self.state.actions != actions or self.observed is prior
                         or self.row.get("commandId") != cid or _refresh_read(self.state, self.observed, level) is None
                         or clock is None or self.clock is not clock
                         or not all(type(t) in (int, float) and isfinite(t) for t in (deadline, current))
@@ -1025,12 +1061,14 @@ class ShopRecovery:
     def _check_repeat_refresh(self):
         if _pending_key(self):
             raise RuntimeError("前一次刷新按键回执未核实，已阻止再次刷新，请核对商店")
-        prior = self._previous_paid
+        prior = _previous_refresh(self)
         if not prior or _shop_turn(self.state)[:2] != prior[0][:2] or self.state.actions != prior[1]:
             return
-        if (_stale_paid(self, self.observed) or _stale_paid(self, self.model_state)
+        if (_stale_refresh(self, self.observed) or _stale_refresh(self, self.model_state)
                 or _refresh_read(self.state, self.observed, prior[3])
                    != _refresh_read(self.state, self.model_state, prior[3])):
+            if prior is self._previous_free:
+                raise RuntimeError("免费刷新后的新货格或余额未核实，已阻止再次刷新，请核对商店")
             raise RuntimeError("付费刷新后的余额或货格变化未核实，已阻止再次付费，请核对商店")
 
     def io_refresh(self):

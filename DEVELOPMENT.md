@@ -4,6 +4,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[第 131 批 · 早期整备与误售风险](docs/早期整备与误售风险-v0.12.5.md) · [原始分支](tools/ark_early_pairs.py) · [成对训练](tools/ark_early_fit.py) · [决策规则](tools/ark_early_value.py) · [独立整局验收](tools/ark_early_score.py) · [清理风险](tools/ark_overflow_review.py)<!-- runs/desktop/assessment131/README.md -->
+
 [第 130 批 · 第 12 回合抓牌与商店时限](docs/十二回合抓牌与商店时限-v0.12.4.md) · [三种运营选择](tools/ark_buy_pairs.py) · [追踪上场和后续出售](tools/ark_buy_follow.py) · [收益训练](tools/ark_buy_fit.py) · [开发对照](tools/ark_buy_dev.py) · [识别与余时扰动](tools/ark_buy_risk.py)<!-- runs/desktop/assessment130/README.md -->
 
 [第 129 批 · 满手召唤物保阵与连续换人](docs/满手召唤物保阵与连续换人-v0.12.3.md) · [保阵检查](tools/desktop_end_guard.py) · [双步干预](tools/ark_swap_chain.py) · [停手模型](tools/ark_swap_stop_fit.py)<!-- runs/desktop/assessment129/README.md -->

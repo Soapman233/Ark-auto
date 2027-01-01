@@ -227,7 +227,8 @@ class PaidRefreshTests(unittest.TestCase):
 
     def test_refresh_native_scope_and_binding(self):
         from desktop_shop_recovery import refresh_task
-        for device,mode in (("pc","mode_multi_funny"),("pc","mode_multi_abyss"),("adb","mode_multi_funny")):
+        for device,mode in (("pc","mode_multi_funny"),("pc","mode_multi_abyss"),
+                            ("adb","mode_multi_funny"),("adb","mode_multi_abyss")):
             for session in (None,NS(desktop_wait_owner=None)):
                 t=self.proposed(mode=mode,device=device)
                 t.tasker=NS(screen_recognizers=session)
@@ -235,7 +236,7 @@ class PaidRefreshTests(unittest.TestCase):
                         RuntimeError,"绑定当前多人"):
                     t.io_refresh()
                 self.assertEqual(t.sent,0)
-        for device,mode in (("pc","mode_multi_funny"),("adb","mode_multi_abyss")):
+        for device,mode in (("pc","mode_multi_funny"),("adb","mode_multi_hard")):
             t=self.proposed(mode=mode,device=device)
             if device=="pc":
                 t.clock=None
@@ -243,10 +244,10 @@ class PaidRefreshTests(unittest.TestCase):
             self.assertEqual(refresh_task(t,task,None,"Shop.RequestRefresh",None),"original")
             task.assert_called_once_with(None,"Shop.RequestRefresh",None)
 
-    def pc_key(self, *, mode="mode_multi_abyss", price=1, fault=None):
-        """Drive the production dispatch and final recognition without sending D."""
+    def refresh_input(self, *, mode="mode_multi_abyss", price=1, fault=None, device="pc"):
+        """Drive production dispatch and final recognition without sending D or a tap."""
         from desktop_shop_recovery import _QUOTE, _RefreshQuote
-        t=self.proposed(mode=mode,device="pc",price=price)
+        t=self.proposed(mode=mode,device=device,price=price)
         t.reader=NS(mode_id_hint=mode)
         t.tasker=NS(screen_recognizers=NS(desktop_wait_owner=t))
         with patch("desktop_shop_window.perf_counter",return_value=0):
@@ -258,7 +259,7 @@ class PaidRefreshTests(unittest.TestCase):
                 "Round.Number":"回合6","Screen.Funds":"8",
                 "Screen.RefreshPrice":"0" if fault=="price" else str(price)}
         label="终极模拟" if mode=="mode_multi_abyss" else "标准模拟"
-        frame=NS(roi=lambda k:[1192,534,30,26], text=lambda key,**kw:values[key],
+        frame=NS(roi=lambda k:[1192,534,30,26] if device=="pc" else None, text=lambda key,**kw:values[key],
                  first_hit=lambda key:"Shop.LevelBadge.2",
                  rows=lambda *a,**kw:[NS(text=label,score=.99)],
                  hit=lambda key:key=="Shop.FreeRefresh" and price==0)
@@ -271,17 +272,17 @@ class PaidRefreshTests(unittest.TestCase):
         before=dict(round=6,level=2,funds=8)
         return t,dict(action="refresh",clicked=True,before=before,after=dict(before,funds=8-price))
 
-    def test_pc_key_rejected_on_changed_price_or_deadline(self):
-        for fault in ("price","deadline","seconds"):
-            with self.subTest(fault=fault):
-                t,_=self.pc_key(fault=fault)
+    def test_refresh_rejected_on_changed_price_or_deadline(self):
+        for device in ("pc","adb"):
+            for fault in ("price","deadline","seconds"):
+                t,_=self.refresh_input(fault=fault,device=device)
                 self.assertIsNone(getattr(t,"_refresh_key",None))
                 self.assertEqual(t.state.actions,0)
 
     def test_pc_key_needs_receipt_even_when_command_is_reissued(self):
         for fault in ("missing","cash","command","round","clicked","malformed"):
             with self.subTest(fault=fault):
-                t,receipt=self.pc_key()
+                t,receipt=self.refresh_input()
                 if fault=="cash":receipt["after"]["funds"]=8
                 if fault=="command":t.row["commandId"]="c"*32
                 if fault=="round":receipt["before"]["round"]=5
@@ -300,7 +301,7 @@ class PaidRefreshTests(unittest.TestCase):
     def test_pc_receipt_is_not_a_debit_and_free_refresh_keeps_no_debt(self):
         for mode in ("mode_multi_funny","mode_multi_abyss"):
             with self.subTest(mode=mode):
-                t,receipt=self.pc_key(mode=mode)
+                t,receipt=self.refresh_input(mode=mode)
                 t._receipt(receipt)
                 self.assertIsNone(t._refresh_key)
                 self.assertIsNotNone(t._previous_paid)
@@ -310,11 +311,79 @@ class PaidRefreshTests(unittest.TestCase):
                 changed["self"]["funds"]=7
                 self.read(t,changed)
                 t._check_repeat_refresh()
-                t,receipt=self.pc_key(mode=mode,price=0)
+                t,receipt=self.refresh_input(mode=mode,price=0)
                 t._receipt(receipt)
                 self.assertIsNone(t._refresh_key)
                 self.assertIsNone(t._previous_paid)
-                t._check_repeat_refresh()
+                with self.assertRaisesRegex(RuntimeError,"免费刷新"):
+                    t._check_repeat_refresh()
+
+    def test_adb_abyss_needs_a_receipt_for_paid_and_free_taps(self):
+        for price in (0,1):
+            t,_=self.refresh_input(device="adb",price=price)
+            t.row["commandId"]="b"*32
+            with self.assertRaisesRegex(RuntimeError,"阻止再次刷新"):
+                t.io_refresh()
+            self.assertEqual((t.sent,t.state.actions),(1,0))
+
+    def test_native_free_refresh_requires_a_changed_available_card(self):
+        for case in ("stale","sold","priceOnly","balance","partial","unread","newFree","newPaid"):
+            with self.subTest(case=case):
+                t,r=self.refresh_input(device="adb",price=0)
+                t._receipt(r)
+                fresh=deepcopy(t.observed)
+                shop=fresh["self"]["shop"]
+                if case=="sold":shop["slots"][1]=dict(sold=True)
+                if case=="priceOnly":shop.update(refreshPrice=1)
+                if case not in ("stale","sold","priceOnly"):
+                    shop["slots"][1]["id"]="chess_char_1_06_a"
+                if case=="balance":fresh["self"]["funds"]=7
+                if case=="partial":shop["slots"][2]=None
+                if case=="unread":fresh["unread"]=["self.shop.slots[1].id"]
+                if case=="newPaid":shop.update(refreshPrice=1)
+                self.read(t,deepcopy(t.observed),fresh)
+                t.row["commandId"]="b"*32
+                if case.startswith("new"):
+                    t._check_repeat_refresh()
+                else:
+                    with self.assertRaisesRegex(RuntimeError,"免费刷新"):
+                        t.io_refresh()
+                self.assertEqual((t.sent,t.state.actions),(1,1))
+
+    def test_free_refresh_survives_nonsettling_receipt_and_expires_next_round(self):
+        t,r=self.refresh_input(device="adb",price=0,mode="mode_multi_funny")
+        t._receipt(r)
+        t.command=dict(name="move")
+        t.row.update(commandId="b"*32,command=t.command)
+        t._receipt(dict(submitted=True))
+        with self.assertRaisesRegex(RuntimeError,"免费刷新"):
+            t._check_repeat_refresh()
+        t.state.round+=1
+        t._check_repeat_refresh()
+
+    def test_paid_to_free_transition_still_needs_debit_or_new_offer(self):
+        for device in ("adb","pc"):
+            for case in ("badge","priceOnly","sold","partial","unread","debit","newOffer"):
+                with self.subTest(device=device,case=case):
+                    t,r=self.refresh_input(device=device)
+                    t._receipt(r)
+                    t.state.tactic_free_refreshes=2
+                    fresh=deepcopy(t.observed)
+                    shop=fresh["self"]["shop"]
+                    shop.update(refreshPrice=0,freeRefreshes=2)
+                    if case=="priceOnly":shop["slots"][1]["price"]=2
+                    if case=="sold":shop["slots"][1]=dict(sold=True)
+                    if case=="debit":fresh["self"]["funds"]-=1
+                    if case in ("newOffer","partial","unread"):
+                        shop["slots"][1]["id"]="chess_char_1_06_a"
+                    if case=="partial":shop["slots"][2]=None
+                    if case=="unread":fresh["unread"]=["self.shop.slots[1].id"]
+                    if case in ("debit","newOffer"):
+                        self.read(t,fresh)
+                        t._check_repeat_refresh()
+                    else:
+                        self.read(t,fresh,deepcopy(fresh))
+                        self.blocked(t)
 
     def test_unresolved_refresh_survives_nonsettling_receipts(self):
         for name,receipt in (("freeze",dict(action="freeze",clicked=True)),
