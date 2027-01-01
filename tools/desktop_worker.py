@@ -1327,6 +1327,19 @@ class DesktopLive(PrepLink):
         if not skip_unknown_facing(self) and not skip_unplaceable(self):
             return super().io_end_layout()
 
+    def io_end_temp(self):
+        from desktop_end_guard import check_retained
+        held = check_retained(self)
+        result = super().io_end_temp()
+        if held and not check_retained(self):
+            raise ValueError("满手保阵状态已变化，未执行暂存操作")
+        return result
+
+    def io_end_ready(self):
+        from desktop_end_guard import check_retained
+        check_retained(self, ready=True)
+        return super().io_end_ready()
+
     def io_end_tail(self):
         from desktop_end_guard import keep_full_tail
         if not keep_full_tail(self):

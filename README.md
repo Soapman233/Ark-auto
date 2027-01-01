@@ -97,8 +97,9 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 > [!WARNING]
 > **Avoid public matchmaking.** Automation can put your account at risk and affect teammates. Supply picks still require manual input.
 
-| Check | Status for the 0.12.2 test build |
+| Check | Status for the 0.12.3 test build |
 | --- | --- |
+| [Full hand with summons](docs/满手召唤物保阵与连续换人-v0.12.3.md) | Of 393 offline states, 361 retained their layout plans and 32 kept their roster. This resolved the 3 previous stops. The client rejected all 60 injected faults before input. |
 | [Roster checks](docs/收尾核对与换人成本-v0.12.2.md) | The client rechecks unit IDs, ranks and equipment before committing a layout. In offline tests it rejected 11 stale plans and stopped at a two-second deadline. |
 | [Cost-aware decisions](docs/收尾核对与换人成本-v0.12.2.md) | Across 200 development openings the offline model made 24 round 13 substitutions versus 71 for AlphaArk. Both won 194 hidden battles. Keeping the roster unchanged also won 194. |
 | [Round 13 substitutions](docs/第十三回合换人与独立复赛.md) | Over 480 fresh paired simulations the experimental policy cleared 462 hidden battles and AlphaArk 0.4.0 cleared 463. Both won 479 main battles. The new policy remains offline. |

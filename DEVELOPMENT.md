@@ -4,6 +4,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[第 129 批 · 满手召唤物保阵与连续换人](docs/满手召唤物保阵与连续换人-v0.12.3.md) · [保阵检查](tools/desktop_end_guard.py) · [双步干预](tools/ark_swap_chain.py) · [停手模型](tools/ark_swap_stop_fit.py)<!-- runs/desktop/assessment129/README.md -->
+
 [第 128 批 · 收尾核对与换人成本](docs/收尾核对与换人成本-v0.12.2.md) · [无队友观测](tools/ark_swap_snapshot.py) · [训练](tools/ark_swap_cost_fit.py) · [开发对照](tools/ark_swap_cost_dev.py) · [第二次换人](tools/ark_swap_second.py) · [证据扰动](tools/ark_swap_risk_grid.py)<!-- runs/desktop/assessment128/README.md -->
 
 [第 127 批 · 第十三回合换人与独立复赛](docs/第十三回合换人与独立复赛.md) · [训练](tools/ark_swap_fit.py) · [决策保护](tools/ark_swap_context.py) · [独立整局](tools/ark_swap_trial.py) · [结果核验](tools/ark_swap_review.py) · [桌面输入核验](tools/ark_swap_probe.py)<!-- runs/desktop/assessment127/README.md -->

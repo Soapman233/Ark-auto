@@ -208,6 +208,37 @@ def skip_unknown_facing(live):
     return True
 
 
+def _summon_slots(live, own, current):
+    """Only accept hand stacks tied to owners that will stay on the original board."""
+    rows = own["hand"] + own["board"] + own["temp"]
+    owners = {p["uid"]:p["id"] for p in current}
+    counts = {}
+    limits = {}
+    seen = set()
+    for piece in rows:
+        if not piece:
+            continue
+        uid = piece.get("uid")
+        if type(uid) is not int or uid <= 0 or uid in seen:
+            return False
+        seen.add(uid)
+        if piece.get("kind") != "token":
+            continue
+        token, owner, count = piece.get("id"), piece.get("ownerUid"), piece.get("count")
+        if (type(owner) is not int or owner not in owners or type(count) is not int or count <= 0
+                or not isinstance(token,str) or not token or piece.get("items") != []):
+            return False
+        if owner not in limits:
+            limits[owner] = dict(live.track._placeable_tokens(owners[owner]))
+        if token not in limits[owner]:
+            return False
+        key = (owner,token)
+        counts[key] = counts.get(key,0) + count
+    return bool(counts) and all(
+        total == limits[owner][token] == live.track._token_count(owner,token)
+        for (owner,token), total in counts.items())
+
+
 def _full_roster(live):
     e = live.end
     own = e.st["self"]
@@ -218,7 +249,7 @@ def _full_roster(live):
             or live.state.mode_id != e.st["config"]["modeId"] or live.state.reconnecting
             or e.tokens or e.equipment or e.projected or e.plan["ops"]
             or own.get("canReady") is not True or any(own["temp"][5:])
-            or len(own["hand"]) != 10 or not all(p and p["kind"] == "chess" for p in own["hand"])):
+            or len(own["hand"]) != 10 or not all(p and p["kind"] in ("chess","token") for p in own["hand"])):
         return None
     current = [p for p in own["board"] if p and p["kind"] == "chess"]
     uids = [p["uid"] for p in current+own["hand"]]
@@ -226,6 +257,9 @@ def _full_roster(live):
             or len(current) != own["deployCount"] or len(current) != own["deployCap"]
             or len(current) != live.track.deployed_chess_count()):
         return None
+    if any(p["kind"] == "token" for p in own["hand"]):
+        if not getattr(e,"joint_roster",None) or not _summon_slots(live,own,current):
+            return None
     tracked = live.track.to_screen(include_overflow=True)["self"]
     if any(tracked[k] != own[k] for k in ("board","hand","temp")):
         return None
@@ -255,18 +289,49 @@ def skip_unplaceable(live):
                       adapterLayout=dict(meta, retained=True, proposedSwaps=meta.get("swaps",[]),
                                          links=[], swaps=[]),
                       layout=dict(actions=[],skipped="noFreeSlot"))
+    e.retained_proof = deepcopy(_retained_identity(e))
+    return True
+
+
+def _retained_identity(e):
+    return (e.row.get("commandId"),e.receipts.get("rosterSource"),e.receipts.get("rosterUids"),
+            e.receipts.get("adapterLayout"),e.receipts.get("sidecar"),e.plan.get("adapterLayout"),
+            getattr(e,"joint_roster",None))
+
+
+def check_retained(live, *, ready=False):
+    """Recheck before temporary inventory resolution, on its return and before Ready."""
+    e = live.end
+    saved = getattr(e,"retained_full",None)
+    proof = getattr(e,"retained_proof",None)
+    held = ((e.receipts.get("layout") or {}).get("skipped") == "noFreeSlot"
+            or e.receipts.get("tailSkipped") == "noFreeSlot")
+    if saved is None and proof is None and not held:
+        return False
+    meta = e.receipts.get("adapterLayout") or {}
+    if (saved is None or proof is None or not held or proof != _retained_identity(e)
+            or not _full_roster(live) or getattr(e,"queue",None)
+            or live.state.round != e.rnd or getattr(live.state,"pending_action",None)
+            or getattr(live.state,"dirty_areas",None) or "ready" in e.receipts
+            or e.receipts.get("temp") or e.receipts.get("tail") or (e.receipts.get("sidecar") or {}).get("ops")
+            or any(type(uid) is not int for uid in e.receipts["rosterUids"])
+            or e.receipts["rosterUids"] != [p["uid"] for p in saved["board"] if p and p["kind"]=="chess"]
+            or e.receipts.get("layout") != dict(actions=[],skipped="noFreeSlot")
+            or meta.get("retained") is not True or meta.get("links") != [] or meta.get("swaps") != []
+            or live.backend.policy.preparation.links
+            or any(e.st["self"][k] != saved[k] for k in ("board","hand","temp"))
+            or ready and e.receipts.get("tailSkipped") != "noFreeSlot"):
+        raise ValueError("满手保阵后的棋盘、手牌或队列已变化，已停止收尾")
+    live.guard.check()
+    if getattr(e,"joint_roster",None) is not None:
+        _verify_joint(live, layout=True)
     return True
 
 
 def keep_full_tail(live):
     """Do not make a speculative sale to compensate for a layout that never ran."""
     e = live.end
-    saved = getattr(e,"retained_full",None)
-    if saved is None:
+    if not check_retained(live):
         return False
-    if (not _full_roster(live) or e.queue or e.receipts.get("layout") != dict(actions=[],skipped="noFreeSlot")
-            or any(e.st["self"][k] != saved[k] for k in ("board","hand","temp"))):
-        raise ValueError("满手保阵后棋盘或手牌已变化，未提交出售")
-    live.guard.check()
     e.receipts["tailSkipped"] = "noFreeSlot"
     return True

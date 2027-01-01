@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 APP = Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT",ROOT)).resolve()
 sys.path.insert(0,str(APP/"tools"))
-from desktop_end_guard import _loss, protect, skip_unknown_facing, skip_unplaceable, keep_full_tail
+from desktop_end_guard import _loss, protect, skip_unknown_facing, skip_unplaceable, keep_full_tail, check_retained
 
 STYLE = dict(id="leithanien", main="main", core=["A","B","C","D"], status="rules")
 CHESS = {key+rank:dict(name=key, baseId=key+"0", goldenId=key+"1", isGolden=rank=="1")
@@ -57,6 +57,99 @@ def packed():
     own.update(canReady=True,temp=[None]*5)
     own["board"].append(dict(uid=20,kind="token",ownerUid=1))
     return live
+
+
+def summoned():
+    live=packed()
+    live.style={}
+    live.end.row={}
+    live._core_guard=None
+    own=live.end.st["self"]
+    own["board"][-1].update(id="bow",items=[],count=1)
+    own["hand"][-1]=dict(uid=33,kind="token",id="bow",items=[],count=3,ownerUid=2)
+    live.track._placeable_tokens=lambda cid:[("bow",3 if cid=="B0" else 1)]
+    live.track._token_count=lambda uid,tid:3 if uid==2 else 1
+    protect(live)
+    live.end.final=deepcopy(live.end.plan["board"])
+    return live
+
+
+class SummonTests(unittest.TestCase):
+    def test_summon_stacks_do_not_force_the_owner_to_be_sold(self):
+        live=summoned()
+        self.assertFalse(skip_unknown_facing(live))
+        self.assertTrue(skip_unplaceable(live))
+        self.assertTrue(check_retained(live))
+        with self.assertRaises(ValueError):
+            check_retained(live,ready=True)
+        self.assertTrue(keep_full_tail(live))
+        self.assertTrue(check_retained(live,ready=True))
+        self.assertFalse(live.backend.policy.preparation.links)
+        self.assertEqual(live.end.receipts["adapterLayout"]["swaps"],[])
+        self.assertEqual(live.end.receipts["rosterUids"],[1,2])
+        self.assertNotIn("ready",live.end.receipts)
+
+    def test_only_if_normal_planner_rejects(self):
+        live=summoned()
+        live.choose_end_layout.side_effect=None
+        self.assertFalse(skip_unplaceable(live))
+        live.choose_end_layout.assert_called_once()
+        self.assertFalse(check_retained(live))
+        self.assertFalse(keep_full_tail(live))
+
+    def test_detached_snapshot_or_changed_proof_can_never_resume_selling(self):
+        for change in ("snapshot","marker","proof","ids","proposal","sidecar","command","dirty","pending","sale","ready"):
+            for before_ready in (False,True):
+                live=summoned()
+                self.assertTrue(skip_unplaceable(live))
+                e=live.end
+                if before_ready:
+                    self.assertTrue(keep_full_tail(live))
+                if change=="snapshot": del e.retained_full
+                if change=="marker": del e.receipts["layout"]
+                if change=="proof": del e.retained_proof
+                if change=="ids": e.receipts["rosterUids"]=[]
+                if change=="proposal": e.receipts["adapterLayout"]["proposedSwaps"]=[[8,7]]
+                if change=="sidecar": e.receipts["sidecar"]={"ops":[{"op":"sell","uid":1}]}
+                if change=="command": e.row["commandId"]="changed"
+                if change=="dirty": live.state.dirty_areas=["hand"]
+                if change=="pending": live.state.pending_action={"action":"layout"}
+                if change=="sale": e.receipts["temp"]=[{"op":"sell","uid":1}]
+                if change=="ready": e.receipts["ready"]={"submitted":True}
+                with self.assertRaises(ValueError,msg=(change,before_ready)):
+                    if before_ready:
+                        check_retained(live,ready=True)
+                    else:
+                        keep_full_tail(live)
+
+    def test_reject_unproven_summons(self):
+        for patch in (dict(ownerUid=None),dict(ownerUid=True),dict(ownerUid=3),dict(ownerUid=1),
+                      dict(count=2),dict(count=True),dict(count=4),dict(items=["gear"]),
+                      dict(id="foreign"),dict(uid=20),dict(uid=-1)):
+            live=summoned()
+            live.end.st["self"]["hand"][-1].update(patch)
+            self.assertFalse(skip_unplaceable(live))
+            live.choose_end_layout.assert_not_called()
+        live=summoned()
+        live.track._token_count=lambda uid,tid:1
+        self.assertFalse(skip_unplaceable(live))
+
+    def test_block_stale_queue_or_links_before_tail_and_ready(self):
+        for name in ("overflow","equip","stale","clock","links","reconnect","queue","swaps"):
+            live=summoned()
+            self.assertTrue(skip_unplaceable(live))
+            self.assertTrue(keep_full_tail(live))
+            e=live.end
+            if name=="overflow": e.st["self"]["temp"].append(dict(uid=62))
+            if name=="equip": e.equipment.append({})
+            if name=="stale": e.st["self"]["hand"][-1]["ownerUid"]=None
+            if name=="clock": live.state._deadline+=1
+            if name=="links": live.backend.policy.preparation.links=[[3,2]]
+            if name=="reconnect": live.state.reconnecting=True
+            if name=="queue": e.queue.append(("sell",2))
+            if name=="swaps": e.receipts["adapterLayout"]["swaps"]=[[3,2]]
+            with self.assertRaises(ValueError,msg=name):
+                check_retained(live,ready=True)
 
 
 class EndGuardTests(unittest.TestCase):
