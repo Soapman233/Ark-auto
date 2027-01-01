@@ -22,7 +22,7 @@ class SaleGuardTests(unittest.TestCase):
             "harness.screen.native":NS(Frame=lambda ctx,img:NS(text=lambda *a,**kw:self.hud)),
             "harness.screen.read":NS(screen_integer=lambda *a:self.rnd),
         }))
-        self.piece = NS(uid=5)
+        self.piece = NS(uid=5,kind="chess",id="ordinary")
         self.loc = dict(area="board",key="9,8",piece=self.piece)
         self.session = s = NS(_recognizers={},desktop_pending_stop=None)
         self.live = s.desktop_wait_owner = NS(
@@ -308,6 +308,127 @@ class SaleGuardTests(unittest.TestCase):
             self.assertIs(module.run_task(self.tasker,name),original.return_value)
         self.assertIs(module.run_task(NS(screen_recognizers=self.session),"Board.Sell"),original.return_value)
         self.tasker.add_context_sink.assert_not_called()
+
+
+class ReassignedSaleTests(unittest.TestCase):
+    def setUp(self):
+        self.track = NS(hand=[None]*10,board={},temp=[])
+        self.live = NS(track=self.track,state=NS(game=0))
+        def locate(uid):
+            for i,p in enumerate(self.track.hand):
+                if p and p.uid==uid:
+                    return dict(area="hand",idx=i,piece=p)
+            for k,p in self.track.board.items():
+                if p.uid==uid:
+                    return dict(area="board",key=k,piece=p)
+        self.track._loc_by_uid = locate
+        self.track.hand[9] = self.card(1)
+
+    def card(self,uid,cid="A"):
+        return NS(uid=uid,id=cid,kind="chess")
+
+    def sell(self,uid=1):
+        sale.check_sale(self.live,uid,reserve=True,expected_game=self.live.state.game)
+        self.track.hand[9] = None
+
+    def blocked(self,uid):
+        with self.assertRaisesRegex(RuntimeError,"来源"):
+            sale.check_sale(self.live,uid)
+
+    def delivery(self,uid,**changes):
+        hand = NS(operator="A",uid=uid,slot=9,track=self.track,uids=set(),cascade=None,
+                  route="bench",empty=True)
+        ticket = NS(hand=hand,turn=(0,6),reward=False,picks=[])
+        self.live._pending_debit = ticket
+        proof = dict(route="bench",id="A",slot=9,uid=uid,confidence=.98,emptyBefore=True,upgraded=False)
+        for name,value in changes.items():
+            if name in ("reward","turn","picks"):
+                setattr(ticket,name,value)
+            else:
+                proof[name] = value
+        sale.confirmed_delivery(self.live,ticket,proof)
+
+    def test_same_address_unverified_new_number_at_both_gates(self):
+        self.sell()
+        self.track.hand[9] = self.card(2)
+        self.blocked(2)
+        with self.assertRaisesRegex(RuntimeError,"来源"):
+            self.sell(2)
+        self.assertEqual(self.live._desktop_sale_attempts,{(0,1)})
+
+    def test_rescan_then_board_move_and_next_round_remain_uncertain(self):
+        self.sell()
+        self.track.hand[9] = self.card(2)
+        sale.observe_roster(self.live)
+        self.track.board["1,2"],self.track.hand[9] = self.track.hand[9],None
+        self.live.state.round = 7
+        self.blocked(2)
+        self.live.state.game = 1
+        sale.check_sale(self.live,2)
+
+    def test_board_rescan_rejects_only_ambiguous_copy(self):
+        self.track.board["4,8"] = self.card(4)
+        sale.check_sale(self.live,4,reserve=True,expected_game=0)
+        self.track.board["4,8"] = self.card(7)
+        sale.observe_roster(self.live)
+        self.blocked(7)
+        self.track.board["4,8"] = self.card(8,"A-elite")
+        sale.check_sale(self.live,8)
+        self.track.board["4,8"] = self.card(1)
+        self.track.hand[9] = None
+        sale.check_sale(self.live,1)
+
+    def test_known_same_name_overflow_is_not_a_new_copy(self):
+        self.track.temp = [None]*5+[self.card(2)]
+        self.sell()
+        self.track.hand[9] = self.track.temp.pop()
+        sale.observe_roster(self.live)
+        self.sell(2)
+        self.track.hand[9] = self.card(3)
+        self.blocked(3)
+
+    def test_conflict_follows_unattributable_new_copies_but_not_stable_peer(self):
+        self.track.hand[8] = self.card(2)
+        self.sell()
+        self.track.hand[9] = self.card(3)
+        sale.observe_roster(self.live)
+        before = sale.before_roster(self.live)
+        self.track.hand[5:] = [self.card(4),self.card(5),self.card(6,"B"),self.card(2),None]
+        sale.observe_roster(self.live,before)
+        for uid in (4,5):
+            self.blocked(uid)
+        for uid in (2,6):
+            sale.check_sale(self.live,uid)
+
+    def test_new_verified_purchase_does_not_erase_old_uncertainty(self):
+        self.sell()
+        self.track.hand[9] = self.card(2)
+        sale.observe_roster(self.live)
+        self.track.hand[7],self.track.hand[9] = self.track.hand[9],self.card(3)
+        self.delivery(3)
+        sale.observe_roster(self.live)
+        self.sell(3)
+        self.blocked(2)
+        self.track.hand[9] = self.card(4)
+        self.blocked(4)
+
+    def test_unrelated_receipts_do_not_certify_replacements(self):
+        for i,change in enumerate((dict(reward=True),dict(turn=(1,6)),dict(slot=8),dict(id="B"),
+                                   dict(upgraded=True),dict(emptyBefore=False),dict(route="merge"),
+                                   dict(confidence=.79),dict(confidence=float("nan")),dict(picks=[1]))):
+            with self.subTest(change=change):
+                if i==0:
+                    self.sell()
+                self.track.hand[9] = self.card(i+2)
+                self.delivery(i+2,**change)
+                self.blocked(i+2)
+
+    def test_admission_is_bound_to_live_tracker(self):
+        self.track.hand[7] = self.card(2)
+        self.sell()
+        self.track.hand[9],self.track.hand[7] = self.track.hand[7],None
+        self.live.track = NS(**vars(self.track))
+        self.blocked(2)
 
 
 class HandSaleTests(unittest.TestCase):

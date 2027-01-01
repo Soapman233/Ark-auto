@@ -226,6 +226,9 @@ def read(live,entry,native):
                     proof["hand"] = evidence
                     hand.rescan(live,p,evidence)
                 live.log(dict(screen="preparation",round=p.turn[1],decision=VERIFIED,result=proof))
+                if p.hand:
+                    from desktop_sale_guard import confirmed_delivery
+                    confirmed_delivery(live,p,evidence)
                 live._pending_debit = None
                 return result
             if count == 2 or left <= _ready_reserve(live) + max(4.5,perf_counter()-started+1):

@@ -63,7 +63,7 @@ def replay(folder, *, baseline=False):
             pc = not trial.startswith("adb_")
             s.desktop_pc_controller = ctrl if pc else None
             state = NS(game=0, round=6, reconnecting=False)
-            piece = NS(uid=5)
+            piece = NS(uid=5,kind="chess",id="ordinary")
             loc = dict(area="board", key="9,8", piece=piece)
             now = [101.]
             okay = [True]

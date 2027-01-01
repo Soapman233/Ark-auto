@@ -97,8 +97,10 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 > [!WARNING]
 > **Avoid public matchmaking.** Automation can put your account at risk and affect teammates. Supply picks still require manual input.
 
-| Check | Status for the 0.11.9 test build |
+| Check | Status for the 0.12.0 test build |
 | --- | --- |
+| [Reassigned IDs](docs/同格换号与转购决策-v0.12.0.md) | PC and ADB replays blocked 14 additional sale attempts involving unverified replacements. All 20 known or distinct targets still passed. A new session loses this history. |
+| [Trade decisions](docs/同格换号与转购决策-v0.12.0.md) | Both offline models cleared 97 of 99 hidden battles. Unit attributes helped one team reach the hidden battle. The guarded selector kept the original policy throughout. |
 | [Repeat sales](docs/卖牌防重与转购收益-v0.11.9.md) | In 50 offline PC and ADB cases, the client blocked all 24 duplicate requests before capture. The check covers a tracked ID within one game and worker. A rescan can assign a different ID. |
 | [Hand sales](docs/配对收益训练与手牌回执-v0.11.7.md) | Both replay runs preserved all six valid submissions and blocked 14 unsafe cases. The next inventory check compares funds and deployed units. A balance match alone cannot confirm removal. |
 | [Free rewards](docs/多人奖励确认与决策复盘-v0.11.5.md) | Across 15 PC and emulator replays, the new build stopped all five conflicting confirmations seen in the previous build. Both clean orders were submitted. Live inventory checks are pending. |

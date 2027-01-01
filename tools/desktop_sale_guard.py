@@ -20,6 +20,97 @@ def _positive(value):
 _sale_lock = Lock()
 
 
+def _origin(loc):
+    if not isinstance(loc, dict):
+        return None
+    piece, area = loc.get("piece"), loc.get("area")
+    name = getattr(piece, "id", None)
+    if (getattr(piece, "kind", None) != "chess" or not isinstance(name, str) or not name
+            or not _positive(getattr(piece, "uid", None))):
+        return None
+    if area == "hand" and type(loc.get("idx")) is int and 0 <= loc["idx"] < 10:
+        return area, loc["idx"], name
+    if area == "board" and isinstance(loc.get("key"), str) and loc["key"]:
+        return area, loc["key"], name
+    return None
+
+
+def _roster(track):
+    """Include the hidden overflow queue. A refill can preserve an older UID."""
+    pieces = (*getattr(track,"hand",()), *getattr(track,"temp",()),
+              *getattr(track,"board",{}).values())
+    return {p.uid:p.id for p in pieces if p and p.kind=="chess" and _positive(p.uid)}
+
+
+def _remember_ambiguous(live, game, origin, uid):
+    prior = live._desktop_sale_sources.get((game, *origin))
+    if prior and (prior[0] is not live.track or uid not in prior[1]):
+        live._desktop_sale_uncertain.add((game, uid))
+
+
+def before_roster(live):
+    if not getattr(live, "_desktop_sale_sources", None):
+        return None
+    with _sale_lock:
+        g, old = live.state.game, _roster(live.track)
+        risks = {u:name for u,name in old.items() if (g,u) in live._desktop_sale_uncertain
+                 or (g,u) in live._desktop_sale_attempts}
+        if risks:
+            return g, live.track, old, risks
+
+
+def observe_roster(live, previous=None):
+    """Keep a newly reconstructed identity suspect even if it moves before the next sale."""
+    if not getattr(live, "_desktop_sale_sources", None):
+        return
+    with _sale_lock:
+        game, track = live.state.game, live.track
+        if previous is not None:
+            g, prior_track, old, risks = previous
+            if g != game or track is not prior_track:
+                raise RuntimeError("重扫期间出售来源已变化，请手动核对干员")
+            current = _roster(track)
+            # Multiple identical cards moving together can make the tracker
+            # discard every old UID. Retain the uncertainty only for fresh
+            # candidates in this scan. Existing peers have known identities.
+            lost = {name for uid,name in risks.items() if uid not in current}
+            live._desktop_sale_uncertain.update((game,uid) for uid,name in current.items()
+                                                if uid not in old and name in lost)
+        for g, area, slot, name in live._desktop_sale_sources:
+            if g != game:
+                continue
+            p = track.hand[slot] if area=="hand" else track.board.get(slot)
+            if p and p.kind=="chess" and p.id==name and (game,p.uid) not in live._desktop_sale_attempts:
+                _remember_ambiguous(live,game,(area,slot,name),p.uid)
+
+
+def confirmed_delivery(live, ticket, proof):
+    """Called only after verified debit, sold shop slot and a new bench card.
+
+    A reward or cascade can insert a second operator. Do not attribute an
+    uncertain replacement to either order. Never clear an older suspect UID.
+    """
+    if not getattr(live, "_desktop_sale_sources", None) or proof.get("route") != "bench":
+        return
+    with _sale_lock:
+        hand, game = ticket.hand, live.state.game
+        if (ticket is not live._pending_debit or ticket.turn[0]!=game or ticket.reward
+                or ticket.picks or hand.cascade or hand.track is not live.track
+                or hand.route!="bench" or hand.empty is not True or not 0 <= hand.slot < 10
+                or not _number(proof.get("confidence")) or not .8 <= proof["confidence"] <= 1.
+                or proof.get("emptyBefore") is not True or proof.get("upgraded") is not False
+                or type(proof.get("slot")) is not int or proof["slot"]!=hand.slot
+                or not _positive(proof.get("uid")) or proof["uid"]!=hand.uid or hand.uid in hand.uids
+                or proof.get("id")!=hand.operator or (game,hand.uid) in live._desktop_sale_uncertain):
+            return
+        p = live.track.hand[hand.slot]
+        if not p or p.kind!="chess" or p.id!=hand.operator or p.uid!=hand.uid:
+            return
+        for (g, _, _, name), (track, peers) in live._desktop_sale_sources.items():
+            if g==game and name==p.id and track is live.track:
+                peers.add(p.uid)
+
+
 def check_sale(live, uid, *, reserve=False, expected_game=None):
     """One possible dispatch per tracked unit per game in this worker.
 
@@ -37,7 +128,22 @@ def check_sale(live, uid, *, reserve=False, expected_game=None):
             live._desktop_sale_attempts = spent = set()
         if (game, uid) in spent:
             raise RuntimeError("该干员本局已有出售请求，已阻止重复出售，请手动核对手牌和场上干员")
+        if not getattr(live, "_desktop_sale_sources", None) and not reserve:
+            return
+        if not hasattr(live, "_desktop_sale_sources"):
+            live._desktop_sale_sources = {}
+            live._desktop_sale_uncertain = set()
+        loc = live.track._loc_by_uid(uid)
+        origin = _origin(loc)
+        if origin is not None and loc["piece"].uid==uid:
+            _remember_ambiguous(live,game,origin,uid)
+        elif reserve:
+            raise RuntimeError("出售来源与本次干员不符，已停止操作")
+        if (game,uid) in live._desktop_sale_uncertain:
+            raise RuntimeError("原出售位置出现同名干员，新编号来源不明，请手动核对手牌和场上干员")
         if reserve:
+            peers = {u for u,name in _roster(live.track).items() if name==origin[-1] and u!=uid}
+            live._desktop_sale_sources[(game,*origin)] = live.track, peers
             spent.add((game, uid))
 
 

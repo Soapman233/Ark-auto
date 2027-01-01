@@ -4,6 +4,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[第 125 批 · 同格换号与转购决策](docs/同格换号与转购决策-v0.12.0.md) · [目标提取](tools/ark_trade_targets.py) · [Rust 操作](tools/ark_trade.rs) · [整局核验](tools/ark_trade_audit.py) · [目标评分](tools/ark_trade_value.py) · [开发验证](tools/ark_trade_validate.py)<!-- runs/desktop/assessment125/README.md -->
+
 [第 124 批 · 卖牌防重与转购收益](docs/卖牌防重与转购收益-v0.11.9.md) · [训练标签](tools/ark_followup_labels.py) · [决策模型](tools/ark_followup_value.py) · [新开局对照](tools/ark_followup_validate.py) · [输入前核验](tools/desktop_sale_guard.py)<!-- runs/desktop/assessment124/README.md -->
 
 [第 123 批 · 核心卡跨步保护与转型试验](docs/核心卡跨步保护与转型试验.md) · [离线试验](tools/ark_hold_trial.py) · [逐步核对](tools/ark_hold_audit.py) · [收益模型](tools/ark_hold_value.py) · [留出验证](tools/ark_hold_validate.py) · [桌面卖单复盘](tools/ark_sale_sequence.py)<!-- runs/desktop/assessment123/README.md -->

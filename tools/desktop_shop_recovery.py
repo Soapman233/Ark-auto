@@ -845,6 +845,18 @@ class ShopRecovery:
         return result
 
     def refresh_holdings(self, s, board, **kwargs):
+        if not getattr(self, "_desktop_sale_sources", None):
+            return self._refresh_shop_holdings(s, board, **kwargs)
+        from desktop_sale_guard import before_roster, observe_roster
+        previous = before_roster(self)
+        result = self._refresh_shop_holdings(s, board, **kwargs)
+        # Native success returns reads and boardSource without an applied
+        # field. Only a rejected reconciliation explicitly sets it false.
+        if result.get("applied") is not False:
+            observe_roster(self,previous)
+        return result
+
+    def _refresh_shop_holdings(self, s, board, **kwargs):
         desktop_shop_field.invalidate(self)
         if self._shop_rescan is None:
             ticket = getattr(self,"_debit_scan",None)
