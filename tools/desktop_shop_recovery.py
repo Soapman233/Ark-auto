@@ -946,6 +946,14 @@ class ShopRecovery:
         debit.require_clear(self)
         return super().io_sell()
 
+    def remove_visible(self, op, uid, round_number, stage_id):
+        if op == "sell" and self.req.get("mode") == "joint":
+            # Also covers end-of-round room making, before device_action
+            # writes pending state or any native detail panel can open.
+            from desktop_sale_guard import check_sale
+            check_sale(self, uid)
+        return super().remove_visible(op, uid, round_number, stage_id)
+
     def io_move(self):
         debit.require_clear(self)
         row = getattr(self, "row", None) or {}

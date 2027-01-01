@@ -224,6 +224,68 @@ class SaleGuardTests(unittest.TestCase):
         self.veto()
         self.tasker.post_stop.assert_called_once_with()
 
+    def test_ambiguous_adb_result_still_spends_number(self):
+        self.reco_id = 301
+        self.veto()
+        self.live.row = dict(self.live.row, commandId="retry")
+        self.live.state.round = 7
+        self.live._removal = NS(rnd=7,piece=self.piece)
+        with self.assertRaisesRegex(RuntimeError, "重复出售"):
+            self.execute()
+        self.tasker.add_context_sink.assert_called_once()
+
+    def test_pc_failure_after_forwarding_still_blocks_sale(self):
+        port = self.pc()
+        port.touch_down.side_effect = RuntimeError("lost receipt")
+        with self.assertRaisesRegex(RuntimeError,"lost receipt"):
+            self.execute()
+        with self.assertRaisesRegex(RuntimeError,"重复出售"):
+            self.execute()
+        port.touch_down.assert_called_once()
+
+    def test_pc_rejected_coordinate_does_not_spend_number(self):
+        port = self.pc()
+        self.press = (0,499,310,1)
+        self.veto()
+        port.touch_down.assert_not_called()
+        self.press = (0,520,310,1)
+        self.execute()
+        self.assertEqual(self.sent,1)
+
+    def test_adb_rechecks_when_another_request_won_during_recognition(self):
+        def first(ctx,args):
+            sale.check_sale(self.live,5,reserve=True,expected_game=0)
+            return NS(box=self.box,detail=dict(before=dict(round=6)))
+        self.rec.analyze = first
+        self.ctx.override_pipeline = Mock(side_effect=lambda p: setattr(self,"cancelled",p) or True)
+        self.veto()
+        self.assertEqual(self.cancelled["Board.ClickSell"]["action"],"DoNothing")
+
+    def test_other_uid_new_game_and_fresh_session(self):
+        self.execute()
+        sale.check_sale(self.live,6)
+        self.live.state.game = 1
+        with self.assertRaises(RuntimeError):
+            sale.check_sale(self.live,5,reserve=True,expected_game=0)
+        self.execute()
+        self.assertEqual(self.sent,2)
+        self.live.state.game = 0
+        with self.assertRaisesRegex(RuntimeError,"重复出售"):
+            self.execute()
+        sale.check_sale(NS(state=self.live.state),5)
+        for game,uid in ((False,5),(1,True),(-1,7),(0,0)):
+            with self.assertRaises(RuntimeError):
+                sale.check_sale(NS(state=NS(game=game)),uid)
+
+    def test_joint_nested_unbound_board_sale_stops_before_open(self):
+        self.session.desktop_dispatch_required = True
+        self.live.command = dict(name="end")
+        self.veto()
+        self.session.desktop_dispatch_required = False
+        self.live.req = dict(mode="joint")
+        self.veto()
+        self.tasker.add_context_sink.assert_not_called()
+
     def test_direct_withdrawal_keeps_its_post_delay(self):
         self.live.command = dict(name="move",uid=5,to=dict(area="hand",idx=3))
         self.session.live.active.live = NS(track=self.live.track,uid=5,options=dict(expected_round=6))
@@ -355,6 +417,25 @@ class HandSaleTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.run_order()
         self.assertEqual(self.sent,["open","sell"])
+
+    def test_rebuilt_hand_request_and_board_uid_share_budget(self):
+        self.run_order()
+        self.live._removal = NS(rnd=6,stage="a",tasker=self.port,loc=self.origin,piece=self.piece)
+        self.live.row = dict(self.live.row,commandId="retry")
+        self.state.end_round = 6
+        self.live.end = NS(row={},rnd=6,stage="a")
+        with self.assertRaisesRegex(RuntimeError,"重复出售"):
+            self.run_order()
+        self.assertEqual(self.sent,["open","sell"])
+        self.port.add_context_sink.assert_called_once()
+
+    def test_unsent_detail_allows_new_request(self):
+        self.frame.identity = dict(id="elite",candidateIds=["elite"])
+        self.blocked()
+        self.live._removal = NS(rnd=6,stage="a",tasker=self.port,loc=self.origin,piece=self.piece)
+        self.frame.identity = dict(id="ordinary",candidateIds=["ordinary"])
+        self.run_order()
+        self.assertEqual(self.sent,["open","open","sell"])
 
     def test_same_name_different_rank_stays_blocked_on_later_clean_frame(self):
         self.frame.identity = dict(id="elite",candidateIds=["elite"])

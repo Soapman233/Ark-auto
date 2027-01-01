@@ -97,8 +97,9 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 > [!WARNING]
 > **Avoid public matchmaking.** Automation can put your account at risk and affect teammates. Supply picks still require manual input.
 
-| Check | Status for the 0.11.8 test build |
+| Check | Status for the 0.11.9 test build |
 | --- | --- |
+| [Repeat sales](docs/卖牌防重与转购收益-v0.11.9.md) | In 50 offline PC and ADB cases, the client blocked all 24 duplicate requests before capture. The check covers a tracked ID within one game and worker. A rescan can assign a different ID. |
 | [Hand sales](docs/配对收益训练与手牌回执-v0.11.7.md) | Both replay runs preserved all six valid submissions and blocked 14 unsafe cases. The next inventory check compares funds and deployed units. A balance match alone cannot confirm removal. |
 | [Free rewards](docs/多人奖励确认与决策复盘-v0.11.5.md) | Across 15 PC and emulator replays, the new build stopped all five conflicting confirmations seen in the previous build. Both clean orders were submitted. Live inventory checks are pending. |
 | [Equipment and Ready](docs/多人装备分派前就绪-v0.11.4.md) | In six offline tests where the timer shortened before an equipment action, the assistant skipped the item and confirmed Ready once. It stopped without input in 16 unsafe cases. |

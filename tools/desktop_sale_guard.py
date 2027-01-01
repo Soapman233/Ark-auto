@@ -4,6 +4,7 @@ from copy import deepcopy
 from functools import wraps
 import json
 from math import isfinite
+from threading import Lock
 from time import perf_counter
 import desktop_sale_evidence as evidence
 
@@ -14,6 +15,30 @@ def _number(value):
 
 def _positive(value):
     return type(value) is int and value > 0
+
+
+_sale_lock = Lock()
+
+
+def check_sale(live, uid, *, reserve=False, expected_game=None):
+    """One possible dispatch per tracked unit per game in this worker.
+
+    A native click can escape before a failed task, a missing receipt or
+    optimistic bookkeeping. Neither a new command nor a rescan proves that
+    it was safe to retry. This set is intentionally local to the live run.
+    """
+    with _sale_lock:
+        game = live.state.game
+        if (type(game) is not int or game < 0 or not _positive(uid)
+                or reserve and (type(expected_game) is not int or game != expected_game)):
+            raise RuntimeError("无法核实本局出售编号，请手动核对干员")
+        spent = getattr(live, "_desktop_sale_attempts", None)
+        if spent is None:
+            live._desktop_sale_attempts = spent = set()
+        if (game, uid) in spent:
+            raise RuntimeError("该干员本局已有出售请求，已阻止重复出售，请手动核对手牌和场上干员")
+        if reserve:
+            spent.add((game, uid))
 
 
 @contextmanager
@@ -82,6 +107,7 @@ class _Removal:
         self.port = session.live.active
         operator = self.port.live
         if node == "Board.ClickSell":
+            check_sale(live, self.uid)
             if (operator is not live or live._removal.rnd != self.rnd
                     or live._removal.piece is not self.piece):
                 raise RuntimeError("当前出售与场上干员不一致")
@@ -196,6 +222,10 @@ class _Removal:
                     or proof.get("box") != list(self.relay) or any(type(n) is not int for n in proof["box"])):
                 raise RuntimeError("场上操作与原生识别不一致")
             self.check()
+            # ADB has no touch-down hook. This is the last callback that
+            # can still replace the action with DoNothing before dispatch.
+            if self.controller is None and self.node in ("HandSale.Click", "Board.ClickSell"):
+                check_sale(self.live, self.uid, reserve=True, expected_game=self.game)
             self.match = reco
         except Exception as exc:
             # At recognition success Maa has not copied the action yet. This
@@ -219,6 +249,8 @@ class _Removal:
         # Action.Starting can precede the native controller by an arbitrary
         # delay. Keep the release path open after a forwarded press.
         self.record.update(self.check(), pcPressChecked=True)
+        if self.node in ("HandSale.Click", "Board.ClickSell"):
+            check_sale(self.live, self.uid, reserve=True, expected_game=self.game)
         self.presses += 1
 
     def cancel(self, ctx, exc):
@@ -259,6 +291,7 @@ class _HandSale(_Removal):
         self.request = request = live._removal
         self.piece, self.slot = request.piece, request.loc["idx"]
         self.uid, self.cid = self.piece.uid, self.piece.id
+        check_sale(live, self.uid)
         self.game, self.rnd, self.stage = live.state.game, request.rnd, request.stage
         self.direct = live.state.end_round is None
         # A resumed end-of-turn plan has its own row and no model sale command.
@@ -414,6 +447,11 @@ def _install(module, entry, node, key, command):
         # owning device tasker have their own per-decision budget.
         elif live is None and getattr(session, "desktop_dispatch_required", False) is True:
             raise RuntimeError("场上操作缺少当前会话")
+        elif (command == "sell" and (getattr(session, "desktop_dispatch_required", False)
+              or getattr(live, "req", {}).get("mode") == "joint")
+              and (tasker is not live.tasker or not isinstance(live.command, dict)
+                   or live.command.get("name") not in ("sell", "g.sell"))):
+            raise RuntimeError("场上出售缺少可核验的独立指令，未打开详情")
         elif (live is None or tasker is not live.tasker
                 or live.command.get("name") not in (command, "g." + command)
                 or command == "move" and live.command.get("to", {}).get("area") != "hand"):
