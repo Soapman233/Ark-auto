@@ -2,6 +2,23 @@
 
 本页保留早期实验、训练命令和本机构建说明。标为「本机」的文件保存在开发机，路径列在 Markdown 源码注释中。部分步骤需要本地运行时、数据和模型。当前版本状态请看[首页](README.md)与[验收条件](RELEASING.md)。
 
+## Windows 常用入口
+
+根目录保留五个双击入口。[启动卫戍助手](启动卫戍助手.cmd)打开桌面客户端，[停止实机操作](停止实机操作.cmd)请求停止控制。另三个入口是[复核多人进度](复核多人进度.cmd)、[复核高难训练](复核高难训练.cmd)和[录像识别训练](录像识别训练.cmd)。本机构建仍用 [client/build.cmd](client/build.cmd)。
+
+其他操作在项目根目录用 PowerShell 运行。训练进度和模型仍在原目录。
+
+| 任务 | 命令 |
+| --- | --- |
+| [专项运营训练](docs/专项运营训练.md) | `npm.cmd run train:special` 启动或继续，`npm.cmd run train:special:view` 查看，`npm.cmd run train:special:pause` 暂停 |
+| [网页引擎训练](docs/网页版大规模多流派训练.md) | `npm.cmd run train:web` 启动或继续，`npm.cmd run train:web:view` 查看，`npm.cmd run train:web:pause` 暂停 |
+| 小样本试跑和本地模拟页 | `npm.cmd run train:web:pilot` 试跑，`npm.cmd start -- --open` 打开已安装引擎的页面 |
+| 历史对照和倒转演示 | `npm.cmd run compare:alpha032` 核对旧版，`npm.cmd run demo:reverse` 查看倒转 |
+
+私人房与解除停止标记的操作见[实机说明](docs/MuMu实机与多人计时.md)。两项都需要明确手动执行。
+
+## 实验记录
+
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
 [第 145–146 批 · 同价替购与回购](docs/第十回合同价替购与回购-145.md) · [收益与风险](tools/ark_equal_policy.py) · [留队检验](tools/ark_equal_experiment.py) · [第 144 批满手转向](docs/满手转向与同价选点-144.md)<!-- runs/desktop/assessment145/README.md -->
@@ -138,11 +155,11 @@
 
 [四席终极经济模型训练](docs/四席终极经济模型训练.md)使用 0.3.2 初始权重、三条探索轨迹和独立开局验证。训练代码见 [alpha_challenger.py](tools/alpha_challenger.py)。[0.7.8 本地复核](docs/多人补位与观战保护-v0.7.8.md)同时记录补位、观战与模型适用范围。
 
-[AlphaArk v0.3.2 接入评估](docs/AlphaArk-0.3.2接入评估.md) · 离线资料包<sup>本机</sup><!-- dist/AlphaArk-v0.3.2-offline.zip --> · [一键对照四席模拟](离线对照AlphaArk.cmd)　限本项目目录内运行，保留桌面版默认模型。
+[AlphaArk v0.3.2 接入评估](docs/AlphaArk-0.3.2接入评估.md) · 离线资料包<sup>本机</sup><!-- dist/AlphaArk-v0.3.2-offline.zip --> · `npm.cmd run compare:alpha032`　限本项目目录内运行，保留桌面版默认模型。
 
 **Windows 桌面助手 v0.5.7 · 多人就绪与核心手牌**　双击单文件 EXE<sup>本机</sup><!-- dist/ArkAuto-Joint057-Alliance13-win-x64.exe -->或[启动卫戍助手](启动卫戍助手.cmd)。免安装 ZIP<sup>本机</sup><!-- dist/ArkAuto-Joint057-Alliance13-win-x64.zip -->需完整解压，再运行 `ArkAuto.exe`。打开窗口不会接管设备。缺少发布包时脚本会回到开发版，也可用 `--source` 指定开发版。
 
-**单局试验**　在 MuMu 或 PC 独立模拟 N10–N20 的整备页读取本局，选择战斗流派，点「开始任务」，勾选「自动搭阵与电表倒转（试验）」。先凑阵容，投资人达 100 层、奇迹达 328 层后尝试启动。每回合倒转最多免费刷新 40 次。[使用条件与实测边界](docs/自动搭阵与倒转-v0.5.6.md) · [离线重跑两种结局](离线验证自动搭阵倒转.cmd) · 倒转首版验收<sup>本机</sup><!-- runs/desktop/assessment056/bundle/summary.json -->
+**单局试验**　在 MuMu 或 PC 独立模拟 N10–N20 的整备页读取本局，选择战斗流派，点「开始任务」，勾选「自动搭阵与电表倒转（试验）」。先凑阵容，投资人达 100 层、奇迹达 328 层后尝试启动。每回合倒转最多免费刷新 40 次。[使用条件与实测边界](docs/自动搭阵与倒转-v0.5.6.md) · `npm.cmd run demo:reverse` 离线重跑两种结局 · 倒转首版验收<sup>本机</sup><!-- runs/desktop/assessment056/bundle/summary.json -->
 
 **公开匹配继续暂停。** 新版核对奖励目标、核心牌身份、就绪任务和点击预算。[本次离线验收](docs/多人就绪与核心手牌-v0.5.7.md) · 单文件验收摘要<sup>本机</sup><!-- runs/desktop/assessment057/bundle/summary.json --> · [复核多人进度](复核多人进度.cmd) · [各组分工与工期](docs/多人稳定性路线图.md) · 上一版 EXE<sup>本机</sup><!-- dist/ArkAuto-Joint056-Alliance13-win-x64.exe -->
 
@@ -160,17 +177,17 @@
 
 ## 网页引擎并行训练
 
-**当前使用[专项运营训练](docs/专项运营训练.md)。** 第 15 轮起训练桥接选牌、关键干员保护与跨回合接力。双击[启动专项训练.cmd](启动专项训练.cmd)续跑，用[查看专项训练.cmd](查看专项训练.cmd)打开训练看板<sup>本机</sup><!-- runs/webtrain/special-brick/progress.html -->。每 8 轮自动切换阶段，满足停训条件后进行独立对照。[暂停网页训练.cmd](暂停网页训练.cmd)可安全暂停当前任务。第 9 至 14 轮结果<sup>本机</sup><!-- runs/webtrain/special-next/progress.html --> · 前 8 轮结果<sup>本机</sup><!-- runs/webtrain/special/final.html -->。
+**当前使用[专项运营训练](docs/专项运营训练.md)。** 第 15 轮起训练桥接选牌、关键干员保护与跨回合接力。在项目根目录用 `npm.cmd run train:special` 续跑，用 `npm.cmd run train:special:view` 打开训练看板<sup>本机</sup><!-- runs/webtrain/special-brick/progress.html -->。每 8 轮自动切换阶段，满足停训条件后进行独立对照。用 `npm.cmd run train:special:pause` 可安全暂停当前任务。第 9 至 14 轮结果<sup>本机</sup><!-- runs/webtrain/special-next/progress.html --> · 前 8 轮结果<sup>本机</sup><!-- runs/webtrain/special/final.html -->。
 
 ### 原多流派实验
 
-双击[启动网页训练.cmd](启动网页训练.cmd)开始或续训，用[查看网页训练.cmd](查看网页训练.cmd)打开本地看板，[暂停网页训练.cmd](暂停网页训练.cmd)保存并暂停。全程使用网页引擎，模拟对局不打开浏览器、MuMu 或实机。默认 8 个并行线程、2 个站位服务，自动逐轮训练并在满足停训条件或达到 10 万新开局预算后对照原版 AlphaArk。
+在项目根目录用 `npm.cmd run train:web` 开始或续训，用 `npm.cmd run train:web:view` 打开本地看板，用 `npm.cmd run train:web:pause` 保存并暂停。全程使用网页引擎，模拟对局不打开浏览器、MuMu 或实机。默认 8 个并行线程、2 个站位服务，自动逐轮训练并在满足停训条件或达到 10 万新开局预算后对照原版 AlphaArk。
 
 [详细计划与参数](docs/网页版大规模多流派训练.md) · [正式配置](webtrain.config.json) · 小样本试运行结果<sup>本机</sup><!-- runs/webtrain/pilot/progress.html -->
 
 ## 直接开始
 
-当前工作区已经安装引擎和两套模型。Windows 双击 [启动.cmd](启动.cmd) 会打开 [本地页面](http://127.0.0.1:8764/)。点「载入 N20 通关方案 · 总层 1000」再点「开始模拟」，即可随机跑一局。想复现最高总层局，载入后将起始种子改为 9323。运行期间保持服务进程开启，页面可随时关闭重开。只绑定本机回环地址。
+在项目根目录打开 PowerShell。尚未安装本地网页引擎时先运行 `npm.cmd run setup`，再用 `npm.cmd start -- --open` 打开[本地页面](http://127.0.0.1:8764/)。默认端口为 8764，已设置 `PORT` 时使用环境变量中的端口。点「载入 N20 通关方案 · 总层 1000」再点「开始模拟」，即可随机跑一局。想复现最高总层局，载入后将起始种子改为 9323。运行期间保持服务进程开启，页面可随时关闭重开。只绑定本机回环地址。
 
 1. 选规程等级、起始种子和开局策略。只勾一个会重复测试该方案，勾多个则逐一比较。每个策略最多跑 64 局。
 2. 想看整体发育，选「生效总层数」。想看单项爽局，直接选「叙拉古」「精准」或「远见」等盟约，再设目标层数。目标决定统计和排序，**不会指挥人机强行买某种牌**。

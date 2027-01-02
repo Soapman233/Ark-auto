@@ -2,11 +2,11 @@
 
 **优先引入四席训练环境。经济模型保留为候选版本。** 评估时的 v0.5.4 和[桌面 v0.5.5](多人计时与末轮保阵-v0.5.5.md) 均使用 AlphaArk 0.3.0，用户的 squad-10 与 alliance-13 权重均未替换。本次完成了离线接入和同开局对照，未启动游戏、接管设备或发起公开匹配。
 
-本地离线包<sup>本机</sup><!-- ../dist/AlphaArk-v0.3.2-offline.zip --> · [一键离线对照](../离线对照AlphaArk.cmd) · 逐派表<sup>本机</sup><!-- ../runs/desktop/assessment054/alpha032/styles.md --> · 逐项复核<sup>本机</sup><!-- ../runs/desktop/assessment054/alpha032/verified.json -->
+本地离线包<sup>本机</sup><!-- ../dist/AlphaArk-v0.3.2-offline.zip --> · 逐派表<sup>本机</sup><!-- ../runs/desktop/assessment054/alpha032/styles.md --> · 逐项复核<sup>本机</sup><!-- ../runs/desktop/assessment054/alpha032/verified.json -->
 
 ## 怎样使用
 
-在项目目录双击「离线对照AlphaArk.cmd」。脚本使用内置 Python 和本机编译的 Rust 引擎，按相同的 8 个开局分别运行两个版本。控制台会显示中文结果和输出目录。目录内的「结果.txt」适合直接阅读，「report.json」记录每局的决策次数、层数、伤害和联防数据。重复运行会在新目录写报告，重复的种子不计为新样本。脚本要保留在本项目内运行。
+在项目根目录运行 `npm.cmd run compare:alpha032`。脚本使用内置 Python 和本机编译的 Rust 引擎，按相同的 8 个开局分别运行两个版本。控制台会显示中文结果和输出目录。目录内的「结果.txt」适合直接阅读，「report.json」记录每局的决策次数、层数、伤害和联防数据。重复运行会在新目录写报告，重复的种子不计为新样本。
 
 [官方发布页](https://github.com/Archettto/alpha-ark/releases/tag/v0.3.2)提供了 CPU 经济模型及配置、经济训练权重、两种格式的站位权重和校验清单。下载的源码固定在 v0.3.2 标签。本地整理包保留原始源码 ZIP、发布附件、许可和来源。6 个发布附件核对了 GitHub 摘要，5 个模型文件又核对了 SHA256SUMS。站位 PT 复用了本机已有的同摘要文件。校验明细<sup>本机</sup><!-- ../runs/desktop/assessment054/alpha032/assets.json --> · 整理包摘要<sup>本机</sup><!-- ../runs/desktop/assessment054/alpha032/archive.sha256 -->
 

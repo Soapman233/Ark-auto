@@ -26,10 +26,12 @@
     "evaluate:silver": "node tools/silver-eval.mjs",
     "review:silver": "node tools/silver-review.mjs",
     "train:web": "node --disable-warning=ExperimentalWarning tools/webtrain.mjs",
+    "train:web:view": "node --disable-warning=ExperimentalWarning tools/webtrain.mjs view",
     "train:web:pause": "node tools/webtrain.mjs pause",
     "train:web:status": "node tools/webtrain.mjs status",
     "train:web:pilot": "node --disable-warning=ExperimentalWarning tools/webtrain.mjs pilot",
     "train:special": "node --disable-warning=ExperimentalWarning tools/special.mjs start",
+    "train:special:view": "node --disable-warning=ExperimentalWarning tools/special.mjs view",
     "train:keepers": "node --disable-warning=ExperimentalWarning tools/relay-train.mjs keepers 3",
     "report:keepers": "node tools/keepers-report.mjs",
     "train:special:status": "node tools/special.mjs status",
@@ -44,6 +46,8 @@
     "train:bonds": ".runtime\\placement-env\\Scripts\\python.exe -B -X utf8 tools/train_bond_ranker.py",
     "confirm": "node tools/benchmark.mjs --confirm",
     "start": "node server.mjs",
+    "compare:alpha032": ".runtime\\ark-full\\ArkHarness\\runtime\\python.exe -B -X utf8 tools/alpha_coop_eval.py --games 8 --seed 542602000 --jobs 3",
+    "demo:reverse": "node tools/probe-reverse-opening-verify.mjs 72b092cf6-band_prepfin-mode_single_10-stash10vhm/64113844.json --demo && node tools/probe-reverse-opening-verify.mjs 59b97c6a9-band_prepfin-mode_single_10-stash10vhm-fight59/64113844.json --demo",
     "test": "node --test tests/*.test.mjs"
   }
 }

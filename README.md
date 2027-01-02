@@ -34,6 +34,8 @@ Set-Location Ark-auto
 
 Keep the executable inside the checkout. You can reopen it without rebuilding. The library needs no model weights, Python environment, or web server.
 
+On Windows, [启动卫戍助手.cmd](启动卫戍助手.cmd) opens the desktop app. The [command guide](DEVELOPMENT.md#windows-常用入口) lists the training, replay and verification tools.
+
 **Try it** — Search for `Mon3tr` and select `复奏四合院`. The guide recommends keeping low-cost pairs to defend your lanes early. If you're still missing two or more core operators by midgame, consider switching lineups.
 
 <p align="center">
