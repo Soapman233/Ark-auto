@@ -42,8 +42,8 @@ def _roster(track):
     return {p.uid:p.id for p in pieces if p and p.kind=="chess" and _positive(p.uid)}
 
 
-def _remember_ambiguous(live, game, origin, uid):
-    prior = live._desktop_sale_sources.get((game, *origin))
+def _remember_ambiguous(live, game, operator, uid):
+    prior = live._desktop_sale_sources.get((game, operator))
     if prior and (prior[0] is not live.track or uid not in prior[1]):
         live._desktop_sale_uncertain.add((game, uid))
 
@@ -52,11 +52,9 @@ def before_roster(live):
     if not getattr(live, "_desktop_sale_sources", None):
         return None
     with _sale_lock:
-        g, old = live.state.game, _roster(live.track)
-        risks = {u:name for u,name in old.items() if (g,u) in live._desktop_sale_uncertain
-                 or (g,u) in live._desktop_sale_attempts}
-        if risks:
-            return g, live.track, old, risks
+        # The native ledger may optimistically erase the sold UID before
+        # this first scan. Its absence cannot prove the sale went through.
+        return live.state.game, live.track
 
 
 def observe_roster(live, previous=None):
@@ -66,22 +64,12 @@ def observe_roster(live, previous=None):
     with _sale_lock:
         game, track = live.state.game, live.track
         if previous is not None:
-            g, prior_track, old, risks = previous
+            g, prior_track = previous
             if g != game or track is not prior_track:
                 raise RuntimeError("重扫期间出售来源已变化，请手动核对干员")
-            current = _roster(track)
-            # Multiple identical cards moving together can make the tracker
-            # discard every old UID. Retain the uncertainty only for fresh
-            # candidates in this scan. Existing peers have known identities.
-            lost = {name for uid,name in risks.items() if uid not in current}
-            live._desktop_sale_uncertain.update((game,uid) for uid,name in current.items()
-                                                if uid not in old and name in lost)
-        for g, area, slot, name in live._desktop_sale_sources:
-            if g != game:
-                continue
-            p = track.hand[slot] if area=="hand" else track.board.get(slot)
-            if p and p.kind=="chess" and p.id==name and (game,p.uid) not in live._desktop_sale_attempts:
-                _remember_ambiguous(live,game,(area,slot,name),p.uid)
+        for uid, operator in _roster(track).items():
+            if (game, uid) not in live._desktop_sale_attempts:
+                _remember_ambiguous(live, game, operator, uid)
 
 
 def confirmed_delivery(live, ticket, proof):
@@ -106,9 +94,9 @@ def confirmed_delivery(live, ticket, proof):
         p = live.track.hand[hand.slot]
         if not p or p.kind!="chess" or p.id!=hand.operator or p.uid!=hand.uid:
             return
-        for (g, _, _, name), (track, peers) in live._desktop_sale_sources.items():
-            if g==game and name==p.id and track is live.track:
-                peers.add(p.uid)
+        prior = live._desktop_sale_sources.get((game, p.id))
+        if prior and prior[0] is live.track:
+            prior[1].add(p.uid)
 
 
 def check_sale(live, uid, *, reserve=False, expected_game=None):
@@ -136,14 +124,18 @@ def check_sale(live, uid, *, reserve=False, expected_game=None):
         loc = live.track._loc_by_uid(uid)
         origin = _origin(loc)
         if origin is not None and loc["piece"].uid==uid:
-            _remember_ambiguous(live,game,origin,uid)
+            _remember_ambiguous(live, game, origin[-1], uid)
         elif reserve:
             raise RuntimeError("出售来源与本次干员不符，已停止操作")
         if (game,uid) in live._desktop_sale_uncertain:
-            raise RuntimeError("原出售位置出现同名干员，新编号来源不明，请手动核对手牌和场上干员")
+            raise RuntimeError("本局有同名同阶干员的出售请求，新编号来源不明，请手动核对手牌和场上干员")
         if reserve:
-            peers = {u for u,name in _roster(live.track).items() if name==origin[-1] and u!=uid}
-            live._desktop_sale_sources[(game,*origin)] = live.track, peers
+            # Never let selling a known peer certify other unverified copies
+            # that have appeared since the first attempt, even in other slots.
+            key = game, origin[-1]
+            if key not in live._desktop_sale_sources:
+                peers = {u for u,name in _roster(live.track).items() if name==origin[-1] and u!=uid}
+                live._desktop_sale_sources[key] = live.track, peers
             spent.add((game, uid))
 
 

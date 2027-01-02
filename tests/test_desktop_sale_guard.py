@@ -430,6 +430,56 @@ class ReassignedSaleTests(unittest.TestCase):
         self.live.track = NS(**vars(self.track))
         self.blocked(2)
 
+    def test_missing_sold_uid_before_first_refresh_still_tracks_other_slots(self):
+        self.sell()
+        previous = sale.before_roster(self.live)
+        self.assertIsNotNone(previous)
+        self.track.hand[8] = self.card(3)
+        self.track.board["1,2"] = self.card(4)
+        self.track.temp = [self.card(5)]
+        sale.observe_roster(self.live, previous)
+        self.assertEqual(self.live._desktop_sale_uncertain, {(0,3), (0,4), (0,5)})
+        self.track.hand[3] = self.track.temp.pop()
+        for uid in (3, 4, 5):
+            self.blocked(uid)
+            with self.assertRaisesRegex(RuntimeError, "来源"):
+                sale.check_sale(self.live, uid, reserve=True, expected_game=0)
+        self.assertEqual(self.live._desktop_sale_attempts, {(0,1)})
+
+    def test_selling_known_peer_cannot_admit_unverified_replacement(self):
+        self.track.hand[5] = self.card(2)
+        self.sell()
+        self.track.hand[4] = self.card(3)
+        sale.check_sale(self.live, 2, reserve=True, expected_game=0)
+        self.track.hand[5] = None
+        self.blocked(3)
+        self.track.hand[3] = self.card(4, "A-elite")
+        sale.check_sale(self.live, 4)
+        self.live.state.game = 1
+        sale.check_sale(self.live, 3)
+
+    def test_verified_delivery_may_move_but_cannot_vouch_for_another_uid(self):
+        self.sell()
+        self.track.hand[9] = self.card(3)
+        self.delivery(3)
+        previous = sale.before_roster(self.live)
+        self.track.hand[8], self.track.hand[9] = self.track.hand[9], None
+        self.track.hand[7] = self.card(4)
+        sale.observe_roster(self.live, previous)
+        sale.check_sale(self.live, 3)
+        self.blocked(4)
+
+    def test_missing_sold_uid_cannot_hide_tracker_or_game_switch(self):
+        self.sell()
+        previous = sale.before_roster(self.live)
+        self.live.track = NS(**vars(self.track))
+        with self.assertRaisesRegex(RuntimeError, "来源"):
+            sale.observe_roster(self.live, previous)
+        self.live.track = self.track
+        self.live.state.game = 1
+        with self.assertRaisesRegex(RuntimeError, "来源"):
+            sale.observe_roster(self.live, previous)
+
 
 class HandSaleTests(unittest.TestCase):
     """Open the hand details and exercise the final sale on a fake task."""
