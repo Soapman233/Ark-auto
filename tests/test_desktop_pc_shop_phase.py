@@ -201,5 +201,130 @@ class PcShopPhaseTests(unittest.TestCase):
             self.assertFalse(phase.confirmed(s, Frame()))
 
 
+def obstruction_fixture():
+    """Model the sub-result shapes only. These are not real PC resources."""
+    g = phase.gate
+    a, b = g.PREFIX[:2]
+    tail = dict(recognition=dict(type="And", param=dict(all_of=[g.E, g.C])))
+    cfg = {name: dict(recognition=dict(type="OCR")) for name in (a, b, g.E, g.C)}
+    cfg[g.O] = dict(recognition=dict(type="Or", param=dict(any_of=[a, b, tail])))
+
+    def leaf(name, index, hit=False):
+        best = {} if hit else None
+        found = [best] if hit else []
+        return NS(name=name, reco_id=index, algorithm="OCR", hit=hit, box=[1, 2, 3, 4] if hit else None,
+                  raw_detail=dict(all=found, filtered=found, best=best), filtered_results=found, best_result=best)
+
+    def branch(name, kind, index, *children):
+        raw = [dict(name=e.name, reco_id=e.reco_id, algorithm=e.algorithm, box=e.box) for e in children]
+        return NS(name=name, reco_id=index, algorithm=kind, hit=False, box=None, raw_detail=raw,
+                  best_result=NS(sub_results=list(children)))
+
+    pair = branch("And", "And", 5, leaf(g.E, 3, True), leaf(g.C, 4))
+    result = branch(g.O, "Or", 6, leaf(a, 1), leaf(b, 2), pair)
+    return cfg, result
+
+
+class PcShopReuseTests(unittest.TestCase):
+    def setUp(self):
+        self.g = phase.gate
+        self.cfg, self.result = obstruction_fixture()
+        self.frame = f = Frame()
+        self.job = NS(job_id=1)
+        self.resource = NS(hash="abc")
+        f.context = NS(get_task_job=lambda: self.job, tasker=NS(resource=self.resource))
+        f.results = {}
+        image = f.image
+        f._ladder_vision = NS(nested={}, matches=lambda x: x is f and x.image is image)
+        self.calls = []
+        self.enemy, self.details = False, True
+        self.on_enemy = lambda: None
+
+        def node(k):
+            self.calls.append(k)
+            if k == self.g.O:
+                f.results[k] = self.result
+                return self.result
+            if k == "Screen.EnemyPanel":
+                self.on_enemy()
+                return NS(hit=self.enemy)
+            self.assertEqual(k, self.g.D)
+            return NS(hit=self.details)
+
+        f.node = node
+        for p in (patch.dict(sys.modules, {"harness.screen.native":NS(Frame=Frame)}),
+                  patch.object(self.g, "active", side_effect=lambda ctx, pc: self.cfg if pc else None)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_fresh_complete_misses_do_not_populate_detail_cache(self):
+        self.assertTrue(phase._clear(self.frame))
+        self.assertEqual(self.calls, [self.g.O, "Screen.EnemyPanel"])
+        self.assertEqual(self.frame.results, {self.g.O:self.result})
+        self.assertEqual(self.frame._ladder_vision.nested, {})
+        # The next invocation may not reuse the previous observation.
+        self.assertFalse(phase._clear(self.frame))
+        self.assertEqual(self.calls[-1], self.g.D)
+
+    def test_preexisting_results_and_unverified_resources_require_direct_detail(self):
+        f = self.frame
+        for cache in (f.results, f._ladder_vision.nested):
+            for k in (self.g.O, self.g.D):
+                f.results.clear()
+                f._ladder_vision.nested.clear()
+                cache[k] = object()
+                self.assertFalse(phase._clear(f))
+                self.assertEqual(self.calls[-1], self.g.D)
+        f.results.clear()
+        f._ladder_vision.nested.clear()
+        self.cfg = None
+        self.assertFalse(phase._clear(f))
+        self.assertEqual(self.calls[-1], self.g.D)
+        self.details = False
+        f.results.clear()
+        self.assertTrue(phase._clear(f))
+        self.assertEqual(self.calls[-1], self.g.D)
+
+    def test_positive_vetoes_still_short_circuit(self):
+        self.result.hit = True
+        self.assertFalse(phase._clear(self.frame))
+        self.assertEqual(self.calls, [self.g.O])
+        self.result.hit = False
+        self.frame.results.clear()
+        self.enemy = True
+        self.assertFalse(phase._clear(self.frame))
+        self.assertEqual(self.calls[-1], "Screen.EnemyPanel")
+
+    def test_incomplete_or_contradictory_evidence_requires_original_check(self):
+        for change in (lambda r, a, pair, c:r.raw_detail.pop(),
+                       lambda r, a, pair, c:setattr(a, "reco_id", 33),
+                       lambda r, a, pair, c:setattr(a, "hit", True),
+                       lambda r, a, pair, c:setattr(pair, "best_result", None),
+                       lambda r, a, pair, c:pair.best_result.sub_results.pop(),
+                       lambda r, a, pair, c:c.raw_detail.update(all=[dict(text="确认升级", score=.9)]),
+                       lambda r, a, pair, c:c.raw_detail.pop("filtered")):
+            with self.subTest(change=change):
+                self.frame.results.clear()
+                self.cfg, self.result = obstruction_fixture()
+                a, _, pair = self.g.children(self.result)
+                change(self.result, a, pair, self.g.children(pair)[1])
+                self.assertFalse(phase._clear(self.frame))
+                self.assertEqual(self.calls[-1], self.g.D)
+
+    def test_changed_job_resource_frame_or_context_rejects_even_if_detail_would_miss(self):
+        f = self.frame
+        self.details = False
+        for obj, name, changed in ((self.job, "job_id", 2), (self.resource, "hash", "def"),
+                                   (f, "image", Image()), (f, "context", object()),
+                                   (f, "_ladder_vision", object()), (self, "cfg", None)):
+            with self.subTest(name=name):
+                f.results.clear()
+                old = getattr(obj, name)
+                self.on_enemy = lambda: setattr(obj, name, changed)
+                self.assertFalse(phase._clear(f))
+                self.assertEqual(self.calls[-1], "Screen.EnemyPanel")
+                setattr(obj, name, old)
+
+
 if __name__ == "__main__":
     unittest.main()

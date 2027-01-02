@@ -89,6 +89,15 @@ class Native:
                     self.assert_no_input = "action" not in options[observed[0]]
                     assert options[observed[0]]["next"] == ["Shop.Submitted"]
                     return
+                if node==confirm and len(observed)==2 and check(observed[1],frame):
+                    wait = options[observed[1]]
+                    retry,stop = wait["next"]
+                    assert stop==reject and wait["post_delay"]==540
+                    assert options[retry]["next"]==["Shop.Submitted"]
+                    assert all("action" not in item and item["max_hit"]==1 for item in (wait,options[retry]))
+                    self.waited()
+                    if check(retry,self.next_frame):
+                        return
                 assert options[reject]["action"] == "StopTask" and check(reject, frame)
                 return
             self.approved.append(node)
@@ -302,6 +311,56 @@ class ShopLevelTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 s.io_read(PREP)
             self.assertFalse(s.logs)
+
+    def test_free_flash_one_read_no_second_key(self):
+        def sample():
+            s = Session("pc",1,0)
+            for state in (s.observed,s.model_state,s.row["state"],s.frames[0]):
+                state["self"]["shop"]["rewardPhase"] = None
+            s.confirm,s.next_frame = Frame(None,None),Frame(2,8)
+            s.first.reward = s.confirm.reward = s.next_frame.reward = None
+            s.reader.read_shop = lambda *a,**k:True
+            s.waited = lambda:None
+            level.observe(s,PREP,lambda _:s.reader.read_shop(s.first,s.observed["self"]["shop"]))
+            s.before_apply = lambda:s.reader.read_shop(s.next_frame,s.observed["self"]["shop"])
+            return s
+        def status(frame,hint):
+            r,t,g = frame.status
+            return frame.status if t else ((r,hint,g) if hint else None)
+        with patch("desktop_pc_shop_phase.confirmed",return_value=True), \
+             patch("desktop_pc_shop_tier.tier",return_value=None), \
+             patch.object(level,"_flash",return_value=True) as flash, \
+             patch.object(sys.modules["harness.screen.shop"],"shop_status",side_effect=status):
+            s = sample()
+            s.io_level()
+            self.assertEqual(len(s.approved),1)
+            self.assertFalse(s.logs)
+            s.io_read(PREP)
+            self.assertIs(s.logs[0]["result"]["freeRetry"],True)
+            self.assertIs(s.logs[0]["result"]["freeObserved"],True)
+            for change in (lambda s:setattr(s.confirm,"status",(7,3,10)),
+                           lambda s:setattr(s.confirm,"status",(7,None,8)),
+                           lambda s:setattr(s.confirm,"seconds","13"),
+                           lambda s:setattr(s,"next_frame",s.confirm),
+                           lambda s:setattr(s.next_frame,"status",(7,2,9)),
+                           lambda s:setattr(s.next_frame,"status",(8,2,10)),
+                           lambda s:setattr(s.next_frame,"status",(7,3,10)),
+                           lambda s:setattr(s.next_frame,"seconds","43"),
+                           lambda s:setattr(s.next_frame,"reward",False),
+                           lambda s:setattr(s.next_frame,"confirm",[NS(box=(455,650,40,22))]),
+                           lambda s:setattr(s,"waited",lambda:s.row.update(commandId="different")),
+                           lambda s:setattr(s,"waited",lambda:setattr(s.state,"_deadline",0))):
+                s = sample()
+                change(s)
+                with self.assertRaises(RuntimeError):
+                    s.io_level()
+                self.assertEqual(len(s.approved),1)
+                self.assertFalse(s.logs)
+            s = sample()
+            flash.return_value = False
+            with self.assertRaises(RuntimeError):
+                s.io_level()
+            self.assertEqual(len(s.approved),1)
 
     def test_bad_quote_rejected_before_input(self):
         for device in DEVICES:

@@ -7,7 +7,7 @@ import sys
 import json
 from hashlib import sha256
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
-from ark_joint_progress import series, assess, collect, _joint_number, _bundle_dir
+from ark_joint_progress import series, assess, collect, _joint_number, _bundle_dir, specialized
 
 
 def match(n, **extras):
@@ -20,8 +20,37 @@ def match(n, **extras):
 
 
 class JointProgress(unittest.TestCase):
+    def test_specialized_evidence_cannot_count_as_independent_or_live(self):
+        def sample(n):
+            return dict(offline=True,independent=False,verifiedLive=False,deployed=False,deviceInputs=0,
+                        results={k:dict(hcl=n-2,total=n,change=0) for k in ("original","pc","raw")})
+        train = dict(sample(1200),trainingOnly=True,openings=1200,opportunities=500,sizes=dict(swap=416,end=310))
+        dev = dict(sample(500),trainingOnly=False,development=True,promotion=False)
+        with TemporaryDirectory() as d:
+            root = Path(d)
+            def store(a,b):
+                pins = {}
+                for name,data in (("train",a),("dev",b)):
+                    raw = json.dumps(data).encode()
+                    (root/name).write_bytes(raw)
+                    pins[name] = sha256(raw).hexdigest()
+                return patch("ark_joint_progress.TRAINING_REPORTS",pins)
+            self.assertFalse(specialized(root)["checked"])
+            with store(train,dev):
+                result = specialized(root)
+                self.assertTrue(result["checked"])
+                self.assertEqual(result["development"]["guarded"],498)
+                self.assertFalse(result["deployed"])
+                self.assertNotIn("reviewCandidate",result)
+                (root/"dev").write_bytes(b"{}")
+                self.assertFalse(specialized(root)["checked"])
+            for bad in (dict(deviceInputs=1),dict(deployed=True),dict(independent=True),
+                        dict(promotion=True),dict(trainingOnly=True),dict(results=train["results"])):
+                with store(train,dict(dev,**bad)):
+                    self.assertFalse(specialized(root)["checked"])
+
     def test_joint_100_is_minor_ten_and_cannot_be_reused_by_one_point_zero(self):
-        for version, number in (("0.9.9", "099"), ("0.10.0", "100"), ("0.10.1", "101"), ("0.10.2", "102"), ("0.10.3", "103"), ("0.10.4", "104"), ("0.10.5", "105"), ("0.10.6", "106"), ("0.10.7", "107"), ("0.10.8", "108"), ("0.10.9", "109"), ("0.11.0", "110"), ("0.11.1", "111"), ("0.11.2", "112"), ("0.11.3", "113"), ("0.11.4", "114"), ("0.11.5", "115"), ("0.11.6", "116"), ("0.11.7", "117"), ("0.11.8", "118"), ("0.11.9", "119"), ("0.12.0", "120"), ("0.12.1", "121"), ("0.12.2", "122"), ("0.12.3", "123"), ("0.12.4", "124"), ("0.12.5", "125"), ("0.12.6", "126"), ("0.12.7", "127"), ("0.12.8", "128"), ("0.12.9", "129"), ("0.13.0", "130"), ("0.13.1", "131"), ("0.13.2", "132"), ("0.13.3", "133"), ("0.13.4", "134"), ("0.13.5", "135"), ("0.13.6", "136"), ("0.13.7", "137")):
+        for version, number in (("0.9.9", "099"), ("0.10.0", "100"), ("0.10.1", "101"), ("0.10.2", "102"), ("0.10.3", "103"), ("0.10.4", "104"), ("0.10.5", "105"), ("0.10.6", "106"), ("0.10.7", "107"), ("0.10.8", "108"), ("0.10.9", "109"), ("0.11.0", "110"), ("0.11.1", "111"), ("0.11.2", "112"), ("0.11.3", "113"), ("0.11.4", "114"), ("0.11.5", "115"), ("0.11.6", "116"), ("0.11.7", "117"), ("0.11.8", "118"), ("0.11.9", "119"), ("0.12.0", "120"), ("0.12.1", "121"), ("0.12.2", "122"), ("0.12.3", "123"), ("0.12.4", "124"), ("0.12.5", "125"), ("0.12.6", "126"), ("0.12.7", "127"), ("0.12.8", "128"), ("0.12.9", "129"), ("0.13.0", "130"), ("0.13.1", "131"), ("0.13.2", "132"), ("0.13.3", "133"), ("0.13.4", "134"), ("0.13.5", "135"), ("0.13.6", "136"), ("0.13.7", "137"), ("0.13.8", "138")):
             self.assertEqual(_joint_number(version), number)
         for bad in ("1.0.0", "0.1.00", "0.010.0", "0.10", "v0.10.0"):
             with self.assertRaises(ValueError):

@@ -15,6 +15,45 @@ from desktop_joint_audit import DEVICE, MODES, audit_sessions, load, number
 
 GOAL = 3
 ID = re.compile(r"\d{8}-\d{6}-[a-f0-9]{6}")
+TRAINING_REPORTS = {
+    "assessment161/reoffer/model/report.json": "458c345cc85899519965f935bd9bd8a80aa62014f61b093f26b283cf28bed4a5",
+    "assessment162/reoffer/verified.json": "86ae9d418150441f12ea7eaac28f1d213129b3a8322793aaf41bc13258a0d7d9",
+}
+
+
+def specialized(root):
+    """Read only the registered offline reports. They never count toward either release test."""
+    from hashlib import sha256
+    def summary(report,n):
+        totals = report["results"]
+        def wins(key):
+            row = totals[key]
+            if (row["total"]!=n or type(row["hcl"]) is not int or not 0<=row["hcl"]<=n
+                    or type(row["change"]) is not int or not 0<=row["change"]<=n):
+                raise ValueError("Wrong training denominator")
+            return row["hcl"]
+        return dict(openings=n,alpha=wins("original"),guarded=wins("pc"),raw=wins("raw"),
+                    changed=totals["pc"]["change"])
+    try:
+        reports = []
+        for name,pin in TRAINING_REPORTS.items():
+            raw = (root/name).read_bytes()
+            if sha256(raw).hexdigest()!=pin:
+                raise ValueError("Unverified training report")
+            r = json.loads(raw)
+            if (r["offline"] is not True or r["independent"] is not False or r["verifiedLive"] is not False
+                    or r["deployed"] is not False or type(r["deviceInputs"]) is not int or r["deviceInputs"]!=0):
+                raise ValueError("Not a non-deployed simulation")
+            reports.append(r)
+        training,dev = reports
+        if (training["trainingOnly"] is not True or training["openings"]!=1200
+                or training["opportunities"]!=500 or dev["development"] is not True
+                or dev["trainingOnly"] is not False or dev["promotion"] is not False):
+            raise ValueError("Mixed phases")
+        return dict(checked=True,deployed=False,opportunities=training["opportunities"],
+                    samples=training["sizes"],holdout=summary(training,1200),development=summary(dev,500))
+    except (OSError,ValueError,TypeError,KeyError):
+        return dict(checked=False,deployed=False)
 
 
 def _receipts(r):
@@ -239,6 +278,7 @@ if __name__=="__main__":
     if args.with_decision:
         import ark_decision_progress as decision
         data["dualReview"]=decision.combined(ROOT/"runs/desktop/assessment135",data["locations"])
+        data["reoffer"]=specialized(ROOT/"runs/desktop")
     if args.json:
         print(json.dumps(data,indent=2,ensure_ascii=False))
     else:
@@ -265,6 +305,16 @@ if __name__=="__main__":
             if r["reviewCandidate"]:
                 print("等待人工复核原始记录。", *r["lastSessions"])
         if args.with_decision:
+            if data["reoffer"]["checked"]:
+                experiment = data["reoffer"]
+                sizes,dev = experiment["samples"],experiment["development"]
+                print(f'保卡专项离线训练已完成，{experiment["opportunities"]} 组候选，'
+                      f'实际训练改卖 {sizes["swap"]} 组、提前结束整备 {sizes["end"]} 组。')
+                print(f'开发复测 {dev["openings"]} 局，隐藏战原版 {dev["alpha"]} 胜，'
+                      f'自训原始评分 {dev["raw"]} 胜，启用保护后改选 {dev["changed"]} 局、'
+                      f'共 {dev["guarded"]} 胜。未部署，单独统计。')
+            else:
+                print("未核实第 161 和 162 批保卡专项离线报告。")
             decision.display(data["dualReview"])
         print("项目内停止标记", *data["markers"])
         print("仅检查本机记录。无设备操作，公开匹配仍暂停。")

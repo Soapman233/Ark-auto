@@ -99,9 +99,10 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 > [!WARNING]
 > **Avoid public matchmaking.** Automation can put your account at risk and affect teammates. Supply picks still require manual input.
 
-| Check | Status for the 0.13.7 test build |
+| Check | Status for the 0.13.8 test build |
 | --- | --- |
-| [Two consecutive PC upgrades](docs/PC零价与连续升本-v0.13.7.md) | One unedited recording now supports two verified upgrades in the same offline session, from tier I to III. Reading too early during the transition still stops the sequence. Live acceptance remains at 0/3. |
+| [PC shop and free upgrades](docs/免费升本动画与商店耗时-v0.13.8.md) | A flash over the tier badge triggers one read without another keypress. Four sequences from one recording completed both upgrades. The assistant stopped on all 16 fault cases and on a real-time gap that skipped ahead to tier III. Live acceptance remains at 0/3. |
+| [When the policy tries to sell the same card again](docs/核心卡再次出售-161-162.md) | Across 500 development starts, the guarded model changed nine decisions and tied AlphaArk at 479 hidden wins. Raw predictions gained one hidden win and lost one main win. The new model stays offline. |
 | [Choosing when to sell](docs/逐笔筹款与交还决策-159-160.md) | On 500 development starts, raw predictions changed four games and won one extra hidden fight. The guarded policy kept all original choices, tying AlphaArk at 479 wins. AlphaArk 0.4.0 remains the default. |
 | [PC shop and free upgrades](docs/深蓝商店与免费升本-v0.13.6.md) | The client checks whether a free upgrade already took effect before sending a second input. All seven difficult, unmodified video sequences still stopped before the first key. Live acceptance remains at 0/3. |
 | [Selling cards to fund a merge](docs/升本筹款与合成-157-158.md) | The model trained on 391 alternatives. Across 500 development openings, its raw scores led to 481 hidden wins against AlphaArk’s 479, with one fewer main win. With timing and risk checks enabled it kept every original choice. AlphaArk 0.4.0 remains the default. |

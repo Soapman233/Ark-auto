@@ -14,6 +14,14 @@ _BLUE = "pc-blue-level-v1"
 _TIER = "pc-blue-tier-II-v1"
 _ZERO = "pc-blue-free-I-v1"
 _FREE = "Desktop.FreeLevelObserved"
+_WAIT, _RECHECK = "Desktop.FreeLevelWait", "Desktop.FreeLevelRecheck"
+
+
+def _flash(frame):
+    """Only a washed-out tier-I badge warrants another observation."""
+    image = frame.image
+    return (image.shape==(720,1280,3) and image.dtype.name=="uint8"
+            and (image[585:614,448:502].min(axis=2)>=200).mean()>=.95)
 
 
 def _check(ok):
@@ -176,6 +184,7 @@ class Upgrade:
         self.command,self.reserve = dict(live.command),self.row["reserveSec"]
         self.deadline = live.prep_deadline()
         self.blue,self.free = _blue(live),False
+        self.waiting = False
         self.visual = dict(beforeTierSource=_TIER) if self.blue and live._pc_level_view[-1] else {}
         self.funds,self.price = _shop(self.observed,self.turn,quote=True,blue=self.blue)
         self.before = dict(round=self.expected_round,level=self.turn[5],funds=self.funds)
@@ -220,7 +229,16 @@ class Upgrade:
                 self.check()
                 return _HIT
             return None
-        if self.failed or self.phase>=2 or kind!=(_FIRST,_CONFIRM)[self.phase]:
+        if kind==_WAIT:
+            if self.waiting and self.phase==1 and not self.failed:
+                self.check()
+                self.waiting = False
+                self.visual["freeRetry"] = True
+                return _HIT
+            return None
+        retry = self.visual.get("freeRetry") is True
+        expected = _RECHECK if retry else (_FIRST if self.phase==0 else _CONFIRM)
+        if self.failed or self.waiting or self.phase>=2 or kind!=expected:
             self.failed = True
             return None
         self._shop_started = perf_counter()
@@ -231,6 +249,9 @@ class Upgrade:
             _check(argv.image.shape==(720,1280,3))
             frame = Frame(context,argv.image)
             _check(_shop_window(self,frame,confirm))
+            if retry:
+                _check(confirm and self.blue and self.turn[5]==1 and self.price==0
+                       and not frame.rows("Shop.ConfirmLevelText"))
             if (confirm and self.device=="pc" and self.turn[5]==1 and self.price==0
                     and not frame.rows("Shop.ConfirmLevelText")):
                 # A free upgrade can settle immediately. Do not send a second
@@ -241,16 +262,27 @@ class Upgrade:
                 phase = shop_reward_phase(frame)
                 if phase is None and self.blue:
                     hud,extra = _blue_hud(frame,2)
+                    if hud is None and not retry and not extra and _flash(frame):
+                        # The hint only lets us verify the round and money.
+                        # No level or receipt can be inferred from this image.
+                        _check(shop_status(frame,1)==(self.expected_round,1,self.funds)
+                               and confirmed(live,frame))
+                        self.check()
+                        _check(min(self._shop_clock[2],live.prep_deadline())-perf_counter()>max(5,self.reserve)+2)
+                        self.waiting = True
+                        return None
                     if extra:
                         self.visual["freeTierSource"] = _TIER
                 else:
+                    _check(not retry)
                     hud = shop_status(frame,None)
                 _check(hud==(self.expected_round,2,self.funds)
                        and (phase is False or phase is None and confirmed(live,frame)))
                 self.check()
-                _check(min(self._shop_clock[2],live.prep_deadline())-perf_counter()>5)
+                _check(min(self._shop_clock[2],live.prep_deadline())-perf_counter()>(max(5,self.reserve) if retry else 5))
                 self.phase,self.free = 2,True
-                return None
+                return _HIT if retry else None
+            _check(not retry)
             _check(_visible(frame,self,confirm))
             self.check()
             _check(min(self._shop_clock[2],live.prep_deadline())-perf_counter()>max(5,self.reserve))
@@ -308,6 +340,14 @@ def level_task(live,task,tasker,entry,override):
         if gate.price==0:
             options[first]["next"] = [second,_FREE,_REJECT]
             options[_FREE] = dict(**custom(_FREE),next=["Shop.Submitted"],pre_delay=0,post_delay=0,max_hit=1)
+            if gate.blue:
+                # A separate task node forces a new frame. Neither node has
+                # an input action or a path back to the confirmation key.
+                options[first]["next"] = [second,_FREE,_WAIT,_REJECT]
+                options[_WAIT] = dict(**custom(_WAIT),next=[_RECHECK,_REJECT],
+                                      pre_delay=0,post_delay=540,max_hit=1)
+                options[_RECHECK] = dict(**custom(_RECHECK),next=["Shop.Submitted"],
+                                         pre_delay=0,post_delay=0,max_hit=1)
     if gate.blue:
         # The custom quote checks both native colors and the PC supplement.
         # Only this task may use the additional visual proof.
@@ -383,6 +423,9 @@ def read(live,entry,native):
 
 
 def _visual_proof(result,blue,price,after):
+    if "freeRetry" in result and (result["freeRetry"] is not True or blue!=_BLUE
+            or price!=0 or after["level"]!=2 or result.get("freeObserved") is not True):
+        return False
     for name in ("beforeTierSource","quoteTierSource","priceSource","freeTierSource","afterTierSource"):
         if name not in result:
             continue

@@ -59,6 +59,12 @@ class Proof(unittest.TestCase):
         b["result"].update(freeObserved=True,levelSource=a["levelSource"],afterSource=a["levelSource"],
                            freeTierSource=tier,afterTierSource=tier,priceSource="pc-blue-free-I-v1")
         self.assertTrue(audit([a,b],MODE,4,"pc"))
+        b["result"]["freeRetry"] = True
+        self.assertTrue(audit([a,b],MODE,4,"pc"))
+        for bad in (1,None,False,"True"):
+            end = deepcopy(b)
+            end["result"]["freeRetry"] = bad
+            self.assertFalse(audit([a,end],MODE,4,"pc"))
         for key in ("afterSource","levelSource","freeObserved"):
             end = deepcopy(b)
             del end["result"][key]
