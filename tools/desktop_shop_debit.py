@@ -77,6 +77,7 @@ class Pending:
     reward: bool = False
     hand: object = None
     picks: list = field(default_factory=list)
+    style_timer: tuple = None
 
 
 def record_reward(live,row,receipt):
@@ -102,6 +103,27 @@ def require_clear(live):
         raise RuntimeError(_UNRESOLVED)
 
 
+def _style_timer(live, order, delivery):
+    """Only two ordinary paid chess slots may share a timing class."""
+    row = live.row
+    if (row.get("decisionSource") != "style" or not delivery or delivery.route != "bench"
+            or live.command.get("name") != "buy" or row.get("command") != live.command
+            or not isinstance(row.get("commandId"), str) or not row["commandId"]):
+        return None
+    proposal = _obj(row.get("proposedCommand"))
+    index = proposal.get("slot")
+    from desktop_clock import PrepClock
+    if proposal.get("name") != "buy" or not isinstance(live.clock, PrepClock):
+        return None
+    timer = live.clock.style_timer(index, order["slot"], live.model_state, live.track)
+    if not timer or timer[0] != order["round"] or row.get("timeLeftSec") != round(timer[2], 2):
+        return None
+    prior = quote(live.observed, index)
+    if (prior and prior["kind"] == "chess" and prior["price"] == order["price"]
+            and all(quote(v, index) == prior for v in (live.model_state, row["state"]))):
+        return timer
+
+
 def capture(live):
     if getattr(live,"clock",None) is None or not (live.state.mode_id or "").startswith("mode_multi_"):
         return None
@@ -111,11 +133,16 @@ def capture(live):
             or any(quote(v,slot) != order for v in (live.model_state,live.row.get("state")))):
         raise RuntimeError("未核实购买前的价格、余额和货格，未提交交易")
     if order["price"]:
+        delivery = hand.plan(live,order)
         return Pending(order,live.row["commandId"],_turn(live.state),live.clock,
-                       live.prep_deadline(),live.observed,live.state.actions+1,hand=hand.plan(live,order))
+                       live.prep_deadline(),live.observed,live.state.actions+1,hand=delivery,
+                       style_timer=_style_timer(live,order,delivery))
 
 
 def _invalidate(live):
+    ticket = getattr(live, "_pending_debit", None)
+    if isinstance(ticket, Pending):
+        ticket.style_timer = None
     live.mark_holdings_dirty("board","hand","temp")
     live.save()
 
@@ -229,6 +256,12 @@ def read(live,entry,native):
                 if p.hand:
                     from desktop_sale_guard import confirmed_delivery
                     confirmed_delivery(live,p,evidence)
+                    # Both reads belong to one submitted order. Charge the wait
+                    # only if that same order reaches direct bench delivery.
+                    if (p.style_timer is not None and not p.reward and not p.picks and not p.hand.cascade
+                            and p.hand.route == evidence["route"] == "bench" and not live.state.dirty_areas
+                            and getattr(live, "_debit_scan", None) is None and p.clock is live.clock):
+                        p.clock.confirm_style_buy(p.style_timer, p.cid, p.order)
                 live._pending_debit = None
                 return result
             if count == 2 or left <= _ready_reserve(live) + max(4.5,perf_counter()-started+1):

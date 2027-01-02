@@ -13,6 +13,7 @@ sys.path[:0] = [str(Path(os.environ.get("ARK_DESKTOP_REPLAY_ROOT", ROOT)) / "too
 import desktop_shop_debit as debit
 from desktop_shop_recovery import ShopRecovery
 import desktop_shop_hand as hand
+from desktop_resolution import JointClock
 from test_desktop_shop_guard62 import BOARD, START, Sink, view
 
 PREP = "Screen.ReadPreparation"
@@ -118,6 +119,108 @@ class DebitTests(unittest.TestCase):
             self.assertIsNone(a._pending_debit)
             self.assertTrue(debit.audit(a.logs,MODE,START+10))
             self.assertFalse(debit.audit(a.logs,MODE,START+2))
+
+    def style(self, *, merge=None, original=1, prior=1, sent=True, price=3):
+        a = Session(price=price)
+        a.clock = JointClock()
+        a.frames = [after(8-price)]
+        a.track.gd = NS(base_id_of=lambda operator: operator)
+        a.track._completes_chess_merge = lambda operator: operator == merge
+        a.command = dict(name="buy", slot=0)
+        a.row.update(command=a.command, proposedCommand=dict(name="buy", slot=prior),
+                     decisionSource="style", timeLeftSec=41.)
+        a.receipt["submitted"] = sent
+        with patch("desktop_clock.time", NS(perf_counter=lambda:100.)):
+            a.clock.reserve(dict(name="buy", slot=original), 41., rnd=7, boss=False,
+                            view=a.model_state, track=a.track)
+
+        receipt = Sink._receipt
+        def submit(live, result):
+            receipt(live, result)
+            # Live.log calls observe before ShopRecovery can validate the submission.
+            live.clock.observe(live.logs[-1])
+        with patch.object(Sink, "_receipt", submit):
+            a.buy()
+        self.assertIsNone(a.clock._pending)
+        self.assertFalse(a.clock._samples["buy"])
+        return a
+
+    def next_buy(self, a, wall=16., rnd=7):
+        with patch("desktop_clock.time", NS(perf_counter=lambda:100.+wall)):
+            return a.clock.reserve(dict(name="buy",slot=1),25.,rnd=rnd,boss=False,
+                                   view=a.model_state,track=a.track)
+
+    def test_confirmed_style_keeps_original_start_until_next_inference(self):
+        for elapsed, budget in ((4.,24.1), (16.,28.)):
+            for reads in (1,2):
+                a = self.style()
+                if reads == 2:
+                    a.frames.insert(0,after(6))
+                self.assertEqual(a.io_read(PREP),reads)
+                self.assertEqual(a.clock._pending_at,100.)
+                self.assertFalse(a.clock._samples["buy"])
+                self.assertEqual(self.next_buy(a,elapsed),budget)
+                self.assertEqual(list(a.clock._samples["buy"]),[elapsed])
+                self.assertEqual(a.inputs,1)
+
+    def test_ordinary_style_cannot_inherit_a_different_class_or_slot(self):
+        for args in (dict(merge="B"), dict(merge="A"), dict(original=0), dict(prior=0), dict(price=2)):
+            with self.subTest(args=args):
+                a = self.style(**args)
+                a.io_read(PREP)
+                a.track._completes_chess_merge = lambda operator: False
+                self.assertEqual(self.next_buy(a),24.1)
+                self.assertFalse(any(a.clock._samples.values()))
+
+    def test_style_break_before_and_after_proof_cannot_resume_a_timer(self):
+        for why in ("manual takeover","reconnect","prep recovery","interrupted action",
+                    "holdings refresh","recruitment reward","prep cutoff","match start","stop"):
+            for before in (True,False):
+                with self.subTest(why=why,before=before):
+                    a = self.style()
+                    if before:
+                        a.clock.observe(dict(decision=why))
+                    a.io_read(PREP)
+                    if not before:
+                        a.clock.observe(dict(decision=why))
+                    self.assertEqual(self.next_buy(a),24.1)
+                    self.assertFalse(a.clock._samples["buy"])
+
+    def test_failed_style_does_not_teach_or_resubmit(self):
+        a = self.style(sent=False)
+        self.assertEqual(self.next_buy(a),24.1)
+        for failure in ("hand","price","id"):
+            a = self.style()
+            if failure == "hand":
+                a.frames = [after(),after()]
+                a.images = [frame(),frame()]
+            elif failure == "price":
+                a.frames = [after(7),after(7)]
+            else:
+                a.row["commandId"] = "new"
+            with self.assertRaises(RuntimeError):
+                a.io_read(PREP)
+            with self.assertRaises(RuntimeError):
+                a.io_buy()
+            self.assertEqual(a.inputs,1)
+            self.assertIsNone(a._pending_debit.style_timer)
+            self.assertIsNone(a.clock._pending)
+
+    def test_deferred_style_is_specific_to_the_exact_reservation_and_receipt(self):
+        for key in ("timer","command","slot","id","reward","round"):
+            a = self.style()
+            ticket = a._pending_debit
+            if key=="timer":
+                ticket.style_timer = tuple(list(ticket.style_timer))
+            elif key=="reward":
+                ticket.reward = True
+            elif key=="command":
+                ticket.cid = a.row["commandId"] = "other"
+            elif key in ("slot","id"):
+                a.clock._deferred_buy[3][key] = "different"
+            a.io_read(PREP)
+            self.assertEqual(self.next_buy(a,rnd=8 if key=="round" else 7),24.1)
+            self.assertFalse(a.clock._samples["buy"])
 
     def test_stale_recovery_includes_neighbour_missing(self):
         a = Session().buy()

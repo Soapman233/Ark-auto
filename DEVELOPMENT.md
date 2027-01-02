@@ -21,6 +21,10 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[第 152 批 · 核心末张出售](docs/核心末张出售与同价替代-152.md) · [选点](tools/ark_sale_point.py) · [四席对照](tools/ark_sale_collect.py) · [身份与战果](tools/ark_sale_audit.py) · [风险模型](tools/ark_sale_policy.py)
+
+[第 151 批 · 同价换购后的计时与中断](docs/同价替购计时与中断恢复-v0.13.3.md) · [整备预算](tools/desktop_clock.py) · [购买回执](tools/desktop_shop_debit.py)
+
 [第 149–150 批 · 同名换格和开发对照](docs/同名换格与开发对照-v0.13.2.md) · [分组训练](tools/ark_course_groups.py) · [开局登记](tools/ark_course_trial.py) · [战果核对](tools/ark_course_audit.py) · [配对计分](tools/ark_course_score.py)
 
 [第 147–148 批 · 两步决策](docs/第十回合两步决策-147.md) · [购买确认和到账核对](docs/购买确认和到账核对-v0.13.1.md) · [完整策略计分](tools/ark_course_experiment.py)<!-- runs/desktop/assessment147/README.md -->

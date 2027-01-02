@@ -129,6 +129,24 @@ class PrepClock:
     def clear_pending(self):
         self._pending = None
         self._pending_at = None
+        self._buy_slot = None
+        self._deferred_buy = None
+        self._verified_style = False
+
+    def style_timer(self, source, target, view, track):
+        """Identify the exact proposal. Quoting a substitute never restarts the timer."""
+        if (self._pending and self._pending[1] == "buy" and type(source) is int
+                and source == self._buy_slot and source != target
+                and _buy_class(target, view, track) == "buy"):
+            return self._pending
+
+    def confirm_style_buy(self, original, cid, order):
+        """Resume the original timer once, only after a verified ordinary delivery."""
+        saved, self._deferred_buy = self._deferred_buy, None
+        if (saved and saved[0] is original and saved[2] == cid and saved[3] == order
+                and self._pending is None):
+            self._pending, self._pending_at = saved[:2]
+            self._verified_style = True
 
     def _reserve_for(self, name, boss):
         duration = max(_estimate(self._samples.get(name), _COLD.get(name, _OTHER)),
@@ -143,7 +161,7 @@ class PrepClock:
     def reserve(self, command, seconds, *, rnd, boss, view=None, track=None):
         """Minimum seconds to keep before starting the proposed optional action."""
         floor = 26 if boss else 12
-        previous, started = self._pending, self._pending_at
+        previous, started, style = self._pending, self._pending_at, self._verified_style
         self.clear_pending()
         if not _number(seconds) or type(rnd) is not int or rnd < 1:
             return floor
@@ -154,17 +172,20 @@ class PrepClock:
             if elapsed > 0:
                 # ArkHarness may shorten the deadline after reading the HUD.
                 # Limit the impact of a single correction or a paused session.
-                self._samples[prior_name].append(min(elapsed, 30.0))
+                measured = min(elapsed, max(0, now - started), 30.0)
+                # A HUD correction during an override is not a measured
+                # purchase delay. Keep legacy estimates for direct actions.
+                self._samples[prior_name].append(measured if style else min(elapsed, 30.0))
                 # Five or more samples can hide the latest stall at p80.
                 # Price the next action of this class at least as high as
                 # its most recent *measured* delay. A HUD correction alone
                 # must not count as a stall. Drop it after a faster sample.
-                measured = min(elapsed, max(0, now - started), 30.0)
                 self._last_cost[prior_name] = math.ceil(measured * 10 - 1e-9) / 10
         name = command.get("name")
         if name == "ready":
             return floor
         if name == "buy" and (view is not None or track is not None):
+            self._buy_slot = command.get("slot")
             name = _buy_class(command.get("slot"), view, track) or (
                 "buy+bonus" if isinstance(view, dict) and (view.get("self") or {}).get("bandId")
                 == _AWARDS["extraMergeBand"] else _MERGE_BUY)
@@ -218,6 +239,12 @@ class PrepClock:
         kind = row.get("decision")
         if kind in _BOUNDARIES:
             self.clear_pending()
+        elif self._deferred_buy or self._verified_style or self._buy_slot is not None:
+            from desktop_phase_watch import is_break
+            if (is_break(row) or row.get("error") or kind in ("match start", "prep recovery")
+                    or (self._deferred_buy or self._verified_style) and kind in (
+                        "prep", "holdings refresh", "recruitment reward")):
+                self.clear_pending()
         if kind == "prep start":
             # R10 on PC took 33.16 s (27.36 s for inventory alone).
             # Ignore partial refreshes and failed scans. Include the HUD
@@ -232,11 +259,18 @@ class PrepClock:
         if kind != "prep":
             return
         command = row.get("command") or {}
-        # The original proposal may belong to another timing class when a
-        # same-price override changes the slot. Do not learn from that pair.
-        if command.get("name") in ("end", "ready") or row.get("decisionSource") in ("clock", "style"):
-            self.clear_pending()
         result = row.get("result")
+        # The native receipt arrives before debit.submitted. Quarantine the
+        # time here. An unconfirmed click can never become a sample by itself.
+        if command.get("name") in ("end", "ready") or row.get("decisionSource") in ("clock", "style"):
+            prior, at = self._pending, self._pending_at
+            self.clear_pending()
+            if (prior and prior[1] == "buy" and row.get("decisionSource") == "style"
+                    and command.get("name") == "buy" and row.get("round") == prior[0]
+                    and isinstance(result, dict) and result.get("submitted") is True
+                    and result.get("slot") == command.get("slot") and not row.get("error")):
+                keys = ("round", "shopLevel", "slot", "id", "kind", "fundsBefore", "price", "screenSlot")
+                self._deferred_buy = prior, at, row.get("commandId"), {k: result.get(k) for k in keys}
         if not isinstance(result, dict):
             return
         if result.get("submitted") is False:
