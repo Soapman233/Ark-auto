@@ -141,23 +141,23 @@
 | [v0.4.0 固定提交](https://github.com/Archettto/alpha-ark/tree/74913c77c39fb62aa1d7f22954b843c08bc1e6d1) | — | 标题、目录或未核实的引用 | [AlphaArk-0.4.0-v0.9.7.md L51](../../docs/AlphaArk-0.4.0-v0.9.7.md#L51) |
 | [上游说明](https://github.com/Archettto/alpha-ark/tree/v0.4.0)<br>[示例](https://github.com/Archettto/alpha-ark/tree/v0.4.0#联合模拟终极模拟) | — | 标题、目录或未核实的引用 | [AlphaArk-0.4.0-v0.9.7.md L9](../../docs/AlphaArk-0.4.0-v0.9.7.md#L9)<br>[AlphaArk训练与追赶实验.md L33](../../docs/AlphaArk训练与追赶实验.md#L33) |
 | [ArkHarness](https://github.com/ArkStrongholdRL/ArkHarness) | — | 标题、目录或未核实的引用 | [自动化与训练.md L28](../../docs/自动化与训练.md#L28)<br>[自动化与训练.md L42](../../docs/自动化与训练.md#L42) |
-| [使用指南](https://github.com/ArkStrongholdRL/ArkHarness/blob/main/guide/README.md) | — | 标题、目录或未核实的引用 | [MuMu实机与多人计时.md L43](../../docs/MuMu实机与多人计时.md#L43) |
-| [ArkHarness v0.4.0](https://github.com/ArkStrongholdRL/ArkHarness/releases/tag/v0.4.0) | — | 标题、目录或未核实的引用 | [MuMu实机与多人计时.md L43](../../docs/MuMu实机与多人计时.md#L43)<br>[MuMu控制与性能复盘.md L14](../../docs/MuMu控制与性能复盘.md#L14) |
+| [使用指南](https://github.com/ArkStrongholdRL/ArkHarness/blob/main/guide/README.md) | — | 标题、目录或未核实的引用 | [MuMu实机与多人计时.md L53](../../docs/MuMu实机与多人计时.md#L53) |
+| [ArkHarness v0.4.0](https://github.com/ArkStrongholdRL/ArkHarness/releases/tag/v0.4.0) | — | 标题、目录或未核实的引用 | [MuMu实机与多人计时.md L53](../../docs/MuMu实机与多人计时.md#L53)<br>[MuMu控制与性能复盘.md L14](../../docs/MuMu控制与性能复盘.md#L14) |
 | [上游提交 ab935eb](https://github.com/Hidden-Player/stronghold-protocol-assistant/tree/ab935ebde8b916269c35d27d7481681fbf805939) | 电表倒转 | 标题、目录或未核实的引用 | [自动搭阵与倒转-v0.5.6.md L34](../../docs/自动搭阵与倒转-v0.5.6.md#L34) |
 | [Stronghold-Protocol-AI](https://github.com/Kazemaru28063/Stronghold-Protocol-AI) | — | 标题、目录或未核实的引用 | [自动化与训练.md L16](../../docs/自动化与训练.md#L16) |
-| [MAA](https://github.com/MaaAssistantArknights/MaaAssistantArknights) | — | 标题、目录或未核实的引用 | [MuMu实机与多人计时.md L44](../../docs/MuMu实机与多人计时.md#L44)<br>[MuMu控制与性能复盘.md L13](../../docs/MuMu控制与性能复盘.md#L13) |
+| [MAA](https://github.com/MaaAssistantArknights/MaaAssistantArknights) | — | 标题、目录或未核实的引用 | [MuMu实机与多人计时.md L54](../../docs/MuMu实机与多人计时.md#L54)<br>[MuMu控制与性能复盘.md L13](../../docs/MuMu控制与性能复盘.md#L13) |
 | [发布工作流](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.9.2/.github/workflows/ci.yml) | — | 标题、目录或未核实的引用 | [原生客户端验收.md L9](../../docs/原生客户端验收.md#L9) |
 | [MAA 官方界面示例](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.9.2/docs/.vuepress/public/images/zh-cn/readme/1-light.png) | — | 标题、目录或未核实的引用 | [原生客户端验收.md L5](../../docs/原生客户端验收.md#L5) |
 | [MAA 的 WPF 工程](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.9.2/src/MaaWpfGui/MaaWpfGui.csproj) | — | 标题、目录或未核实的引用 | [原生客户端验收.md L9](../../docs/原生客户端验收.md#L9) |
 | [主窗口](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.9.2/src/MaaWpfGui/Views/UI/RootView.xaml) | — | 标题、目录或未核实的引用 | [原生客户端验收.md L5](../../docs/原生客户端验收.md#L5) |
 | [任务页](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/v6.9.2/src/MaaWpfGui/Views/UI/TaskQueueView.xaml) | — | 标题、目录或未核实的引用 | [原生客户端验收.md L5](../../docs/原生客户端验收.md#L5) |
-| [MaaFramework](https://github.com/MaaXYZ/MaaFramework) | — | 标题、目录或未核实的引用 | [MuMu实机与多人计时.md L44](../../docs/MuMu实机与多人计时.md#L44)<br>[MuMu控制与性能复盘.md L13](../../docs/MuMu控制与性能复盘.md#L13) |
+| [MaaFramework](https://github.com/MaaXYZ/MaaFramework) | — | 标题、目录或未核实的引用 | [MuMu实机与多人计时.md L54](../../docs/MuMu实机与多人计时.md#L54)<br>[MuMu控制与性能复盘.md L13](../../docs/MuMu控制与性能复盘.md#L13) |
 | [Stronghold Gym](https://github.com/PINKCONCRETE/stronghold-gym) | — | 标题、目录或未核实的引用 | [自动化与训练.md L14](../../docs/自动化与训练.md#L14)<br>[自动化与训练.md L42](../../docs/自动化与训练.md#L42) |
 | [Stronghold Gym 四席叠层榜](https://github.com/PINKCONCRETE/stronghold-gym/blob/main/arena/README.md) | — | 标题、目录或未核实的引用 | [自动化与训练.md L14](../../docs/自动化与训练.md#L14)<br>[自动化与训练.md L38](../../docs/自动化与训练.md#L38) |
 | [Stronghold-RL](https://github.com/Stardust-minus/Stronghold-RL) | — | 标题、目录或未核实的引用 | [自动化与训练.md L15](../../docs/自动化与训练.md#L15) |
 | [GarrisonFarm](https://github.com/UnknownGlyph/GarrisonFarm) | — | 标题、目录或未核实的引用 | [自动化与训练.md L36](../../docs/自动化与训练.md#L36)<br>[自动化与训练.md L42](../../docs/自动化与训练.md#L42) |
 | [arknights-stronghold-ai](https://github.com/bluenight258/arknights-stronghold-ai) | — | 标题、目录或未核实的引用 | [自动化与训练.md L29](../../docs/自动化与训练.md#L29) |
-| [Strong](https://github.com/hyouv/strong) | — | 标题、目录或未核实的引用 | [MuMu实机与多人计时.md L44](../../docs/MuMu实机与多人计时.md#L44)<br>[MuMu控制与性能复盘.md L15](../../docs/MuMu控制与性能复盘.md#L15) |
+| [Strong](https://github.com/hyouv/strong) | — | 标题、目录或未核实的引用 | [MuMu实机与多人计时.md L54](../../docs/MuMu实机与多人计时.md#L54)<br>[MuMu控制与性能复盘.md L15](../../docs/MuMu控制与性能复盘.md#L15) |
 | [Stronghold-Protocol](https://github.com/sganggs/Stronghold-Protocol) | — | 标题、目录或未核实的引用 | [执行计划.md L83](../../docs/执行计划.md#L83)<br>[自动化与训练.md L11](../../docs/自动化与训练.md#L11) |
 | [网页项目声明](https://github.com/sganggs/Stronghold-Protocol/blob/dev/NOTICE.md) | — | 标题、目录或未核实的引用 | [自动化与训练.md L42](../../docs/自动化与训练.md#L42) |
 | [策略接口](https://github.com/sganggs/Stronghold-Protocol/blob/dev/docs/BOT_STRATEGIES.md) | — | 标题、目录或未核实的引用 | [自动化与训练.md L22](../../docs/自动化与训练.md#L22) |

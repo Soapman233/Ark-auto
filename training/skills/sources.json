@@ -4327,7 +4327,7 @@
       "references": [
         {
           "file": "docs/MuMu实机与多人计时.md",
-          "line": 43,
+          "line": 53,
           "title": "使用指南",
           "url": "https://github.com/ArkStrongholdRL/ArkHarness/blob/main/guide/README.md",
           "styleIds": [],
@@ -4350,7 +4350,7 @@
       "references": [
         {
           "file": "docs/MuMu实机与多人计时.md",
-          "line": 43,
+          "line": 53,
           "title": "ArkHarness v0.4.0",
           "url": "https://github.com/ArkStrongholdRL/ArkHarness/releases/tag/v0.4.0",
           "styleIds": [],
@@ -4432,7 +4432,7 @@
       "references": [
         {
           "file": "docs/MuMu实机与多人计时.md",
-          "line": 44,
+          "line": 54,
           "title": "MAA",
           "url": "https://github.com/MaaAssistantArknights/MaaAssistantArknights",
           "styleIds": [],
@@ -4579,7 +4579,7 @@
       "references": [
         {
           "file": "docs/MuMu实机与多人计时.md",
-          "line": 44,
+          "line": 54,
           "title": "MaaFramework",
           "url": "https://github.com/MaaXYZ/MaaFramework",
           "styleIds": [],
@@ -4753,7 +4753,7 @@
       "references": [
         {
           "file": "docs/MuMu实机与多人计时.md",
-          "line": 44,
+          "line": 54,
           "title": "Strong",
           "url": "https://github.com/hyouv/strong",
           "styleIds": [],
