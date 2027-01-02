@@ -98,18 +98,17 @@ def _unchanged(hand,image):
 
 def selection(order,purchase,image):
     """Called only on the native selection frame, before the first shop click."""
-    from desktop_shop_debit import current_epoch
+    from desktop_shop_debit import current_purchase
     live = getattr(order,"_shop_owner",None)
     ticket = getattr(live,"_debit_order",None)
-    if ticket is not None and not current_epoch(live,ticket):
+    if not current_purchase(order,purchase):
         return False
     hand = getattr(ticket,"hand",None)
     if hand is None or hand.route!="bench":
+        order._selected_debit = ticket
         return True
-    if (hand.empty or hand.reader is not order.reader or live.reader is not hand.reader
-            or live.track is not hand.track or live.row.get("commandId")!=ticket.cid
-            or live.state.actions+1!=ticket.actions or image.shape!=(720,1280,3)
-            or any(type(purchase.get(k)) is not type(v) or purchase[k]!=v for k,v in ticket.order.items())):
+    if (hand.empty or hand.reader is not order.reader or live.track is not hand.track
+            or image.shape!=(720,1280,3)):
         return False
     live.guard.check()
     row = source_slot(hand.reader,image,hand.slot,view="shopExpanded")
@@ -118,7 +117,10 @@ def selection(order,purchase,image):
                   and row["screenSlot"]==hand.slot and _unchanged(hand,image))
     live.guard.check()
     hand.last_image = image
-    return hand.empty and current_epoch(live,ticket)
+    if not hand.empty or getattr(live,"_debit_order",None) is not ticket or not current_purchase(order,purchase):
+        return False
+    order._selected_debit = ticket
+    return True
 
 
 def submitted(live,ticket):

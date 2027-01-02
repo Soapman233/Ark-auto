@@ -9,6 +9,7 @@ from time import perf_counter
 
 from desktop_rescan_budget import full_window
 import desktop_shop_debit as debit
+import desktop_shop_level as upgrade
 import desktop_sale_receipt as sale
 import desktop_shop_field
 import desktop_shop_orders as orders
@@ -843,6 +844,7 @@ class ShopRecovery:
             result = dict(result, shopRefresh=dict(sourceCommandId=proof[2], actions=self.state.actions,
                                                   view=_refresh_view(self.observed)))
         value = super()._receipt(result)
+        upgrade.submitted(self, result)
         debit.submitted(self, getattr(self, '_debit_order', None), result)
         sale.submitted(self, result)
         self._shop_withdraw = desktop_shop_field.withdrawn(self, result)
@@ -881,7 +883,10 @@ class ShopRecovery:
         fresh, self._order_refresh = getattr(self,"_order_refresh",None), None
         proof, self._shop_refresh = self._shop_refresh, None
         with sale.observe(self, entry):
-            result = debit.read(self, entry, super().io_read)
+            if getattr(self, "_level_ticket", None) is not None:
+                result = upgrade.read(self, entry, super().io_read)
+            else:
+                result = debit.read(self, entry, super().io_read)
             self._check_shop_rescan(self.observed)
         previous_refresh = _previous_refresh(self)
         if (entry == "Screen.ReadPreparation" and previous_refresh
@@ -1086,7 +1091,12 @@ class ShopRecovery:
 
     def io_level(self):
         desktop_shop_window.dispatch(self, "level")
-        return super().io_level()
+        return upgrade.dispatch(self, super().io_level)
+
+    def io_upgrade(self):
+        if _standard_refresh(self) or getattr(self, "_level_ticket", None) is not None:
+            raise RuntimeError(upgrade.ERROR)
+        return super().io_upgrade()
 
     def io_freeze(self):
         desktop_shop_window.dispatch(self, "freeze")

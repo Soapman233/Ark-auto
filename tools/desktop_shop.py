@@ -238,6 +238,11 @@ def _popup(shop, native, order, frame):
     if (current is None or current.detail.get("position") != position
             or current.detail.get("purchase") != dict(purchase, pendingConfirmation=True)):
         return None
+    if order.reward_kind is None:
+        from desktop_shop_debit import current_purchase
+        if not current_purchase(order,current.detail["purchase"],popup=True):
+            order._shop_blocked = True
+            return None
     order._joint_selection = None
     return current
 
@@ -447,6 +452,9 @@ def _install(shop):
     def guarded_task(tasker, entry, override=None):
         order = joint_order(tasker) if entry == "Shop.Buy" else None
         owner = getattr(getattr(tasker,"screen_recognizers",None),"desktop_wait_owner",None)
+        if owner is not None and entry.startswith("Shop.RequestUpgrade."):
+            from desktop_shop_level import level_task
+            return level_task(owner, task, tasker, entry, override)
         if entry == "Shop.RequestRefresh" and owner is not None:
             from desktop_shop_recovery import refresh_task
             return refresh_task(owner, task, tasker, entry, override)

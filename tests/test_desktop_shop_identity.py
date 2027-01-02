@@ -149,6 +149,23 @@ def replay(prior=False):
             owner=NS(reader=reader,guard=guard,state=NS(mode_id=mode,round=1),
                      gd=catalog.for_mode(mode),
                      prep_deadline=lambda:deadline,start_prep_timer=lambda rnd,at,left:caps.append([rnd,round(left,3)]))
+            if not prior:
+                # This frame test calls buy_slot directly. Supply the same R1
+                # quote to both callbacks, independent of the OCR under test.
+                import desktop_shop_debit as debit
+                if hasattr(debit,"current_purchase"):
+                    card=dict(kind="chess",id="chess_char_1_10_a",price=2,sold=False)
+                    view=dict(match=dict(round=1),self=dict(funds=4,
+                              shop=dict(level=1,slots=[card],rewardPhase=False)))
+                    owner.observed=owner.model_state=view
+                    owner.clock,owner.track=None,NS()
+                    owner.command=dict(name="buy",slot=0)
+                    owner.row=dict(commandId=label,decision="prep",command=owner.command,round=1,state=view)
+                    owner.state=NS(mode_id=mode,round=1,clock_round=1,game=1,actions=0,shop_level=1,
+                                   stage_id="act3autochess_m01",band_id="band_amiya")
+                    binding=debit._Binding(owner.state,reader,owner.track,owner.row,dict(owner.command),None)
+                    owner._debit_order=debit.Pending(debit.quote(view,0),label,debit._turn(owner.state),
+                                                      owner.clock,deadline,view,1,0,binding)
             tasker.screen_recognizers.desktop_wait_owner=owner
             started=perf_counter()
             try:

@@ -65,6 +65,16 @@ def _turn(s):
     return s.game, s.round, s.mode_id, s.stage_id, s.band_id, s.shop_level
 
 
+@dataclass(frozen=True)
+class _Binding:
+    state: object
+    reader: object
+    track: object
+    row: dict
+    command: dict
+    action: int | None
+
+
 @dataclass
 class Pending:
     order: dict
@@ -75,6 +85,7 @@ class Pending:
     observed: dict
     actions: int
     epoch: int
+    binding: _Binding
     invalidated: bool = False
     reward: bool = False
     hand: object = None
@@ -86,6 +97,56 @@ def current_epoch(live, ticket):
     epoch = getattr(live, "_desktop_ready_epoch", 0)
     return (type(epoch) is int and epoch >= 0 and type(getattr(ticket,"epoch",None)) is int
             and epoch == ticket.epoch and getattr(ticket,"invalidated",True) is False)
+
+
+def current_purchase(order, purchase, *, popup=False):
+    """Bind both paid clicks to the decision, including items and merges.
+
+    A matching popup only proves agreement with the selection. Both frames
+    can already differ from the quote that funded the model's decision.
+    """
+    try:
+        return _bound_purchase(order, purchase, popup)
+    except (AttributeError, KeyError, TypeError, ValueError, RuntimeError, OverflowError):
+        return False
+
+
+def _bound_purchase(order, purchase, popup):
+    live = getattr(order, "_shop_owner", None)
+    ticket = getattr(live, "_debit_order", None)
+    selected = getattr(order, "_selected_debit", None)
+    if ticket is None:
+        if selected is not None:
+            return False
+        # The native recognizer also runs standalone. A bound desktop order
+        # may omit its debit ticket only for a genuinely zero-price listing.
+        if live is None:
+            return getattr(order, "_paid_window", None) is None
+        zero = quote(live.observed, _obj(purchase).get("slot"))
+        return bool(zero and zero["price"] == 0 and getattr(order,"expected_price",0) == 0
+                    and _same(_obj(purchase),zero))
+    if (not isinstance(ticket,Pending) or not current_epoch(live,ticket)
+            or selected is not (ticket if popup else None)
+            or not _same(_obj(purchase),ticket.order)):
+        return False
+    binding, state, row = ticket.binding, live.state, live.row
+    current = live.prep_deadline()
+    slot = ticket.order["slot"]
+    return (state is binding.state and live.reader is order.reader is binding.reader
+            and live.track is binding.track and live.clock is ticket.clock
+            and live.observed is ticket.observed and row is binding.row
+            and _turn(state) == ticket.turn and state.clock_round == state.round
+            and all(type(n) is int for n in (state.round,state.clock_round,state.game,state.actions,state.shop_level))
+            and not getattr(state,"reconnecting",False) and state.actions+1 == ticket.actions
+            and _time(current) and _time(ticket.deadline) and perf_counter() < current <= ticket.deadline
+            and isinstance(ticket.cid,str) and ticket.cid and row.get("commandId") == ticket.cid
+            and row.get("decision") == "prep" and "result" not in row
+            and type(row.get("round")) is int and row["round"] == state.round
+            and row.get("command") == live.command == binding.command
+            and binding.command.get("name") in ("buy","g.buy") and binding.command["slot"] == slot
+            and type(live.command["slot"]) is int and type(row["command"]["slot"]) is int
+            and row.get("actionId") == getattr(live,"action",None) == binding.action
+            and all(quote(v,slot) == ticket.order for v in (live.observed,live.model_state,row.get("state"))))
 
 
 def record_reward(live,row,receipt):
@@ -105,6 +166,9 @@ def record_reward(live,row,receipt):
 
 
 def require_clear(live):
+    if getattr(live, "_level_ticket", None) is not None:
+        from desktop_shop_level import ERROR
+        raise RuntimeError(ERROR)
     if getattr(live, "_debit_scan", None) is not None:
         raise RuntimeError(hand.ERROR)
     if getattr(live, "_pending_debit", None) is not None:
@@ -145,8 +209,9 @@ def capture(live):
         if type(epoch) is not int or epoch < 0:
             raise RuntimeError("当前整备记录不完整，未提交交易")
         delivery = hand.plan(live,order)
+        binding = _Binding(live.state,live.reader,live.track,live.row,dict(live.command),getattr(live,"action",None))
         ticket = Pending(order,live.row["commandId"],_turn(live.state),live.clock,
-                         live.prep_deadline(),live.observed,live.state.actions+1,epoch,hand=delivery,
+                         live.prep_deadline(),live.observed,live.state.actions+1,epoch,binding,hand=delivery,
                          style_timer=_style_timer(live,order,delivery))
         if not current_epoch(live,ticket):
             raise RuntimeError("购买准备期间整备已中断，未提交交易")

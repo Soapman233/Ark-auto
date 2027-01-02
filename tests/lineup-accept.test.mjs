@@ -12,13 +12,13 @@ test('本地校验跟随启动器选择的版本，显式指定的回放目录�
   const base=mkdtempSync(join(tmpdir(),'ark-launch-'));
   t.after(()=>rmSync(base,{recursive:true,force:true}));
   const legacy=join(base,'dist','ArkAuto-Joint-win-x64');
-  const active=join(base,'dist','ArkAuto-Joint134-Alliance13-win-x64');
+  const active=join(base,'dist','ArkAuto-Joint135-Alliance13-win-x64');
   mkdirSync(legacy,{recursive:true});
   mkdirSync(active);
   mkdirSync(join(base,'dist','ArkAuto-Joint999-Alliance13-win-x64'));
   const cmd=join(base,'启动卫戍助手.cmd');
   assert.equal(packageRoot(base),legacy);
-  writeFileSync(cmd,'@echo off\r\nset "ARK_DESKTOP=dist\\ArkAuto-Joint134-Alliance13-win-x64.exe"\r\n');
+  writeFileSync(cmd,'@echo off\r\nset "ARK_DESKTOP=dist\\ArkAuto-Joint135-Alliance13-win-x64.exe"\r\n');
   assert.equal(packageRoot(base),active);
   assert.equal(packageRoot(base,legacy),legacy);
   writeFileSync(cmd,'set "ARK_DESKTOP=dist\\..\\unknown.exe"\n');

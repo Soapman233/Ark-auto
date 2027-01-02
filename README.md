@@ -99,9 +99,10 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 > [!WARNING]
 > **Avoid public matchmaking.** Automation can put your account at risk and affect teammates. Supply picks still require manual input.
 
-| Check | Status for the 0.13.4 test build |
+| Check | Status for the 0.13.5 test build |
 | --- | --- |
-| [Sales and reconnects](docs/售后复核与断线恢复-v0.13.4.md) | The client checks the hand again after a conflicting sale and rejects pre-disconnect purchase receipts. The [post-sale model](docs/售后合成与直接部署-153.md) won 1,139 hidden fights in training, one fewer than AlphaArk 0.4.0. Live checks remain at 0/3. |
+| [Shop orders and upgrades](docs/购买报价与升本核对-v0.13.5.md) | The client checks the original price and balance before confirming a purchase. A stale frame after an upgrade can trigger one more read. Live multiplayer checks remain at 0/3. |
+| [Upgrade or merge first](docs/先升本还是先合成-155-156.md) | Across 500 development games, the candidate won 480 hidden fights with a simulated ADB time budget and 479 with the PC budget. AlphaArk won 479. Always upgrading first when eligible won 482. AlphaArk 0.4.0 remains the default. |
 | [Timing after a shop substitution](docs/同价替购计时与中断恢复-v0.13.3.md) | After a verified purchase, the client now uses measured time to budget the next one. Six slow scenarios switched to Ready in offline replay. Live timing remains unverified. |
 | [Card identity after a sale](docs/同名换格与开发对照-v0.13.2.md) | In six offline PC and MuMu cases, the client blocked four repeat sales with uncertain identities and allowed two known copies. In 500 development games the new policy tied a simple bond rule at 472 hidden wins. AlphaArk 0.4.0 remains the default. |
 | [Purchase confirmation and delivery](docs/购买确认和到账核对-v0.13.1.md) | The client withheld confirmation when two columns showed a prompt. Pending delivery checks took precedence over early Ready in all 24 offline scenarios. [Training results](docs/第十回合两步决策-147.md) kept AlphaArk 0.4.0 as the default. |

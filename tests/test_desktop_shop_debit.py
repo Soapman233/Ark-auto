@@ -42,7 +42,7 @@ def match(reader,image,index,*,view):
 class Native(Sink):
     def io_buy(self):
         order = NS(_shop_owner=self,reader=self.reader)
-        if not hand.selection(order,self._debit_order.order if self._debit_order else {},self.before):
+        if not hand.selection(order,debit.quote(self.observed,self.command["slot"]),self.before):
             raise RuntimeError("pre-buy hand")
         self.inputs += 1
         if self.receipt.get("submitted"):
@@ -119,6 +119,80 @@ class DebitTests(unittest.TestCase):
             self.assertIsNone(a._pending_debit)
             self.assertTrue(debit.audit(a.logs,MODE,START+10))
             self.assertFalse(debit.audit(a.logs,MODE,START+2))
+
+    def selection(self, route):
+        a = Session(item=route=="item",price=0 if route=="free" else 3)
+        a.action = a.row["actionId"] = 4
+        a.reader.mode_id_hint = MODE
+        a._debit_order = debit.capture(a)
+        if route not in ("item","free"):
+            # Isolate the input gate. The gain planner has separate roster tests.
+            a._debit_order.hand.route = route
+        purchase = dict(debit.quote(a.observed,0),screenSlot=0 if route=="item" else 1)
+        order = NS(reader=a.reader,_shop_owner=a,reward_kind=None,expected_price=purchase["price"])
+        return a,order,purchase
+
+    def test_every_paid_route_binds_first_click_to_original_quote(self):
+        for route in ("item","bench","merge","queue","uncertain","upgrade"):
+            for field,value in dict(fundsBefore=7,price=2,round=8,shopLevel=4,slot=False,id="other",kind="other").items():
+                a,order,purchase = self.selection(route)
+                with self.subTest(route=route,field=field):
+                    self.assertFalse(hand.selection(order,dict(purchase,**{field:value}),a.before))
+                    self.assertIsNone(getattr(order,"_selected_debit",None))
+                    self.assertFalse(debit.current_purchase(order,purchase,popup=True))
+
+    def test_selection_and_popup_require_the_same_live_ticket(self):
+        for route in ("item","bench","merge"):
+            for popup in (False,True):
+                for change in ("epoch","actions","cid","command","actionId","round","clockRound","game",
+                               "level","deadline","clock","reader","track","row","view","funds","ticket","missing"):
+                    a,order,purchase = self.selection(route)
+                    if popup:
+                        self.assertTrue(hand.selection(order,purchase,a.before))
+                    if change=="epoch": a._desktop_ready_epoch = 1
+                    if change=="actions": a.state.actions += 1
+                    if change=="cid": a.row["commandId"] = "new"
+                    if change=="command": a.command["name"] = "buy"
+                    if change=="actionId": a.action = a.row["actionId"] = 5
+                    if change=="round": a.state.round += 1
+                    if change=="clockRound": a.state.clock_round += 1
+                    if change=="game": a.state.game += 1
+                    if change=="level": a.state.shop_level += 1
+                    if change=="deadline": a.deadline += 1
+                    if change=="clock": a.clock = object()
+                    if change=="reader": a.reader = order.reader = deepcopy(a.reader)
+                    if change=="track": a.track = deepcopy(a.track)
+                    if change=="row": a.row = deepcopy(a.row)
+                    if change=="view": a.observed = deepcopy(a.observed)
+                    if change=="funds": a.model_state["self"]["funds"] -= 1
+                    if change=="missing": a._debit_order = None
+                    if change=="ticket":
+                        if not popup:
+                            continue  # No recognizer is bound until its first successful selection.
+                        a._debit_order = debit.capture(a)
+                    with self.subTest(route=route,popup=popup,change=change):
+                        if popup:
+                            self.assertFalse(debit.current_purchase(order,purchase,popup=True))
+                        else:
+                            self.assertFalse(hand.selection(order,purchase,a.before))
+
+    def test_real_popup_rechecks_ticket_after_card_recognition(self):
+        import desktop_shop
+        for route in ("item","bench","merge","free"):
+            for changed in (False,True):
+                a,order,purchase = self.selection(route)
+                self.assertTrue(hand.selection(order,purchase,a.before))
+                position = {"screenIndex":purchase["screenSlot"]}
+                order._joint_selection = MODE,purchase,position
+                def target(*args,**kw):
+                    if changed:
+                        a.observed["self"]["funds"] -= 1
+                    return NS(detail=dict(purchase=dict(purchase,pendingConfirmation=True),position=position))
+                with self.subTest(route=route,changed=changed),patch.object(desktop_shop,"_joint_target",return_value=True):
+                    result = desktop_shop._popup(None,NS(target=target),order,None)
+                    self.assertEqual(result is None,changed)
+                    self.assertEqual(bool(getattr(order,"_shop_blocked",False)),changed)
+                    self.assertIsNone(desktop_shop._popup(None,NS(target=target),order,None))
 
     def style(self, *, merge=None, original=1, prior=1, sent=True, price=3):
         a = Session(price=price)
