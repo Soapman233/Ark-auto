@@ -15,6 +15,7 @@ _TIER = "pc-blue-tier-II-v1"
 _ZERO = "pc-blue-free-I-v1"
 _FREE = "Desktop.FreeLevelObserved"
 _WAIT, _RECHECK = "Desktop.FreeLevelWait", "Desktop.FreeLevelRecheck"
+_PAID_WAIT = "Desktop.PaidLevelWait"
 
 
 def _flash(frame):
@@ -132,17 +133,28 @@ def _shop(view,turn,*,quote=False,blue=False):
 
 
 def _visible(frame,ticket,confirm):
+    """True to act, False to stop, None for one missing paid preview tier."""
     from harness.screen.read import shop_upgrade_price, shop_reward_phase
     from harness.screen.shop import shop_status
     rnd,level = ticket.expected_round,ticket.turn[5]
     labels = frame.rows("Shop.ConfirmLevelText")
+    # Preserve the original crop and check for an additional PC prompt at
+    # x=474. The level-I task already runs with the expanded crop. The blue
+    # first-frame proof checks it independently in confirmed().
+    if ticket.device=="pc" and ticket.index!=2 and (confirm or not ticket.blue):
+        extended = frame.rows("Shop.ConfirmLevelText",roi=[0,630,540,71])
+        if len(extended)!=len(labels):
+            return False
+    else:
+        extended = labels
     if confirm:
         if len(labels)!=1:
             return False
-        x,y,w,h = labels[0].box
         center = (182+146*ticket.index if ticket.device=="pc" else 63+162*ticket.index)
-        if not (w>0 and h>0 and abs(x+w/2-center)<=42 and 630<=y+h/2<=704):
-            return False
+        for label in (labels[0],extended[0]):
+            x,y,w,h = label.box
+            if not (w>0 and h>0 and abs(x+w/2-center)<=42 and 630<=y+h/2<=704):
+                return False
     else:
         if labels:
             return False
@@ -155,13 +167,30 @@ def _visible(frame,ticket,confirm):
             return False
     # During the preview the tier may already display the destination.
     # Always read the old button's actual cost, never a cached tactic price.
-    if ticket.blue and not confirm:
+    missing = False
+    if confirm and ticket.device=="pc":
+        # Passing a known tier suppresses actual tier recognition. A preview
+        # can show either side of this transaction, never a third tier.
+        hud = shop_status(frame,None)
+        missing = hud is None
+        if missing:
+            if ticket.index==2 or ticket.price<=0 or ticket.paid_retry:
+                return False
+            # This hint authorizes no key. It permits checking only the
+            # current round and wallet before making a new capture.
+            hud = shop_status(frame,level)
+            if hud!=(rnd,level,ticket.funds):
+                return False
+        if (not all(type(v) is int for v in hud)
+                or hud not in ((rnd,level,ticket.funds),(rnd,level+1,ticket.funds))):
+            return False
+    elif ticket.blue and not confirm:
         hud,extra = _blue_hud(frame,level)
         if extra:
             ticket.visual["quoteTierSource"] = _TIER
     else:
         hud = shop_status(frame,level if confirm else None)
-    if hud!=(rnd,level,ticket.funds):
+    if not (confirm and ticket.device=="pc") and hud!=(rnd,level,ticket.funds):
         return False
     price = shop_upgrade_price(frame,level=level)
     if price is None and not confirm and ticket.blue and level==1 and ticket.price==0:
@@ -169,7 +198,13 @@ def _visible(frame,ticket,confirm):
         if free_price(frame) is True:
             ticket.visual["priceSource"] = _ZERO
             return True
-    return type(price) is int and price==ticket.price
+    if type(price) is not int or price!=ticket.price:
+        return False
+    if missing:
+        return None
+    if confirm and ticket.device=="pc":
+        ticket.visual["pcConfirmTier"] = hud[1]
+    return True
 
 
 class Upgrade:
@@ -185,6 +220,7 @@ class Upgrade:
         self.deadline = live.prep_deadline()
         self.blue,self.free = _blue(live),False
         self.waiting = False
+        self.paid_waiting = self.paid_retry = False
         self.visual = dict(beforeTierSource=_TIER) if self.blue and live._pc_level_view[-1] else {}
         self.funds,self.price = _shop(self.observed,self.turn,quote=True,blue=self.blue)
         self.before = dict(round=self.expected_round,level=self.turn[5],funds=self.funds)
@@ -236,9 +272,16 @@ class Upgrade:
                 self.visual["freeRetry"] = True
                 return _HIT
             return None
+        if kind==_PAID_WAIT:
+            if (self.paid_waiting and not self.paid_retry and not self.failed and self.phase==1
+                    and self.device=="pc" and self.price>0 and self.index!=2):
+                self.check()
+                self.paid_waiting,self.paid_retry = False,True
+                return _HIT
+            return None
         retry = self.visual.get("freeRetry") is True
         expected = _RECHECK if retry else (_FIRST if self.phase==0 else _CONFIRM)
-        if self.failed or self.waiting or self.phase>=2 or kind!=expected:
+        if self.failed or self.waiting or self.paid_waiting or self.phase>=2 or kind!=expected:
             self.failed = True
             return None
         self._shop_started = perf_counter()
@@ -283,13 +326,25 @@ class Upgrade:
                 self.phase,self.free = 2,True
                 return _HIT if retry else None
             _check(not retry)
-            _check(_visible(frame,self,confirm))
+            visible = _visible(frame,self,confirm)
+            if visible is None:
+                self.check()
+                _check(confirm and not self.paid_retry and self.price>0 and self.device=="pc"
+                       and min(self._shop_clock[2],live.prep_deadline())-perf_counter()>max(5,self.reserve)+2)
+                self.paid_waiting = True
+                return None
+            _check(visible)
             self.check()
             _check(min(self._shop_clock[2],live.prep_deadline())-perf_counter()>max(5,self.reserve))
             if not confirm:
                 _check(getattr(live,"_level_ticket",None) is None)
                 # Even a native timeout may have sent the first input.
                 live._level_ticket = self
+            elif self.device=="pc":
+                if self.paid_retry:
+                    self.visual["pcConfirmRetry"] = True
+                    self.row["pcConfirmRetry"] = True
+                self.row["pcConfirmTier"] = self.visual["pcConfirmTier"]
             self.phase += 1
             return _HIT
         except Exception:
@@ -348,6 +403,12 @@ def level_task(live,task,tasker,entry,override):
                                       pre_delay=0,post_delay=540,max_hit=1)
                 options[_RECHECK] = dict(**custom(_RECHECK),next=["Shop.Submitted"],
                                          pre_delay=0,post_delay=0,max_hit=1)
+    elif gate.device=="pc" and gate.price>0:
+        # The first preview did not approve a confirmation. Only the original
+        # second node may send it, after a fresh complete check. Never retry G.
+        options[first]["next"] = [second,_PAID_WAIT,_REJECT]
+        options[_PAID_WAIT] = dict(**custom(_PAID_WAIT),next=[second,_REJECT],
+                                   pre_delay=0,post_delay=200,max_hit=1)
     if gate.blue:
         # The custom quote checks both native colors and the PC supplement.
         # Only this task may use the additional visual proof.
@@ -457,7 +518,7 @@ def audit(rows,mode,end,device=None):
         if kind=="shop level recovery":
             return False
         if pending is not None:
-            cid,stage,price,after,blue = pending
+            cid,stage,price,after,blue,preview,retried = pending
             if (is_break(row) or row.get("error") or not _time(t) or not _time(end) or not last<=t<=end
                     or not _same(row,dict(round=after["round"])) or "command" in row or "commandId" in row):
                 return False
@@ -469,6 +530,13 @@ def audit(rows,mode,end,device=None):
             if (row.get("screen")!="preparation" or not _same(result,dict(sourceCommandId=cid,modeId=mode,
                     stageId=stage,price=price)) or not _same(_obj(result.get("after")),after)
                     or result.get("levelSource")!=blue
+                    or result.get("pcConfirmTier")!=preview
+                    or ("pcConfirmRetry" in result)!=retried
+                    or ("pcConfirmRetry" in result and (result["pcConfirmRetry"] is not True
+                        or preview is None or price<=0 or after["level"]<=2))
+                    or ("pcConfirmTier" in result and (device!="pc" or "freeObserved" in result
+                        or type(result["pcConfirmTier"]) is not int
+                        or result["pcConfirmTier"] not in (after["level"]-1,after["level"])))
                     or not _visual_proof(result,blue,price,after)
                     or ("afterSource" in result and (device!="pc" or mode!="mode_multi_abyss"
                                                    or result["afterSource"]!=_BLUE))
@@ -505,5 +573,11 @@ def audit(rows,mode,end,device=None):
             return False
         last = t
         used.add(cid)
-        pending = cid,stage,price,after,blue
+        preview = row.get("pcConfirmTier")
+        if "pcConfirmTier" in row and (device!="pc" or type(preview) is not int or preview not in (level,level+1)):
+            return False
+        retried = "pcConfirmRetry" in row
+        if retried and (row["pcConfirmRetry"] is not True or preview is None or level<2 or price<=0):
+            return False
+        pending = cid,stage,price,after,blue,preview,retried
     return pending is None

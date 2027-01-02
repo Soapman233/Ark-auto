@@ -3,6 +3,8 @@
 Both the grey reward and the blue ordinary skin can say 冻结. This check
 never resolves an existing native phase, a popup, or a purchase receipt.
 """
+from hashlib import sha256
+import json
 from types import SimpleNamespace
 
 from desktop_rack_pc import _blocked, _button
@@ -12,6 +14,39 @@ _MODE = "mode_multi_abyss"
 _CENTERS = {(312, 628), (455, 625), (458, 628), (601, 625), (604, 628),
             (747, 625), (749, 628), (893, 625), (895, 628), (1037, 625), (1041, 628)}
 _VETO = ("Multi.Spectating", "Screen.ReturnToDecision", "Battle.CancelReadyText")
+_WIDE = [0, 630, 540, 71]
+_WIDE_CONFIG = "63a5f1d14bd3d875bc7f088afa4b25576ba732267d080477d25b7f4fd77b995e"
+
+
+def _wide_profile(ctx):
+    """Pin all 24 actual nodes, including the tier-I task's wider confirmation ROI."""
+    found = {}
+
+    def read(key):
+        node = ctx.get_node_data(key)
+        found[key] = {k: node[k] for k in ("enabled", "inverse", "recognition")}
+        return node
+
+    # Follow exactly the same references as the normal PC signature. Neither
+    # the context nor a recognition parameter is changed during the traversal.
+    gate.active(SimpleNamespace(get_node_data=read), pc=True)
+    raw = json.dumps(found, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    if len(found) == 24 and sha256(raw).hexdigest() == _WIDE_CONFIG:
+        return found
+    return None
+
+
+def _free_order(live, order, phase):
+    from desktop_shop_level import Upgrade
+    if (type(order) is not Upgrade or order._shop_owner is not live or order.blue is not True
+            or order.device != "pc" or order.index != 2 or order.turn[5] != 1
+            or type(order.price) is not int or order.price != 0 or type(phase) is not int
+            or phase not in (0, 1) or type(order.phase) is not int or order.phase != phase
+            or getattr(live, "_level_ticket", None) is not (order if phase else None)
+            or getattr(live, "_level_order", None) is not order):
+        return False
+    order.check()
+    return True
 
 
 def _detail_misses(result, cfg):
@@ -42,7 +77,7 @@ def _detail_misses(result, cfg):
         return False
 
 
-def _scope(frame):
+def _scope(frame, live=None):
     """Only a fresh native obstruction on the pinned PC pipeline can supply misses."""
     try:
         from harness.screen.native import Frame
@@ -55,26 +90,47 @@ def _scope(frame):
         job, resource = ctx.get_task_job().job_id, ctx.tasker.resource.hash
         if type(job) is not int or job <= 0 or not resource:
             return None
-        cfg = gate.active(ctx, pc=True)
+        wide = None
+        if frame.roi(gate.C) == _WIDE:
+            order = getattr(live, "_level_order", None)
+            phase = getattr(order, "phase", None)
+            if not _free_order(live, order, phase):
+                return None
+            cfg = _wide_profile(ctx)
+            confirm = frame.results.get(gate.C)
+            if (not cfg or not gate.complete(confirm, gate.C, cfg) or confirm.hit is not False
+                    or gate.C in memo.nested):
+                return None
+            wide = order, phase, confirm
+        else:
+            cfg = gate.active(ctx, pc=True)
         if cfg:
-            return ctx, memo, job, resource, cfg
+            return ctx, memo, job, resource, cfg, wide
     except (ImportError, *gate.ERRORS):
         return None
 
 
-def _clear(frame):
-    scope = _scope(frame)
+def _clear(frame, live=None):
+    scope = _scope(frame, live)
     obstruction = frame.node(gate.O)
     if obstruction.hit is not False or frame.node("Screen.EnemyPanel").hit is not False:
         return False
     if scope:
-        ctx, memo, job, resource, cfg = scope
+        ctx, memo, job, resource, cfg, wide = scope
         if (frame.context is not ctx or frame._ladder_vision is not memo or not memo.matches(frame)
                 or ctx.get_task_job().job_id != job or ctx.tasker.resource.hash != resource
-                or gate.active(ctx, pc=True) != cfg):
+                or (_wide_profile(ctx) if wide else gate.active(ctx, pc=True)) != cfg):
             return False
+        if wide:
+            order, phase, confirm = wide
+            if (not _free_order(live, order, phase) or frame.roi(gate.C) != _WIDE
+                    or frame.results.get(gate.C) is not confirm or gate.C in memo.nested
+                    or not gate.complete(confirm, gate.C, cfg) or confirm.hit is not False):
+                return False
         if (frame.results.get(gate.O) is obstruction and gate.D not in frame.results
                 and gate.D not in memo.nested and _detail_misses(obstruction, cfg)):
+            if wide and gate.children(gate.children(obstruction)[-1])[-1].raw_detail != confirm.raw_detail:
+                return False
             return True
     return frame.node(gate.D).hit is False
 
@@ -138,10 +194,10 @@ def confirmed(live, frame) -> bool:
         from desktop_recovery import _joint_mode
         _joint_mode(frame, _MODE)
         if (any(frame.node(k).hit is not False for k in _VETO)
-                or not _clear(frame) or frame.node("Equip.DragHint").hit is not False):
+                or not _clear(frame, live) or frame.node("Equip.DragHint").hit is not False):
             return False
         # Include the rightmost tier-I PC upgrade at x=474.
-        preview = [0, 630, 540, 71]
+        preview = _WIDE.copy()
         override = {} if frame.roi("Shop.ConfirmLevelText") == preview else dict(roi=preview)
         if frame.node("Shop.ConfirmLevelText", **override).hit is not False:
             return False

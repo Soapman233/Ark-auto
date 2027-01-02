@@ -43,7 +43,7 @@ def configurations(inputs):
     engines = {}
     observed = set()
     for row in inputs:
-        req = dict(row, token="offline", clientVersion="v0.13.8")
+        req = dict(row, token="offline", clientVersion="v0.13.9")
         assert req["mode"] in ("solo", "joint") and req["device"] in ("adb", "pc")
         assert req["start"] in ("attach", "jointBriefing")
         model = alpha.select(req)

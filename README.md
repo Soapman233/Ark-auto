@@ -99,8 +99,10 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 > [!WARNING]
 > **Avoid public matchmaking.** Automation can put your account at risk and affect teammates. Supply picks still require manual input.
 
-| Check | Status for the 0.13.8 test build |
+| Check | Status for the 0.13.9 test build |
 | --- | --- |
+| [PC upgrade confirmation](docs/付费升本与确认重读-v0.13.9.md) | The client checks the tier and looks for a second prompt before confirming. In 47 offline scenarios, 13 completed and 34 stopped as expected. One replay missed the prompt at measured capture speed. Live acceptance remains at 0/3. |
+| [Predicting resale after a withdrawal](docs/撤回核心卡与转售预测-163-164.md) | The model flagged 37 of 47 quick resales with 16 false alarms. The guarded policy made no changes and tied AlphaArk at 479 hidden wins in 500 development games. The model remains offline. |
 | [PC shop and free upgrades](docs/免费升本动画与商店耗时-v0.13.8.md) | A flash over the tier badge triggers one read without another keypress. Four sequences from one recording completed both upgrades. The assistant stopped on all 16 fault cases and on a real-time gap that skipped ahead to tier III. Live acceptance remains at 0/3. |
 | [When the policy tries to sell the same card again](docs/核心卡再次出售-161-162.md) | Across 500 development starts, the guarded model changed nine decisions and tied AlphaArk at 479 hidden wins. Raw predictions gained one hidden win and lost one main win. The new model stays offline. |
 | [Choosing when to sell](docs/逐笔筹款与交还决策-159-160.md) | On 500 development starts, raw predictions changed four games and won one extra hidden fight. The guarded policy kept all original choices, tying AlphaArk at 479 wins. AlphaArk 0.4.0 remains the default. |

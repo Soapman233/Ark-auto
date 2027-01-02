@@ -19,11 +19,50 @@ TRAINING_REPORTS = {
     "assessment161/reoffer/model/report.json": "458c345cc85899519965f935bd9bd8a80aa62014f61b093f26b283cf28bed4a5",
     "assessment162/reoffer/verified.json": "86ae9d418150441f12ea7eaac28f1d213129b3a8322793aaf41bc13258a0d7d9",
 }
+BENCH_REPORTS = {
+    "assessment163/bench/model/report.json": "23a25bca97bd0a71659ecd96aa7b07eb36766e6791039bff4974bfaf32557413",
+    "assessment164/bench/model/report.json": "7ac8ec5c374a82ca5edfc4d1b2f6b9a14a55119594ba09ceaaaf92cc0cabfcf5",
+}
+
+
+def _offline_reports(root,pins):
+    from hashlib import sha256
+    for name,pin in pins.items():
+        raw = (root/name).read_bytes()
+        if sha256(raw).hexdigest()!=pin:
+            raise ValueError("Unverified training report")
+        r = json.loads(raw)
+        if (r["offline"] is not True or r["independent"] is not False or r["verifiedLive"] is not False
+                or r["deployed"] is not False or type(r["deviceInputs"]) is not int or r["deviceInputs"]!=0):
+            raise ValueError("Not a non-deployed simulation")
+        yield r
+
+
+def withdrawal(root):
+    """One model, two disjoint offline populations. Exclude both from release progress."""
+    try:
+        training,dev = _offline_reports(root,BENCH_REPORTS)
+        if (training["trainingOnly"] is not True or dev["trainingOnly"] is not False
+                or dev["development"] is not True or training["model"]!=dev["model"]):
+            raise ValueError("Mixed withdrawal phases")
+        def summary(r,n):
+            d,score = r["results"],r["metrics"]["rapid"]
+            if (r["openings"]!=n or r["primary"]!="pc" or r["eligible"]!=score["n"]
+                    or not 0<r["eligible"]<=r["opportunities"]<=n
+                    or not 0<=score["truePositive"]<=min(score["positive"],score["predicted"])
+                    or max(score["positive"],score["predicted"])>score["n"]
+                    or any(x["total"]!=n or x["compared"]!=r["eligible"] or not 0<=x["hcl"]<=n
+                           or not 0<=x["change"]<=x["compared"] for x in d.values())):
+                raise ValueError("Wrong withdrawal denominator")
+            return dict(openings=n,eligible=r["eligible"],rapid=score,alpha=d["original"]["hcl"],
+                        forced=d["bench"]["hcl"],guarded=d["pc"]["hcl"],changed=d["pc"]["change"])
+        return dict(checked=True,deployed=False,holdout=summary(training,1200),development=summary(dev,500))
+    except (OSError,ValueError,TypeError,KeyError,AttributeError):
+        return dict(checked=False,deployed=False)
 
 
 def specialized(root):
     """Read only the registered offline reports. They never count toward either release test."""
-    from hashlib import sha256
     def summary(report,n):
         totals = report["results"]
         def wins(key):
@@ -35,17 +74,7 @@ def specialized(root):
         return dict(openings=n,alpha=wins("original"),guarded=wins("pc"),raw=wins("raw"),
                     changed=totals["pc"]["change"])
     try:
-        reports = []
-        for name,pin in TRAINING_REPORTS.items():
-            raw = (root/name).read_bytes()
-            if sha256(raw).hexdigest()!=pin:
-                raise ValueError("Unverified training report")
-            r = json.loads(raw)
-            if (r["offline"] is not True or r["independent"] is not False or r["verifiedLive"] is not False
-                    or r["deployed"] is not False or type(r["deviceInputs"]) is not int or r["deviceInputs"]!=0):
-                raise ValueError("Not a non-deployed simulation")
-            reports.append(r)
-        training,dev = reports
+        training,dev = _offline_reports(root,TRAINING_REPORTS)
         if (training["trainingOnly"] is not True or training["openings"]!=1200
                 or training["opportunities"]!=500 or dev["development"] is not True
                 or dev["trainingOnly"] is not False or dev["promotion"] is not False):
@@ -279,6 +308,7 @@ if __name__=="__main__":
         import ark_decision_progress as decision
         data["dualReview"]=decision.combined(ROOT/"runs/desktop/assessment135",data["locations"])
         data["reoffer"]=specialized(ROOT/"runs/desktop")
+        data["withdrawal"]=withdrawal(ROOT/"runs/desktop")
     if args.json:
         print(json.dumps(data,indent=2,ensure_ascii=False))
     else:
@@ -315,6 +345,17 @@ if __name__=="__main__":
                       f'共 {dev["guarded"]} 胜。未部署，单独统计。')
             else:
                 print("未核实第 161 和 162 批保卡专项离线报告。")
+            if data["withdrawal"]["checked"]:
+                train,dev = (data["withdrawal"][k] for k in ("holdout","development"))
+                risk = dev["rapid"]
+                print(f'撤回核心卡专项已完成，训练 {train["eligible"]} 对，开发 {dev["eligible"]} 对，'
+                      f'开发集两步内转售识别 {risk["truePositive"]}/{risk["positive"]}，'
+                      f'误报 {risk["predicted"]-risk["truePositive"]} 次。')
+                print(f'同一批 {dev["openings"]} 局开发对照，隐藏战原版 {dev["alpha"]} 胜，'
+                      f'全部撤回 {dev["forced"]} 胜，保护策略改选 {dev["changed"]} 局、'
+                      f'共 {dev["guarded"]} 胜。未部署，不计入独立复赛。')
+            else:
+                print("未核实第 163 和 164 批撤回核心卡专项离线报告。")
             decision.display(data["dualReview"])
         print("项目内停止标记", *data["markers"])
         print("仅检查本机记录。无设备操作，公开匹配仍暂停。")

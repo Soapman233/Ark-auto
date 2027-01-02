@@ -83,6 +83,31 @@ class Proof(unittest.TestCase):
         b["result"]["afterTierSource"] = tier
         self.assertFalse(audit([a,b],MODE,4,"pc"))
 
+    def test_pc_preview_is_bound_to_this_tier_and_order(self):
+        a,b = sequence()
+        a["pcConfirmTier"] = 5
+        a["pcConfirmRetry"] = True
+        b["result"].update(pcConfirmTier=5,pcConfirmRetry=True)
+        self.assertTrue(audit([a,b],MODE,4,"pc"))
+        self.assertFalse(audit([a,b],MODE,4,"adb"))
+        for wrong in (dict(pcConfirmTier=4),dict(pcConfirmTier=True),dict(pcConfirmRetry=1),
+                      dict(pcConfirmRetry=False),dict(freeObserved=True)):
+            end = deepcopy(b)
+            end["result"].update(wrong)
+            self.assertFalse(audit([a,end],MODE,4,"pc"))
+        for row in (0,1):
+            start,end = deepcopy([a,b])
+            del (start if row==0 else end["result"])["pcConfirmTier"]
+            self.assertFalse(audit([start,end],MODE,4,"pc"))
+            start,end = deepcopy([a,b])
+            del (start if row==0 else end["result"])["pcConfirmRetry"]
+            self.assertFalse(audit([start,end],MODE,4,"pc"))
+        self.assertFalse(audit([dict(a,pcConfirmRetry=1),b],MODE,4,"pc"))
+        del a["pcConfirmRetry"],b["result"]["pcConfirmRetry"]
+        self.assertTrue(audit([a,b],MODE,4,"pc"))
+        a["pcConfirmTier"] = b["result"]["pcConfirmTier"] = 2
+        self.assertFalse(audit([a,b],MODE,4,"pc"))
+
     def test_proof_is_unique_and_ordered(self):
         a,b = sequence()
         for rows in ([a],[b],[b,a],[a,b,b],[a,b,a,b],[a,a,b],

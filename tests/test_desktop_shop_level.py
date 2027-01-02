@@ -39,6 +39,7 @@ class Frame:
 
     def __init__(self, tier, price, center=None):
         self.status = (7, tier, 10)
+        self.priced_tier = tier
         self.price, self.reward = price, False
         self.confirm = [] if center is None else [NS(box=(center-20, 650, 40, 22))]
         self.seconds = "42" if center is None else "41"
@@ -48,6 +49,8 @@ class Frame:
         if key == "Screen.Mode":
             return [NS(text=self.title, score=.99)]
         assert key == "Shop.ConfirmLevelText"
+        if kw.get("roi")==[0,630,540,71]:
+            return getattr(self,"extended",self.confirm)
         return self.confirm
 
     def text(self, key, *, min_score):
@@ -86,6 +89,16 @@ class Native:
         for node, frame in ((quote, self.first), (confirm, self.confirm)):
             if not check(node, frame):
                 if node==confirm and observed and check(observed[0],frame):
+                    if observed[0]==level._PAID_WAIT:
+                        wait = options[observed[0]]
+                        assert "action" not in wait and wait["max_hit"]==1
+                        assert wait["next"]==[confirm,reject] and wait["post_delay"]==200
+                        self.waited()
+                        if check(confirm,self.next_frame):
+                            self.approved.append(confirm)
+                        else:
+                            assert check(reject,self.next_frame)
+                        return
                     self.assert_no_input = "action" not in options[observed[0]]
                     assert options[observed[0]]["next"] == ["Shop.Submitted"]
                     return
@@ -169,7 +182,7 @@ class ShopLevelTests(unittest.TestCase):
         modules = {
             "harness.core.modes": NS(MODE_BY_LABEL={"终极模拟":MODE}),
             "harness.screen.read": NS(upgrade_index=button, shop_reward_phase=lambda f: f.reward,
-                                      shop_upgrade_price=lambda f, level: f.price if level == f.status[1] else None),
+                                      shop_upgrade_price=lambda f, level: f.price if level == f.priced_tier else None),
             "harness.screen.native": NS(Frame=lambda context, image: image),
             "harness.screen.session": NS(task_recognition=recognition),
             "harness.screen.shop": NS(shop_status=lambda f, hint: f.status),
@@ -362,6 +375,70 @@ class ShopLevelTests(unittest.TestCase):
                 s.io_level()
             self.assertEqual(len(s.approved),1)
 
+    def test_paid_confirmation_reads_the_actual_tier_and_both_prompt_regions(self):
+        for target in (2,3,1,4,True):
+            s = Session("pc",2,8)
+            s.confirm.status = (7,target,10)
+            if target in (2,3):
+                s.io_level()
+                s.io_read(PREP)
+                self.assertEqual(s.logs[0]["result"]["pcConfirmTier"],target)
+                self.assertEqual(s.row["pcConfirmTier"],target)
+                self.assertEqual(len(s.approved),2)
+            else:
+                with self.assertRaises(RuntimeError):
+                    s.io_level()
+                self.assertEqual(len(s.approved),1)
+        right = NS(box=(454,650,40,22))
+        for image in ("first","confirm"):
+            for preserve in (True,False):
+                s = Session("pc",2,8)
+                frame = getattr(s,image)
+                frame.extended = (frame.confirm if preserve else [])+[right]
+                with self.assertRaises(RuntimeError):
+                    s.io_level()
+                self.assertEqual(len(s.approved),int(image=="confirm"))
+                self.assertFalse(s.logs)
+
+    def test_paid_preview_retry_requires_fresh_tier_owner_and_budget(self):
+        def status(frame,hint):
+            r,t,g = frame.status
+            return None if t is None and hint is None else (r,hint if hint is not None else t,g)
+        def sample():
+            s = Session("pc",2,8)
+            s.next_frame = deepcopy(s.confirm)
+            s.next_frame.status = (7,3,10)
+            s.confirm.status = (7,None,10)
+            s.waited = lambda:None
+            return s
+        with patch.object(sys.modules["harness.screen.shop"],"shop_status",side_effect=status):
+            s = sample()
+            s.io_level()
+            self.assertEqual(len(s.approved),2)
+            self.assertFalse(s.logs)
+            s.io_read(PREP)
+            self.assertIs(s.logs[0]["result"]["pcConfirmRetry"],True)
+            self.assertIs(s.row["pcConfirmRetry"],True)
+            self.assertEqual(s.logs[0]["result"]["pcConfirmTier"],3)
+            for change in (lambda s:setattr(s.confirm,"status",(7,5,10)),
+                           lambda s:setattr(s.confirm,"seconds","13"),
+                           lambda s:setattr(s.confirm,"price",7),
+                           lambda s:setattr(s.confirm,"status",(7,None,8)),
+                           lambda s:setattr(s,"next_frame",s.confirm),
+                           lambda s:setattr(s.next_frame,"status",(7,5,10)),
+                           lambda s:setattr(s.next_frame,"status",(7,3,9)),
+                           lambda s:setattr(s.next_frame,"price",7),
+                           lambda s:setattr(s.next_frame,"seconds","42"),
+                           lambda s:setattr(s.next_frame,"seconds","9"),
+                           lambda s:setattr(s.next_frame,"confirm",[]),
+                           lambda s:setattr(s,"waited",lambda:setattr(s,"_desktop_ready_epoch",1))):
+                s = sample()
+                change(s)
+                with self.assertRaises(RuntimeError):
+                    s.io_level()
+                self.assertEqual(len(s.approved),1)
+                self.assertFalse(s.logs)
+
     def test_bad_quote_rejected_before_input(self):
         for device in DEVICES:
             for change in (lambda s: s.observed.update(unread=["self.shop.upgradePrice"]),
@@ -382,7 +459,10 @@ class ShopLevelTests(unittest.TestCase):
     def test_native_frames_must_match_the_order_and_clock(self):
         for device in DEVICES:
             for step in ("first", "confirm"):
-                cases = [dict(status=(8,4,10)), dict(status=(7,4,9)), dict(status=(7,5,10)),
+                # PC confirmation may already show V for the IV -> V order.
+                wrong = 6 if device=="pc" and step=="confirm" else 5
+                cases = [dict(status=(8,4,10)), dict(status=(7,4,9)), dict(status=(7,wrong,10)),
+                         dict(priced_tier=5),
                          dict(price=2), dict(title="独立模拟"), dict(seconds="12"),
                          dict(seconds="?"), dict(shape=(720,1280,4))]
                 if step == "first":

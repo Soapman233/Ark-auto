@@ -21,6 +21,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[第 163 至 164 批 · 撤回核心卡与转售预测](docs/撤回核心卡与转售预测-163-164.md) · [付费升本确认](docs/付费升本与确认重读-v0.13.9.md) · [四席对照](tools/ark_bench_trial.py) · [回执检查](tools/ark_bench_audit.py) · [概率模型](tools/ark_bench_policy.py) · [训练与开发计分](tools/ark_bench_experiment.py)
+
 [第 161 至 162 批 · 核心卡再次出售](docs/核心卡再次出售-161-162.md) · [免费升本动画与商店耗时](docs/免费升本动画与商店耗时-v0.13.8.md) · [四席采集](tools/ark_reoffer_collect.py) · [逐笔复核](tools/ark_reoffer_audit.py) · [分组训练](tools/ark_reoffer_experiment.py) · [开发复测](tools/ark_reoffer_trial.py)
 
 [第 159 至 160 批 · 逐笔筹款与交还决策](docs/逐笔筹款与交还决策-159-160.md) · [PC 价签和连续升本](docs/PC零价与连续升本-v0.13.7.md) · [单步训练](tools/ark_prefix_experiment.py) · [开发组预测](tools/ark_prefix_trial.py) · [整局复核](tools/ark_prefix_review.py)

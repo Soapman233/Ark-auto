@@ -325,6 +325,68 @@ class PcShopReuseTests(unittest.TestCase):
                 self.assertEqual(self.calls[-1], "Screen.EnemyPanel")
                 setattr(obj, name, old)
 
+    def wide(self, step=1):
+        f = self.frame
+        f.rois[self.g.C] = [0, 630, 540, 71]
+        f.results.clear()
+        self.calls.clear()
+        self.cfg, self.result = obstruction_fixture()
+        f.results[self.g.C] = deepcopy(self.g.children(self.g.children(self.result)[-1])[-1])
+        with patch.dict(sys.modules, {"harness.screen.read":NS(upgrade_index=lambda tier:2)}):
+            s = upgrade(posted=False)
+        for view in (s.observed, s.model_state, s.row["state"]):
+            view["self"]["shop"]["rewardPhase"] = None
+        s._pc_level_view = (s.observed, s.reader, s.state.actions, 0, (7, 1, 7),
+                            deepcopy(s.observed["self"]["shop"]), False)
+        s._level_order.blue = True
+        s._level_order.phase = step
+        if step == 0:
+            s._level_ticket = None
+        return s
+
+    def test_wide_quote_and_first_observation_require_an_actual_free_order(self):
+        with patch.object(phase, "_wide_profile", side_effect=lambda ctx:self.cfg):
+            for step in (0, 1):
+                s = self.wide(step)
+                self.assertTrue(phase._clear(self.frame, s))
+                self.assertNotIn(self.g.D, self.calls)
+            for change in (lambda s:setattr(s, "_level_order", None),
+                           lambda s:setattr(s, "_level_ticket", None),
+                           lambda s:setattr(s._level_order, "blue", False),
+                           lambda s:setattr(s._level_order, "price", 1),
+                           lambda s:setattr(s._level_order, "phase", 3),
+                           lambda s:setattr(s._level_order, "index", 0),
+                           lambda s:self.frame.results.pop(self.g.C),
+                           lambda s:self.frame.results[self.g.C].raw_detail.pop("filtered")):
+                s = self.wide()
+                change(s)
+                self.assertFalse(phase._clear(self.frame, s))
+                self.assertEqual(self.calls[-1], self.g.D)
+
+    def test_wide_unpinned_resources_fall_back_and_drift_rejects(self):
+        s = self.wide()
+        with patch.object(phase, "_wide_profile", return_value=None):
+            self.assertFalse(phase._clear(self.frame, s))
+            self.assertEqual(self.calls[-1], self.g.D)
+        s = self.wide()
+        self.details = False
+        with patch.object(phase, "_wide_profile", side_effect=[self.cfg, None]):
+            self.assertFalse(phase._clear(self.frame, s))
+            self.assertNotIn(self.g.D, self.calls)
+
+    def test_wide_change_or_disagreeing_negative_ocr_blocks(self):
+        self.details = False
+        with patch.object(phase, "_wide_profile", side_effect=lambda ctx:self.cfg):
+            for change in (lambda:setattr(s, "_level_order", None),
+                           lambda:setattr(s._level_order, "phase", 2),
+                           lambda:setattr(self.frame, "rois", {self.g.C:[0,630,443,71]}),
+                           lambda:self.frame.results.update({self.g.C:deepcopy(self.frame.results[self.g.C])}),
+                           lambda:self.frame.results[self.g.C].raw_detail.update(all=[dict(text="其它", score=.8)])):
+                s = self.wide()
+                self.on_enemy = change
+                self.assertFalse(phase._clear(self.frame, s))
+                self.assertNotIn(self.g.D, self.calls)
+
 
 if __name__ == "__main__":
     unittest.main()
