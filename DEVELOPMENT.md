@@ -4,6 +4,12 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[第 141 批 · 本人单移收益与风险复核](docs/本人单移收益与风险复核-141.md) · [本人分支](tools/ark_move.rs) · [三分类模型](tools/ark_move_policy.py) · [整局开发复核](tools/ark_move_experiment.py) · [新增开局](tools/ark_move_growth.py) · [隔离检查](tools/ark_growth_audit.py)<!-- runs/desktop/assessment141/README.md -->
+
+[第 140 批 · 本人原阵与召唤物重建](docs/本人原阵与召唤物重建-140.md) · [本人进程](tools/ark_personal.rs) · [输入和等价性检查](tools/ark_personal.py)<!-- runs/desktop/assessment140/README.md -->
+
+[第 139 批 · 独立复赛结果](docs/四人终极模拟独立复赛-135.md) · [配对计分](tools/ark_scout_score.py) · [双重复核](tools/ark_decision_progress.py)<!-- runs/desktop/assessment139/README.md -->
+
 [第 138 批 · 桌面换位与全程预算](docs/桌面换位与全程预算-138.md) · [持有区与路径检查](tools/ark_route_cost.py) · [左侧和右侧复算](tools/ark_route_experiment.py) · [桌面关联对照](tools/ark_route_projection.py)<!-- runs/desktop/assessment138/README.md -->
 
 [第 137 批 · 保阵与召唤物](docs/保阵与召唤物-v0.13.0.md) · [保阵检查](tools/desktop_end_guard.py) · [整局复核](tools/desktop_joint_audit.py) · [异常回放](tests/test_desktop_retained_summons.py) · [原生日志](tests/test_desktop_retained_native.py)<!-- runs/desktop/assessment137/README.md -->

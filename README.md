@@ -139,7 +139,8 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 | [PC timer checks](docs/PC联合地图与同帧核对-v0.10.0.md) | The fallback read 206 of 222 unobstructed blue timers in the same regression set, up from 119. All 206 matched the labels. It abstained on 70 obstructed frames. |
 | [15 lineup policies](docs/核心卡探索与复赛.md) | Across two Rust training runs with 160 paired openings, PPO won 159 main battles and cleared 145 hidden bosses. AlphaArk 0.4.0 won 157 and cleared 147. The client keeps AlphaArk. |
 | [Training study](docs/AlphaArk训练与追赶实验.md) | The second candidate cleared 125 of 128 simulated hidden bosses. The original cleared 124 without teammate snapshots and 122 with them. The differences remain inconclusive. One placement fallback failed the acceptance check. |
-| [Live multiplayer](RELEASING.md) | **0 of 3** consecutive runs verified. Each run must go from round one to results without intervention and pass human review. All three must use the same build, device type, and mode. |
+| [Independent trial](docs/四人终极模拟独立复赛-135.md) | Across 4,100 paired games, the learned final-round move cleared 3,922 hidden bosses versus 3,912 for full AlphaArk 0.4.0. The 95% interval for the improvement includes zero. One layout fell back. The candidate remains offline. |
+| [Live multiplayer](RELEASING.md) | **0 of 3** consecutive runs verified. Each run must go from round one to results without intervention and pass human review. All three must use the same build, device type, mode and independently validated policy. |
 
 If a log says a click was sent but the result is unknown, return to your own board and check your status before clicking again.
 

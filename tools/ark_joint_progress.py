@@ -226,6 +226,8 @@ def collect():
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json",action="store_true")
+    parser.add_argument("--with-decision",action="store_true",
+                        help="Also check the sealed independent trial and require matching live policy evidence.")
     parser.add_argument("--require-review", action="store_true",
                         help="Exit 1 unless the verified single-file build qualifies for manual review.")
     args=parser.parse_args()
@@ -234,6 +236,9 @@ if __name__=="__main__":
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print(f"本地构建或验收记录不完整，无法复核（{type(exc).__name__}）。", file=sys.stderr)
         raise SystemExit(2)
+    if args.with_decision:
+        import ark_decision_progress as decision
+        data["dualReview"]=decision.combined(ROOT/"runs/desktop/assessment135",data["locations"])
     if args.json:
         print(json.dumps(data,indent=2,ensure_ascii=False))
     else:
@@ -259,7 +264,11 @@ if __name__=="__main__":
                           f'覆盖 {timing["prepMeasuredRounds"]}/{timing["rounds"]} 回合。')
             if r["reviewCandidate"]:
                 print("等待人工复核原始记录。", *r["lastSessions"])
+        if args.with_decision:
+            decision.display(data["dualReview"])
         print("项目内停止标记", *data["markers"])
         print("仅检查本机记录。无设备操作，公开匹配仍暂停。")
-    if args.require_review and not data["locations"].get("singleFile",{}).get("reviewCandidate"):
+    if args.with_decision and not data["dualReview"]["independent"]["checked"]:
+        raise SystemExit(2)
+    if args.require_review and not data.get("dualReview",data["locations"].get("singleFile",{})).get("reviewCandidate"):
         raise SystemExit(1)
