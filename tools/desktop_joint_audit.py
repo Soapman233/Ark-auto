@@ -3457,7 +3457,7 @@ def audit_session(directory, *, seen_commands=None, seen_runs=None):
             errors.add("couponReceipt")
     if joint and release >= (0, 13, 5):
         from desktop_shop_level import audit as level_audit
-        if not level_audit(rows, mode_id, end_t):
+        if not level_audit(rows, mode_id, end_t, device if release >= (0,13,6) else None):
             errors.add("shopLevel")
     if joint and release >= (0, 10, 4):
         from desktop_shop_debit import audit

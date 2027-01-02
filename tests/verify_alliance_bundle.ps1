@@ -2,7 +2,7 @@
 param([switch]$KeepExtraction)
 $ErrorActionPreference="Stop"
 $root=(Resolve-Path "$PSScriptRoot/..").Path
-$name='ArkAuto-Joint135-Alliance13-win-x64'
+$name='ArkAuto-Joint136-Alliance13-win-x64'
 $exe="$root/dist/$name.exe"
 if ($name -notmatch '^ArkAuto-Joint([0-9]+)-Alliance13-win-x64$') { throw 'Invalid joint bundle name' }
 # Keep the verifier in sync with ark_joint_progress.collect even when a training batch has a different ID.
@@ -63,8 +63,8 @@ try {
         $modules.Name -notcontains 'desktop_final_guard.py' -or
         $modules.Name -notcontains 'desktop_reverse.py' -or
         $modules.Name -notcontains 'desktop_tactic_clock.py' -or
-        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.13.5') {throw 'Wrong build or missing recovery module'}
-    foreach ($module in 'control','capacity_notice','end_guard','shop_orders','shop_debit','shop_level','shop_hand','shop_elite','shop_gear','shop_cascade','rack_layout','rack_pc','rack_receipt','beacon','equipment_reward','coupon','equipment_detail','supply_capture','supply_review','supply_scene','shop_gate','shop_window','shop_field','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
+        (Get-Item "$dir/ArkAuto.exe").VersionInfo.ProductVersion -ne '0.13.6') {throw 'Wrong build or missing recovery module'}
+    foreach ($module in 'control','capacity_notice','end_guard','shop_orders','shop_debit','shop_level','pc_shop_phase','shop_hand','shop_elite','shop_gear','shop_cascade','rack_layout','rack_pc','rack_receipt','beacon','equipment_reward','coupon','equipment_detail','supply_capture','supply_review','supply_scene','shop_gate','shop_window','shop_field','supply','supply_view','supply_confirm','supply_clock','supply_audit','supply_native','supply_rack',
                         'pc_settle','pc_timer','pc_clock','pc_stage','pc_continuity','round_read','ready_dispatch','ready_failure','tactic_dispatch','round_order','obstruction','task_stop','replacement','spectator','policy_receipt','stop_channel','sale_guard',
                         'mumu_supply_view','mumu_supply_policy','phase_watch') {
         if ($modules.Name -notcontains "desktop_$module.py") {throw "Missing desktop_$module.py"}
@@ -107,7 +107,7 @@ try {
         'supply_model','supply_model --policy','supply_clock','supply_audit','supply_native',
         'supply_rack','supply_rack --replay','supply','supply --replay','supply_route','supply_route --replay',
         'shop_window','shop_window --native','shop_folded','shop_folded --native','core_carry','shop_field',
-        'capacity_notice','end_guard','retained_summons','retained_native','shop_orders','shop_debit','shop_level','shop_level_log','shop_hand','shop_elite','shop_gear','shop_cascade','rack_layout','equipment_reward','coupon','equipment_detail','shop_identity','shop_identity --frames',
+        'capacity_notice','end_guard','retained_summons','retained_native','shop_orders','shop_debit','shop_level','pc_shop_phase','shop_level_log','shop_hand','shop_elite','shop_gear','shop_cascade','rack_layout','equipment_reward','coupon','equipment_detail','shop_identity','shop_identity --frames',
         'prep_evidence','prep_link','prep_link --shop','prep_link --frames','draft_round','draft_round --record',
         'tactic_clock','tactic_dispatch','draft --timing','scan56','scan56 --frames','reward_chain','reward_chain --record','reverse',
         'reward57','reward57 --record','clock57','clock57 --record','core57','core57 --record','skillful_pair',

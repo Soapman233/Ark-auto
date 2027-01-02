@@ -886,7 +886,8 @@ class ShopRecovery:
             if getattr(self, "_level_ticket", None) is not None:
                 result = upgrade.read(self, entry, super().io_read)
             else:
-                result = debit.read(self, entry, super().io_read)
+                native = super().io_read
+                result = debit.read(self, entry, lambda key: upgrade.observe(self,key,native))
             self._check_shop_rescan(self.observed)
         previous_refresh = _previous_refresh(self)
         if (entry == "Screen.ReadPreparation" and previous_refresh

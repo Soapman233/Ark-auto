@@ -78,13 +78,17 @@ class Native:
         self.options = options
         first = options[f"Shop.UpgradeKnown.{self.index}"]
         quote = first["all_of"][-1]
-        confirm, reject = first["next"]
+        confirm, *observed, reject = first["next"]
         def check(node, frame):
             arg = NS(custom_recognition_param=json.dumps(options[node]["custom_recognition_param"]),
                      image=frame)
             return tasker.gate.analyze(None, arg)
         for node, frame in ((quote, self.first), (confirm, self.confirm)):
             if not check(node, frame):
+                if node==confirm and observed and check(observed[0],frame):
+                    self.assert_no_input = "action" not in options[observed[0]]
+                    assert options[observed[0]]["next"] == ["Shop.Submitted"]
+                    return
                 assert options[reject]["action"] == "StopTask" and check(reject, frame)
                 return
             self.approved.append(node)
@@ -184,6 +188,62 @@ class ShopLevelTests(unittest.TestCase):
                     self.assertEqual(proof["sourceCommandId"], s.row["commandId"])
                     if tier == 1 and device == "pc":
                         self.assertEqual(s.options["Shop.ConfirmLevelText"]["roi"], [0,630,540,71])
+
+    def test_free_tier_two_does_not_confirm_a_second_time(self):
+        s = Session("pc",1,0)
+        s.confirm = Frame(2,8)
+        s.io_level()
+        self.assertEqual(len(s.approved),1)
+        self.assertTrue(s.assert_no_input)
+        self.assertEqual(s.logs,[])
+        s.io_read(PREP)
+        self.assertTrue(s.logs[0]["result"]["freeObserved"])
+        for device,tier,price,hud in (("pc",1,0,(7,2,9)),("pc",1,0,(7,3,10)),("pc",1,0,(6,2,10)),
+                                      ("adb",1,0,(7,2,10)),("pc",1,2,(7,2,8)),("pc",2,0,(7,3,10))):
+            s = Session(device,tier,price)
+            s.confirm = Frame(hud[1],8)
+            s.confirm.status = hud
+            with self.assertRaises(RuntimeError):
+                s.io_level()
+            self.assertEqual(len(s.approved),1)
+            self.assertFalse(s.logs)
+
+    def test_blue_quote_and_post_read_bound_to_own_observation(self):
+        def sample():
+            s = Session("pc")
+            for state in (s.observed,s.model_state,s.row["state"],s.frames[0]):
+                state["self"]["shop"]["rewardPhase"] = None
+            s.first.reward = None
+            def read_shop(frame,shop):
+                return True
+            s.reader.read_shop = read_shop
+            def before(entry):
+                s.reader.read_shop(s.first,s.observed["self"]["shop"])
+            level.observe(s,PREP,before)
+            self.assertIs(s.reader.read_shop,read_shop)
+            return s
+        with patch("desktop_pc_shop_phase.confirmed",return_value=True):
+            s = sample()
+            s.io_level()
+            self.assertEqual(len(s.approved),2)
+            def after():
+                frame = Frame(5,5)
+                frame.status = (7,5,7)
+                s.reader.read_shop(frame,s.observed["self"]["shop"])
+            s.after_read = after
+            s.io_read(PREP)
+            proof = s.logs[0]["result"]
+            self.assertEqual(proof["levelSource"],"pc-blue-level-v1")
+            self.assertEqual(proof["afterSource"],proof["levelSource"])
+            for change in (lambda s:setattr(s,"observed",deepcopy(s.observed)),
+                           lambda s:setattr(s,"_desktop_ready_epoch",1),
+                           lambda s:s.observed["self"]["shop"]["slots"].clear(),
+                           lambda s:setattr(s.state,"actions",3)):
+                s = sample()
+                change(s)
+                with self.assertRaises(RuntimeError):
+                    s.io_level()
+                self.assertFalse(s.approved)
 
     def test_bad_quote_rejected_before_input(self):
         for device in DEVICES:

@@ -31,6 +31,24 @@ class Proof(unittest.TestCase):
         self.assertTrue(audit(sequence(0),MODE,4))
         self.assertTrue(audit([],MODE,4))
 
+    def test_pc_proof_has_to_match_the_source(self):
+        a,b = sequence()
+        a["state"]["self"]["shop"]["rewardPhase"] = None
+        a["levelSource"] = "pc-blue-level-v1"
+        self.assertFalse(audit([a,b],MODE,4,"pc"))
+        b["result"]["levelSource"] = b["result"]["afterSource"] = a["levelSource"]
+        self.assertTrue(audit([a,b],MODE,4,"pc"))
+        self.assertFalse(audit([a,b],MODE,4,"adb"))
+        self.assertFalse(audit([a,b],MODE,4))
+        b["result"]["freeObserved"] = True
+        self.assertFalse(audit([a,b],MODE,4,"pc"))
+        a,b = sequence(0)
+        a["state"]["self"]["shop"]["level"] = a["result"]["before"]["level"] = 1
+        a["result"]["after"]["level"] = b["result"]["after"]["level"] = 2
+        b["result"]["freeObserved"] = True
+        self.assertTrue(audit([a,b],MODE,4,"pc"))
+        self.assertFalse(audit([a,b],MODE,4,"adb"))
+
     def test_proof_is_unique_and_ordered(self):
         a,b = sequence()
         for rows in ([a],[b],[b,a],[a,b,b],[a,b,a,b],[a,a,b],

@@ -21,6 +21,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[第 157 至 158 批 · 升本筹款与合成](docs/升本筹款与合成-157-158.md) · [PC 商店与免费升本](docs/深蓝商店与免费升本-v0.13.6.md) · [离线引擎](tools/ark_fund.rs) · [训练](tools/ark_fund_experiment.py) · [开发对照](tools/ark_fund_trial.py) · [整局复核](tools/ark_fund_review.py)
+
 [第 154 至 156 批 · 升本与合成顺序](docs/先升本还是先合成-155-156.md) · [购买和升本核对](docs/购买报价与升本核对-v0.13.5.md) · [训练](tools/ark_level_experiment.py) · [开发对照](tools/ark_level_trial.py) · [整局复核](tools/ark_level_review.py) · [时限和识别分数](tools/ark_level_stress.py)
 
 [第 153 批 · 售后合成与直接部署](docs/售后合成与直接部署-153.md) · [售后复核与断线恢复](docs/售后复核与断线恢复-v0.13.4.md) · [选点](tools/ark_merge_point.py) · [四席对照](tools/ark_merge_collect.py) · [合成复核](tools/ark_merge_audit.py) · [胜负训练](tools/ark_merge_experiment.py)

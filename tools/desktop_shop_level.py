@@ -1,5 +1,6 @@
 """Two distinct upgrade frames, one native order and a new observed balance."""
 import json
+from copy import deepcopy
 from math import isfinite
 from time import perf_counter
 
@@ -9,6 +10,8 @@ VERIFIED = "shop level verified"
 ERROR = "升本的等级、余额、确认或时限未核实，已阻止继续操作，请手动核对商店"
 _FIRST, _CONFIRM, _REJECT = "Desktop.LevelQuote", "Desktop.LevelConfirm", "Desktop.LevelRejected"
 _HIT = (0,0,1,1)
+_BLUE = "pc-blue-level-v1"
+_FREE = "Desktop.FreeLevelObserved"
 
 
 def _check(ok):
@@ -16,7 +19,66 @@ def _check(ok):
         raise RuntimeError(ERROR)
 
 
-def _shop(view,turn,*,quote=False):
+def observe(live,entry,native):
+    """Associate an optional PC phase check with this one read, without changing the policy view."""
+    live._pc_level_view = None
+    req = getattr(live,"req",None) or {}
+    if (entry!="Screen.ReadPreparation" or req.get("device")!="pc" or req.get("mode")!="joint"
+            or getattr(getattr(live,"state",None),"mode_id",None)!="mode_multi_abyss"
+            or not callable(getattr(getattr(live,"reader",None),"read_shop",None))):
+        return native(entry)
+    from desktop_pc_shop_phase import confirmed
+    reader = live.reader
+    original = reader.read_shop
+    local = "read_shop" in vars(reader)
+    frames = []
+    epoch = getattr(live,"_desktop_ready_epoch",0)
+    def capture(frame,shop,*args,**kw):
+        ok = original(frame,shop,*args,**kw)
+        frames.append(None)
+        if (ok and "rewardPhase" in shop and shop["rewardPhase"] is None and shop.get("slots")
+                and (getattr(live,"_level_ticket",None) is not None or
+                     (type(shop.get("level")) is int and 1<=shop["level"]<6
+                      and type(shop.get("upgradePrice")) is int and shop["upgradePrice"]>=0))
+                and not any(shop.get(k) for k in ("levelPreview","rewardPending","rewardOffer"))):
+            from harness.screen.shop import shop_status
+            hud = shop_status(frame,None)
+            if (hud is not None and all(type(v) is int for v in hud)
+                    and hud[:2]==(live.state.round,shop.get("level"))
+                    and (getattr(live,"_level_ticket",None) is not None or hud[2]>=shop["upgradePrice"])
+                    and confirmed(live,frame)):
+                frames[-1] = (hud,deepcopy(shop))
+        return ok
+    reader.read_shop = capture
+    try:
+        result = native(entry)
+    finally:
+        if local:
+            reader.read_shop = original
+        else:
+            del reader.read_shop
+    if len(frames)==1 and frames[0] and reader is live.reader and epoch==getattr(live,"_desktop_ready_epoch",0):
+        view = live.observed
+        own = view["self"]
+        hud,shop = frames[0]
+        if (hud is not None and hud==(view["match"]["round"],shop["level"],own["funds"])
+                and all(type(v) is int for v in hud) and shop==own["shop"]):
+            live._pc_level_view = (view,reader,live.state.actions,epoch,hud,shop)
+    return result
+
+
+def _blue(live):
+    proof = getattr(live,"_pc_level_view",None)
+    if not proof:
+        return False
+    view,reader,actions,epoch,hud,shop = proof
+    return (live.req.get("device")=="pc" and live.req.get("mode")=="joint"
+            and live.state.mode_id=="mode_multi_abyss" and view is live.observed and reader is live.reader
+            and epoch==getattr(live,"_desktop_ready_epoch",0) and actions==live.state.actions
+            and hud==(live.state.round,live.state.shop_level,view["self"]["funds"]) and shop==view["self"]["shop"])
+
+
+def _shop(view,turn,*,quote=False,blue=False):
     rnd,mode,stage,band = turn[1:5]
     own = _obj(view.get("self"))
     shop = _obj(own.get("shop"))
@@ -26,7 +88,7 @@ def _shop(view,turn,*,quote=False):
     _check(_same(_obj(view.get("match")),dict(round=rnd,stageId=stage))
            and _obj(view.get("config")).get("modeId")==mode and own.get("bandId") in (None,band)
            and type(funds) is int and funds>=0 and type(level) is int and 1<=level<=6
-           and shop.get("rewardPhase") is False and shop.get("slots")
+           and "rewardPhase" in shop and shop["rewardPhase"] is (None if blue else False) and shop.get("slots")
            and not any(shop.get(k) for k in ("levelPreview","rewardOffer","rewardPending"))
            and isinstance(unread,list) and not {"self.funds","self.shop.level","match.round"}.intersection(unread))
     if quote:
@@ -48,8 +110,16 @@ def _visible(frame,ticket,confirm):
         center = (182+146*ticket.index if ticket.device=="pc" else 63+162*ticket.index)
         if not (w>0 and h>0 and abs(x+w/2-center)<=42 and 630<=y+h/2<=704):
             return False
-    elif labels or shop_reward_phase(frame) is not False:
-        return False
+    else:
+        if labels:
+            return False
+        phase = shop_reward_phase(frame)
+        if ticket.blue:
+            from desktop_pc_shop_phase import confirmed
+            if phase is not None or not confirmed(ticket._shop_owner,frame):
+                return False
+        elif phase is not False:
+            return False
     # During the preview the tier may already display the destination.
     # Always read the old button's actual cost, never a cached tactic price.
     return (shop_status(frame,level if confirm else None)==(rnd,level,ticket.funds)
@@ -67,7 +137,8 @@ class Upgrade:
         self.device,self.cid = live.req["device"],self.row["commandId"]
         self.command,self.reserve = dict(live.command),self.row["reserveSec"]
         self.deadline = live.prep_deadline()
-        self.funds,self.price = _shop(self.observed,self.turn,quote=True)
+        self.blue,self.free = _blue(live),False
+        self.funds,self.price = _shop(self.observed,self.turn,quote=True,blue=self.blue)
         self.before = dict(round=self.expected_round,level=self.turn[5],funds=self.funds)
         self.after = dict(self.before,level=self.turn[5]+1,funds=self.funds-self.price)
         self.index = upgrade_index(self.turn[5])
@@ -95,7 +166,8 @@ class Upgrade:
         if not posted:
             _check(self.turn==_turn(live.state) and not self.state.shop_level_uncertain
                    and self.observed is live.observed and self.model is live.model_state
-                   and all(_shop(view,self.turn,quote=True)==(self.funds,self.price)
+                   and self.blue==_blue(live)
+                   and all(_shop(view,self.turn,quote=True,blue=self.blue)==(self.funds,self.price)
                            for view in (self.observed,self.model,self.row["state"])))
 
     def analyze(self,context,argv):
@@ -104,6 +176,11 @@ class Upgrade:
         kind = json.loads(argv.custom_recognition_param)
         if kind==_REJECT:
             return _HIT if self.failed else None
+        if kind==_FREE:
+            if self.free and self.phase==2 and not self.failed:
+                self.check()
+                return _HIT
+            return None
         if self.failed or self.phase>=2 or kind!=(_FIRST,_CONFIRM)[self.phase]:
             self.failed = True
             return None
@@ -114,7 +191,22 @@ class Upgrade:
             self.check()
             _check(argv.image.shape==(720,1280,3))
             frame = Frame(context,argv.image)
-            _check(_shop_window(self,frame,confirm) and _visible(frame,self,confirm))
+            _check(_shop_window(self,frame,confirm))
+            if (confirm and self.device=="pc" and self.turn[5]==1 and self.price==0
+                    and not frame.rows("Shop.ConfirmLevelText")):
+                # A free upgrade can settle immediately. Do not send a second
+                # key to a newly displayed paid upgrade. A further read is mandatory.
+                from harness.screen.shop import shop_status
+                from harness.screen.read import shop_reward_phase
+                from desktop_pc_shop_phase import confirmed
+                phase = shop_reward_phase(frame)
+                _check(shop_status(frame,None)==(self.expected_round,2,self.funds)
+                       and (phase is False or phase is None and confirmed(live,frame)))
+                self.check()
+                _check(min(self._shop_clock[2],live.prep_deadline())-perf_counter()>5)
+                self.phase,self.free = 2,True
+                return None
+            _check(_visible(frame,self,confirm))
             self.check()
             _check(min(self._shop_clock[2],live.prep_deadline())-perf_counter()>max(5,self.reserve))
             if not confirm:
@@ -134,6 +226,8 @@ def dispatch(live,native):
         return native()
     gate = live._level_order = Upgrade(live)
     try:
+        if gate.blue:
+            gate.row["levelSource"] = _BLUE
         result = native()
         _check(gate.phase==3 and live._level_ticket is gate)
         return result
@@ -166,6 +260,13 @@ def level_task(live,task,tasker,entry,override):
     if gate.device=="pc" and gate.index==2:
         # The PC level-I button is centered at 474, beyond the ADB crop.
         options["Shop.ConfirmLevelText"] = dict(roi=[0,630,540,71])
+        if gate.price==0:
+            options[first]["next"] = [second,_FREE,_REJECT]
+            options[_FREE] = dict(**custom(_FREE),next=["Shop.Submitted"],pre_delay=0,post_delay=0,max_hit=1)
+    if gate.blue:
+        # The custom quote checks both native colors and the PC supplement.
+        # Only this task may use the additional visual proof.
+        options[first]["all_of"] = ["Scene.RackVisible",_FIRST]
     with task_recognition(tasker,"ArkShopControl",gate):
         result = task(tasker,entry,options)
     _check(gate.phase==2)
@@ -205,17 +306,24 @@ def read(live,entry,native):
                and state.pending_upgrade_round==gate.expected_round and live.reader.shop_level_hint is None)
         start,prior = perf_counter(),live.observed
         gate.deadline = live.prep_deadline()
-        result = native(entry)
+        result = observe(live,entry,native)
         gate.check(True)
         view = live.observed
         _check(view is not prior and view is not gate.observed)
-        seen = _shop(view,gate.turn)
+        blue = _blue(live)
+        seen = _shop(view,gate.turn,blue=blue)
         left = _remaining(live,live.guard.check)
         _check(left>0 and not state.shop_level_uncertain and state.pending_upgrade_round is None
                and state.shop_level==live.reader.shop_level_hint==seen["level"])
         if seen==gate.after and state.shop_level_round==gate.expected_round:
             proof = dict(sourceCommandId=gate.cid,actions=state.actions,reads=n,price=gate.price,after=seen,
                          modeId=gate.turn[2],stageId=gate.turn[3])
+            if gate.blue:
+                proof["levelSource"] = _BLUE
+            if blue:
+                proof["afterSource"] = _BLUE
+            if gate.free:
+                proof["freeObserved"] = True
             live.log(dict(screen="preparation",round=gate.expected_round,decision=VERIFIED,result=proof))
             gate.check(True)
             live._level_ticket = None
@@ -226,7 +334,7 @@ def read(live,entry,native):
     raise RuntimeError(ERROR)
 
 
-def audit(rows,mode,end):
+def audit(rows,mode,end,device=None):
     """An estimated native receipt alone never verifies an upgrade."""
     from desktop_phase_watch import is_break
     from desktop_shop_debit import _time
@@ -239,7 +347,7 @@ def audit(rows,mode,end):
         if kind=="shop level recovery":
             return False
         if pending is not None:
-            cid,stage,price,after = pending
+            cid,stage,price,after,blue = pending
             if (is_break(row) or row.get("error") or not _time(t) or not _time(end) or not last<=t<=end
                     or not _same(row,dict(round=after["round"])) or "command" in row or "commandId" in row):
                 return False
@@ -250,6 +358,11 @@ def audit(rows,mode,end):
                 continue
             if (row.get("screen")!="preparation" or not _same(result,dict(sourceCommandId=cid,modeId=mode,
                     stageId=stage,price=price)) or not _same(_obj(result.get("after")),after)
+                    or result.get("levelSource")!=blue
+                    or ("afterSource" in result and (device!="pc" or mode!="mode_multi_abyss"
+                                                   or result["afterSource"]!=_BLUE))
+                    or ("freeObserved" in result and (device!="pc" or result["freeObserved"] is not True
+                                                    or price!=0 or after["level"]!=2))
                     or type(result.get("reads")) is not int or result["reads"] not in (1,2)
                     or type(result.get("actions")) is not int or result["actions"]<=0):
                 return False
@@ -268,8 +381,11 @@ def audit(rows,mode,end):
         if (is_break(row) or row.get("error") or not _time(t) or t<last or type(rnd) is not int
                 or not isinstance(cid,str) or not cid or cid in used or not isinstance(stage,str) or not stage):
             return False
+        blue = row.get("levelSource")
+        if "levelSource" in row and (blue!=_BLUE or device!="pc" or mode!="mode_multi_abyss"):
+            return False
         try:
-            funds,price = _shop(view,(None,rnd,mode,stage,own.get("bandId"),level),quote=True)
+            funds,price = _shop(view,(None,rnd,mode,stage,own.get("bandId"),level),quote=True,blue=blue==_BLUE)
         except (RuntimeError,TypeError):
             return False
         before = dict(round=rnd,level=level,funds=funds)
@@ -278,5 +394,5 @@ def audit(rows,mode,end):
             return False
         last = t
         used.add(cid)
-        pending = cid,stage,price,after
+        pending = cid,stage,price,after,blue
     return pending is None

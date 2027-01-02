@@ -57,7 +57,7 @@ using Directory=MemoryFiles;
 using static Scenario;
 
 static class Program {
-    public const string Version="v0.13.5";
+    public const string Version="v0.13.6";
     public static string BuildId(string path)=>"test-build";
 }
 static class Scenario {
