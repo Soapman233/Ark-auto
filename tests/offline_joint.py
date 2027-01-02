@@ -218,6 +218,8 @@ def main():
               "test_ark_own_board", "test_ark_own_risk", "test_ark_rescue", "test_desktop_retained_summons",
               "test_desktop_retained_native", "test_ark_route_cost", "test_ark_decision_progress", "test_ark_personal",
               "test_ark_move_audit", "test_ark_move_policy", "test_ark_move_experiment", "test_ark_growth_audit",
+              "test_ark_move_review", "test_ark_growth_experiment", "test_ark_shift_identity",
+              "test_ark_shift_receipt", "test_ark_shift_budget", "test_ark_shift_review",
               "test_desktop_shop.ShopTests.test_paid_portrait_needs_current_operator_name_before_selection",
               "test_desktop_shop.ShopTests.test_paid_name_veto_revokes_copy_and_keeps_reward_out",
               "test_ladder_recovery.RecoveryTests.test_name_veto_uses_one_verified_passive_recovery",

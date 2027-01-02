@@ -4,6 +4,10 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[第 143 批 · 末轮单移与就绪凭据](docs/末轮单移与就绪凭据-143.md) · [视觉落点](tools/ark_shift_receipt.py) · [截止时间](tools/ark_shift_budget.py) · [动作与结果绑定](tools/ark_shift_review.py)<!-- runs/desktop/assessment143/README.md -->
+
+[第 142 批 · 扩充单移训练与分项对照](docs/扩充单移训练与分项对照-142.md) · [七路选择与计分](tools/ark_growth_experiment.py) · [候选风险与复读](tools/ark_move_review.py)<!-- runs/desktop/assessment142/README.md -->
+
 [第 141 批 · 本人单移收益与风险复核](docs/本人单移收益与风险复核-141.md) · [本人分支](tools/ark_move.rs) · [三分类模型](tools/ark_move_policy.py) · [整局开发复核](tools/ark_move_experiment.py) · [新增开局](tools/ark_move_growth.py) · [隔离检查](tools/ark_growth_audit.py)<!-- runs/desktop/assessment141/README.md -->
 
 [第 140 批 · 本人原阵与召唤物重建](docs/本人原阵与召唤物重建-140.md) · [本人进程](tools/ark_personal.rs) · [输入和等价性检查](tools/ark_personal.py)<!-- runs/desktop/assessment140/README.md -->
