@@ -102,6 +102,7 @@ class Native:
         assert entry == PREP
         self.reads += 1
         self.observed = self.frames.pop(0)
+        self.before_apply()
         self.state.shop_level = self.reader.shop_level_hint = self.observed["self"]["shop"]["level"]
         self.state.shop_level_round = self.observed["match"]["round"]
         self.state.pending_upgrade_round = None
@@ -141,7 +142,7 @@ class Session(ShopRecovery, Native):
         self.first, self.confirm = Frame(tier, price), Frame(tier, price, center)
         self.frames = [view(tier+1, 10-price, 5)]
         self.approved, self.logs, self.reads = [], [], 0
-        self.between = self.after_read = lambda: None
+        self.between = self.before_apply = self.after_read = lambda: None
 
     def prep_deadline(self):
         return self.state._deadline
@@ -244,6 +245,63 @@ class ShopLevelTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     s.io_level()
                 self.assertFalse(s.approved)
+
+    def test_blue_free_and_printed_tier_need_three_fresh_reads(self):
+        def sample():
+            s = Session("pc",1,0)
+            for state in (s.observed,s.model_state,s.row["state"],s.frames[0]):
+                state["self"]["shop"]["rewardPhase"] = None
+            s.first.reward = s.first.price = None
+            s.confirm = Frame(2,8)
+            s.confirm.reward = None
+            def original(frame,shop,*,verified_level=None):
+                if frame is not s.first:
+                    self.assertEqual(verified_level,2)
+                return True
+            s.reader.read_shop = original
+            level.observe(s,PREP,lambda entry:s.reader.read_shop(s.first,s.observed["self"]["shop"]))
+            return s
+        def status(f,hint):
+            return None if f.status[1]==2 and hint is None else f.status
+        with patch("desktop_pc_shop_phase.confirmed",return_value=True), \
+             patch("desktop_pc_shop_zero.free_price",return_value=True) as zero, \
+             patch("desktop_pc_shop_tier.tier",return_value=2) as tier, \
+             patch.object(sys.modules["harness.screen.shop"],"shop_status",side_effect=status):
+            s = sample()
+            s.io_level()
+            self.assertEqual(len(s.approved),1)
+            self.assertEqual(tier.call_count,1)
+            self.assertEqual(zero.call_count,1)
+            post = Frame(2,8)
+            post.reward = None
+            s.before_apply = lambda:s.reader.read_shop(post,s.observed["self"]["shop"])
+            s.io_read(PREP)
+            self.assertEqual(tier.call_count,2)
+            proof = s.logs[0]["result"]
+            self.assertEqual(proof["priceSource"],"pc-blue-free-I-v1")
+            self.assertEqual(proof["freeTierSource"],"pc-blue-tier-II-v1")
+            self.assertEqual(proof["afterTierSource"],proof["freeTierSource"])
+            for price in (1,False):
+                s = sample()
+                s.first.price = price
+                with self.assertRaises(RuntimeError):
+                    s.io_level()
+                self.assertFalse(s.approved)
+            self.assertEqual(zero.call_count,1)
+            s = sample()
+            s.confirm.status = (7,3,10)
+            with self.assertRaises(RuntimeError):
+                s.io_level()
+            self.assertEqual(tier.call_count,2)
+            self.assertEqual(len(s.approved),1)
+            s = sample()
+            s.io_level()
+            tier.return_value = None
+            s.before_apply = lambda:s.reader.read_shop(post,s.observed["self"]["shop"])
+            s.reader.read_shop = lambda *a,**kw: True
+            with self.assertRaises(RuntimeError):
+                s.io_read(PREP)
+            self.assertFalse(s.logs)
 
     def test_bad_quote_rejected_before_input(self):
         for device in DEVICES:

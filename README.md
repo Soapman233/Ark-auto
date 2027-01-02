@@ -99,8 +99,10 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 > [!WARNING]
 > **Avoid public matchmaking.** Automation can put your account at risk and affect teammates. Supply picks still require manual input.
 
-| Check | Status for the 0.13.6 test build |
+| Check | Status for the 0.13.7 test build |
 | --- | --- |
+| [Two consecutive PC upgrades](docs/PC零价与连续升本-v0.13.7.md) | One unedited recording now supports two verified upgrades in the same offline session, from tier I to III. Reading too early during the transition still stops the sequence. Live acceptance remains at 0/3. |
+| [Choosing when to sell](docs/逐笔筹款与交还决策-159-160.md) | On 500 development starts, raw predictions changed four games and won one extra hidden fight. The guarded policy kept all original choices, tying AlphaArk at 479 wins. AlphaArk 0.4.0 remains the default. |
 | [PC shop and free upgrades](docs/深蓝商店与免费升本-v0.13.6.md) | The client checks whether a free upgrade already took effect before sending a second input. All seven difficult, unmodified video sequences still stopped before the first key. Live acceptance remains at 0/3. |
 | [Selling cards to fund a merge](docs/升本筹款与合成-157-158.md) | The model trained on 391 alternatives. Across 500 development openings, its raw scores led to 481 hidden wins against AlphaArk’s 479, with one fewer main win. With timing and risk checks enabled it kept every original choice. AlphaArk 0.4.0 remains the default. |
 | [Shop orders and upgrades](docs/购买报价与升本核对-v0.13.5.md) | The client checks the original price and balance before confirming a purchase. A stale frame after an upgrade can trigger one more read. Live multiplayer checks remain at 0/3. |

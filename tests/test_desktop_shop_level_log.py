@@ -49,6 +49,34 @@ class Proof(unittest.TestCase):
         self.assertTrue(audit([a,b],MODE,4,"pc"))
         self.assertFalse(audit([a,b],MODE,4,"adb"))
 
+    def test_zero_and_tier_are_specific_to_their_frames(self):
+        a,b = sequence(0)
+        a["levelSource"] = "pc-blue-level-v1"
+        a["state"]["self"]["shop"]["rewardPhase"] = None
+        a["state"]["self"]["shop"]["level"] = a["result"]["before"]["level"] = 1
+        a["result"]["after"]["level"] = b["result"]["after"]["level"] = 2
+        tier = "pc-blue-tier-II-v1"
+        b["result"].update(freeObserved=True,levelSource=a["levelSource"],afterSource=a["levelSource"],
+                           freeTierSource=tier,afterTierSource=tier,priceSource="pc-blue-free-I-v1")
+        self.assertTrue(audit([a,b],MODE,4,"pc"))
+        for key in ("afterSource","levelSource","freeObserved"):
+            end = deepcopy(b)
+            del end["result"][key]
+            self.assertFalse(audit([a,end],MODE,4,"pc"))
+        for bad in (dict(beforeTierSource=tier),dict(quoteTierSource=tier),dict(priceSource=tier)):
+            end = deepcopy(b)
+            end["result"].update(bad)
+            self.assertFalse(audit([a,end],MODE,4,"pc"))
+        a,b = sequence(4)
+        a["levelSource"] = "pc-blue-level-v1"
+        a["state"]["self"]["shop"]["rewardPhase"] = None
+        a["state"]["self"]["shop"]["level"] = a["result"]["before"]["level"] = 2
+        a["result"]["after"]["level"] = b["result"]["after"]["level"] = 3
+        b["result"].update(levelSource=a["levelSource"],beforeTierSource=tier,quoteTierSource=tier)
+        self.assertTrue(audit([a,b],MODE,4,"pc"))
+        b["result"]["afterTierSource"] = tier
+        self.assertFalse(audit([a,b],MODE,4,"pc"))
+
     def test_proof_is_unique_and_ordered(self):
         a,b = sequence()
         for rows in ([a],[b],[b,a],[a,b,b],[a,b,a,b],[a,a,b],
