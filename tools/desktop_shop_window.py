@@ -281,7 +281,9 @@ def dispatch(live, operation):
     the wrong native graph. Fail closed without recording a shop receipt.
     """
     from desktop_shop_debit import require_clear
+    from desktop_sale_receipt import require_clear as require_sale_clear
     require_clear(live)
+    require_sale_clear(live)
     if getattr(live,"clock",None) is None:
         return
     row = live.row

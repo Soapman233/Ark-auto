@@ -11,11 +11,18 @@ import {rankScore} from '../lib/bond-ranker.mjs';
 import {features,stages,styles,wants} from '../lib/lineup-policy.mjs';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
-// The joint build is published alongside the installed release. Always record
-// which folder was checked and compare its files with the current source tree.
-const joint=join(root,'dist/ArkAuto-Joint-win-x64');
-const release=process.env.ARK_DESKTOP_REPLAY_ROOT?resolve(process.env.ARK_DESKTOP_REPLAY_ROOT):
-  existsSync(joint)?joint:join(root,'dist/ArkAuto-win-x64');
+// Follow the same version as the local launcher. Parse a constrained basename,
+// never execute the script or pick a newer, unverified build by directory date.
+export function packageRoot(base,explicit){
+  if(explicit)return resolve(explicit);
+  const launcher=join(base,'启动卫戍助手.cmd');
+  const file=existsSync(launcher)?readFileSync(launcher,'utf8'):'';
+  const active=/^set "ARK_DESKTOP=dist[\\/](ArkAuto-Joint\d+-Alliance13-win-x64)\.exe"\r?$/m.exec(file);
+  if(active && existsSync(join(base,'dist',active[1])))return join(base,'dist',active[1]);
+  const joint=join(base,'dist/ArkAuto-Joint-win-x64');
+  return existsSync(joint)?joint:join(base,'dist/ArkAuto-win-x64');
+}
+export const release=packageRoot(root,process.env.ARK_DESKTOP_REPLAY_ROOT);
 const kit='.runtime/ark-full/ArkHarness/';
 const python=join(release,kit,'runtime/python.exe');
 const model='econ-v0.3.0',tolerance=1e-8;

@@ -1,4 +1,4 @@
-"""Observe the next preparation HUD after a direct joint hand sale.
+"""Reconcile the next preparation HUD after a direct joint hand sale.
 
 The native receipt estimates the balance. Track._sell predicts the hand as
 well. Neither the estimate nor this diagnostic proves that the card left.
@@ -138,6 +138,39 @@ def _observation(live, sale, previous, previous_frame):
                 deployedBefore=sale.count, observedDeployed=count, deployedMatch=count_ok)
 
 
+def _review(live, sale, result):
+    # Use the normal dirty-inventory route, including its existing deadline
+    # and full-field Ready checks. Never re-dispatch the original sale.
+    if live.state is not sale.state or live.state.game != sale.turn[1]:
+        return
+    areas = ("hand","board") if result and result["deployedMatch"] is False else ("hand",)
+    live._sale_recheck = (live.state.game, areas)
+    live.mark_holdings_dirty(*areas)
+    live.save()
+
+
+def require_clear(live):
+    check = getattr(live,"_sale_recheck",None)
+    if check is not None and check[0] == live.state.game:
+        raise RuntimeError("售后手牌尚未核实，已阻止继续操作，请核对余额和手牌")
+
+
+def reconciled(live, view, result):
+    check = getattr(live,"_sale_recheck",None)
+    if check is None:
+        return
+    game,areas = check
+    s = live.state
+    if game != s.game:
+        live._sale_recheck = None
+        return
+    if (view is live.observed and view["match"]["round"] == s.round == s.holdings_round
+            and live.facts.get("holdingsApplied") is True and not s.dirty_areas
+            and result.get("applied",True) is True and isinstance(result.get("reads"),dict)
+            and set(areas).issubset(result["reads"])):
+        live._sale_recheck = None
+
+
 @contextmanager
 def observe(live, entry):
     """Consume the ticket even on interrupted reads. Do not issue or retry a read."""
@@ -149,12 +182,19 @@ def observe(live, entry):
     previous = getattr(live, "observed", None)
     pair = getattr(sale.reader, "preparation_frame", None)
     previous_frame = pair[1] if isinstance(pair, tuple) and len(pair) == 2 else None
-    yield
+    try:
+        yield
+    except Exception:
+        _review(live,sale,None)
+        raise
     if entry != "Screen.ReadPreparation":
+        _review(live,sale,None)
         return
     try:
         result = _observation(live, sale, previous, previous_frame)
     except _INVALID:
-        return
+        result = None
+    if result is None or result["status"]!="consistent":
+        _review(live,sale,result)
     if result is not None:
         live.log(dict(screen="preparation", round=sale.turn[2], decision=EVENT, result=result))

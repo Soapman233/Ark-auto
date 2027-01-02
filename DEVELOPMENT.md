@@ -21,6 +21,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[第 153 批 · 售后合成与直接部署](docs/售后合成与直接部署-153.md) · [售后复核与断线恢复](docs/售后复核与断线恢复-v0.13.4.md) · [选点](tools/ark_merge_point.py) · [四席对照](tools/ark_merge_collect.py) · [合成复核](tools/ark_merge_audit.py) · [胜负训练](tools/ark_merge_experiment.py)
+
 [第 152 批 · 核心末张出售](docs/核心末张出售与同价替代-152.md) · [选点](tools/ark_sale_point.py) · [四席对照](tools/ark_sale_collect.py) · [身份与战果](tools/ark_sale_audit.py) · [风险模型](tools/ark_sale_policy.py)
 
 [第 151 批 · 同价换购后的计时与中断](docs/同价替购计时与中断恢复-v0.13.3.md) · [整备预算](tools/desktop_clock.py) · [购买回执](tools/desktop_shop_debit.py)

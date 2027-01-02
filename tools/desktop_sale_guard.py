@@ -80,9 +80,10 @@ def confirmed_delivery(live, ticket, proof):
     """
     if not getattr(live, "_desktop_sale_sources", None) or proof.get("route") != "bench":
         return
+    from desktop_shop_debit import current_epoch
     with _sale_lock:
         hand, game = ticket.hand, live.state.game
-        if (ticket is not live._pending_debit or ticket.turn[0]!=game or ticket.reward
+        if (not current_epoch(live,ticket) or ticket is not live._pending_debit or ticket.turn[0]!=game or ticket.reward
                 or ticket.picks or hand.cascade or hand.track is not live.track
                 or hand.route!="bench" or hand.empty is not True or not 0 <= hand.slot < 10
                 or not _number(proof.get("confidence")) or not .8 <= proof["confidence"] <= 1.

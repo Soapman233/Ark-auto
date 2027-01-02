@@ -921,8 +921,6 @@ class ShopRecovery:
         return result
 
     def refresh_holdings(self, s, board, **kwargs):
-        if not getattr(self, "_desktop_sale_sources", None):
-            return self._refresh_shop_holdings(s, board, **kwargs)
         from desktop_sale_guard import before_roster, observe_roster
         previous = before_roster(self)
         result = self._refresh_shop_holdings(s, board, **kwargs)
@@ -930,6 +928,7 @@ class ShopRecovery:
         # field. Only a rejected reconciliation explicitly sets it false.
         if result.get("applied") is not False:
             observe_roster(self,previous)
+            sale.reconciled(self,s,result)
         return result
 
     def _refresh_shop_holdings(self, s, board, **kwargs):
@@ -988,6 +987,7 @@ class ShopRecovery:
 
     def io_decide(self):
         debit.require_clear(self)
+        sale.require_clear(self)
         self._shop_field_move = None
         self._shop_field_end = None
         if self._shop_rescan is not None:
@@ -1028,14 +1028,17 @@ class ShopRecovery:
 
     def begin_end(self, *args, **kwargs):
         debit.require_clear(self)
+        sale.require_clear(self)
         return super().begin_end(*args, **kwargs)
 
     def io_sell(self):
         debit.require_clear(self)
+        sale.require_clear(self)
         return super().io_sell()
 
     def remove_visible(self, op, uid, round_number, stage_id):
         if op == "sell" and self.req.get("mode") == "joint":
+            sale.require_clear(self)
             # Also covers end-of-round room making, before device_action
             # writes pending state or any native detail panel can open.
             from desktop_sale_guard import check_sale
@@ -1044,6 +1047,7 @@ class ShopRecovery:
 
     def io_move(self):
         debit.require_clear(self)
+        sale.require_clear(self)
         row = getattr(self, "row", None) or {}
         if getattr(self, "_shop_field_move", None) is not None or (row.get("alphaArk") or {}).get("shopField"):
             desktop_shop_field.before_move(self)

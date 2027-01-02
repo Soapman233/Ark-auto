@@ -16,6 +16,12 @@ PREP = "Screen.ReadPreparation"
 
 
 class Native:
+    def mark_holdings_dirty(self,*areas):
+        self.state.dirty_areas = list(areas)
+
+    def save(self):
+        self.saved = True
+
     def _receipt(self, result):
         self.state.actions += 1
         self.log(dict(self.row, result=result))
@@ -103,6 +109,29 @@ class ReceiptTests(unittest.TestCase):
                 self.assertEqual(result["status"], "conflict")
                 self.assertIs(result["fundsMatch"], amount == 1)
                 self.assertIs(result["deployedMatch"], count == 8)
+                self.assertEqual(a.state.dirty_areas,["hand"] if count==8 else ["hand","board"])
+                self.assertTrue(a.saved)
+                for fn in (a.io_buy,a.io_sell,a.io_move,a.io_decide,a.begin_end):
+                    with self.assertRaisesRegex(RuntimeError,"售后"):
+                        fn()
+
+    def test_only_complete_current_rescan_allows_next_decision(self):
+        a = Session()
+        a.next_view["self"].update(funds=0,deployCount=7)
+        self.observed(a)
+        a.facts["holdingsApplied"] = True
+        a.state.holdings_round = 7
+        good = dict(reads=dict(hand=True,board=True))
+        sale.reconciled(a,a.observed,good)
+        a.state.dirty_areas.clear()
+        for view,result in ((a.observed,dict(reads=dict(hand=True))),
+                            (a.observed,dict(good,applied=False)),(deepcopy(a.observed),good)):
+            sale.reconciled(a,view,result)
+            with self.assertRaisesRegex(RuntimeError,"售后"):
+                sale.require_clear(a)
+        sale.reconciled(a,a.observed,good)
+        sale.require_clear(a)
+        self.assertIsNone(a._sale_recheck)
 
     def test_unknown_receipt_or_read_is_not_a_match(self):
         for change in (lambda a: a.result.update(price=None), lambda a: a.result.update(price=True),

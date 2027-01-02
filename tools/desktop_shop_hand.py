@@ -98,8 +98,11 @@ def _unchanged(hand,image):
 
 def selection(order,purchase,image):
     """Called only on the native selection frame, before the first shop click."""
+    from desktop_shop_debit import current_epoch
     live = getattr(order,"_shop_owner",None)
     ticket = getattr(live,"_debit_order",None)
+    if ticket is not None and not current_epoch(live,ticket):
+        return False
     hand = getattr(ticket,"hand",None)
     if hand is None or hand.route!="bench":
         return True
@@ -115,7 +118,7 @@ def selection(order,purchase,image):
                   and row["screenSlot"]==hand.slot and _unchanged(hand,image))
     live.guard.check()
     hand.last_image = image
-    return hand.empty
+    return hand.empty and current_epoch(live,ticket)
 
 
 def submitted(live,ticket):

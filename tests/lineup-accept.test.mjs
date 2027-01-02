@@ -1,10 +1,29 @@
 import assert from 'node:assert/strict';
-import {existsSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {test} from 'node:test';
 import {features,styles} from '../lib/lineup-policy.mjs';
-import {verifyHandoff,verifyPackage} from '../tools/lineup-accept.mjs';
+import {packageRoot,release,verifyHandoff,verifyPackage} from '../tools/lineup-accept.mjs';
 
-const available=existsSync(new URL('../dist/ArkAuto-win-x64/.runtime/ark-full/ArkHarness/runtime/python.exe',import.meta.url));
+const available=existsSync(join(release,'.runtime/ark-full/ArkHarness/runtime/python.exe'));
+
+test('本地校验跟随启动器选择的版本，显式指定的回放目录优先',t=>{
+  const base=mkdtempSync(join(tmpdir(),'ark-launch-'));
+  t.after(()=>rmSync(base,{recursive:true,force:true}));
+  const legacy=join(base,'dist','ArkAuto-Joint-win-x64');
+  const active=join(base,'dist','ArkAuto-Joint134-Alliance13-win-x64');
+  mkdirSync(legacy,{recursive:true});
+  mkdirSync(active);
+  mkdirSync(join(base,'dist','ArkAuto-Joint999-Alliance13-win-x64'));
+  const cmd=join(base,'启动卫戍助手.cmd');
+  assert.equal(packageRoot(base),legacy);
+  writeFileSync(cmd,'@echo off\r\nset "ARK_DESKTOP=dist\\ArkAuto-Joint134-Alliance13-win-x64.exe"\r\n');
+  assert.equal(packageRoot(base),active);
+  assert.equal(packageRoot(base,legacy),legacy);
+  writeFileSync(cmd,'set "ARK_DESKTOP=dist\\..\\unknown.exe"\n');
+  assert.equal(packageRoot(base),legacy);
+});
 const vector=()=>Array(features.length).fill(0);
 function fixture(){
   const mean=vector(),scale=vector().fill(1),w=vector(),x=vector();

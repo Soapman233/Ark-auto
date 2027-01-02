@@ -74,10 +74,18 @@ class Pending:
     deadline: float
     observed: dict
     actions: int
+    epoch: int
+    invalidated: bool = False
     reward: bool = False
     hand: object = None
     picks: list = field(default_factory=list)
     style_timer: tuple = None
+
+
+def current_epoch(live, ticket):
+    epoch = getattr(live, "_desktop_ready_epoch", 0)
+    return (type(epoch) is int and epoch >= 0 and type(getattr(ticket,"epoch",None)) is int
+            and epoch == ticket.epoch and getattr(ticket,"invalidated",True) is False)
 
 
 def record_reward(live,row,receipt):
@@ -86,7 +94,7 @@ def record_reward(live,row,receipt):
         return
     try:
         item = cascade.pick(row,receipt,p.order,*p.turn[2:5])
-        if (not p.reward or p.turn!=_turn(live.state) or p.clock is not live.clock
+        if (not current_epoch(live,p) or not p.reward or p.turn!=_turn(live.state) or p.clock is not live.clock
                 or p.actions!=live.state.actions or live.track is not p.hand.track
                 or live.reader is not p.hand.reader or item["commandId"]==p.cid
                 or any(r["commandId"]==item["commandId"] for r in p.picks)):
@@ -133,16 +141,23 @@ def capture(live):
             or any(quote(v,slot) != order for v in (live.model_state,live.row.get("state")))):
         raise RuntimeError("未核实购买前的价格、余额和货格，未提交交易")
     if order["price"]:
+        epoch = getattr(live, "_desktop_ready_epoch", 0)
+        if type(epoch) is not int or epoch < 0:
+            raise RuntimeError("当前整备记录不完整，未提交交易")
         delivery = hand.plan(live,order)
-        return Pending(order,live.row["commandId"],_turn(live.state),live.clock,
-                       live.prep_deadline(),live.observed,live.state.actions+1,hand=delivery,
-                       style_timer=_style_timer(live,order,delivery))
+        ticket = Pending(order,live.row["commandId"],_turn(live.state),live.clock,
+                         live.prep_deadline(),live.observed,live.state.actions+1,epoch,hand=delivery,
+                         style_timer=_style_timer(live,order,delivery))
+        if not current_epoch(live,ticket):
+            raise RuntimeError("购买准备期间整备已中断，未提交交易")
+        return ticket
 
 
 def _invalidate(live):
     ticket = getattr(live, "_pending_debit", None)
     if isinstance(ticket, Pending):
         ticket.style_timer = None
+        ticket.invalidated = True
     live.mark_holdings_dirty("board","hand","temp")
     live.save()
 
@@ -151,7 +166,7 @@ def submitted(live, pending, receipt):
     if pending is None or _obj(receipt).get("submitted") is False:
         return
     live._pending_debit = pending
-    if (_obj(receipt).get("submitted") is not True or not _same(receipt,pending.order)
+    if (not current_epoch(live,pending) or _obj(receipt).get("submitted") is not True or not _same(receipt,pending.order)
             or type(receipt.get("screenSlot")) is not int
             or receipt["screenSlot"] < 0 or live.row.get("commandId") != pending.cid
             or live.state.actions != pending.actions or _turn(live.state) != pending.turn):
@@ -169,7 +184,7 @@ def _check(live,p):
     from desktop_recovery import _remaining
     left = _remaining(live,live.guard.check)
     deadline = live.prep_deadline()
-    if (live._pending_debit is not p or live.clock is not p.clock or _turn(live.state) != p.turn
+    if (not current_epoch(live,p) or live._pending_debit is not p or live.clock is not p.clock or _turn(live.state) != p.turn
             or live.state.actions != p.actions or (not p.reward and live.row.get("commandId") != p.cid)
             or not all(type(t) in (int,float) and isfinite(t) for t in (left,deadline,p.deadline))
             or left <= 0 or deadline > p.deadline):
@@ -182,7 +197,7 @@ def before_scan(live,p,view):
     from desktop_recovery import _remaining, _ready_reserve
     left = _remaining(live,live.guard.check)
     deadline = live.prep_deadline()
-    if (live._debit_scan is not p or _turn(live.state)!=p.turn or live.clock is not p.clock
+    if (not current_epoch(live,p) or live._debit_scan is not p or _turn(live.state)!=p.turn or live.clock is not p.clock
             or view is not p.observed or view is not live.observed
             or live.track is not p.hand.track or live.reader is not p.hand.reader
             or live.state.actions!=p.actions or "hand" not in live.state.dirty_areas
@@ -195,7 +210,7 @@ def after_scan(live,p,result):
     from desktop_recovery import _remaining, _MIN_READY
     left = _remaining(live,live.guard.check)
     deadline = live.prep_deadline()
-    if not _time(left) or left<=_MIN_READY or not _time(deadline) or deadline>p.deadline:
+    if not current_epoch(live,p) or not _time(left) or left<=_MIN_READY or not _time(deadline) or deadline>p.deadline:
         raise RuntimeError(hand.ERROR)
     hand.scanned(live,p,result,_turn(live.state))
 
@@ -252,7 +267,11 @@ def read(live,entry,native):
                         proof["recruits"] = list(p.picks)
                     proof["hand"] = evidence
                     hand.rescan(live,p,evidence)
+                if not current_epoch(live,p):
+                    raise RuntimeError(_UNRESOLVED)
                 live.log(dict(screen="preparation",round=p.turn[1],decision=VERIFIED,result=proof))
+                if not current_epoch(live,p):
+                    raise RuntimeError(_UNRESOLVED)
                 if p.hand:
                     from desktop_sale_guard import confirmed_delivery
                     confirmed_delivery(live,p,evidence)
@@ -282,6 +301,7 @@ def _time(value):
 def audit(rows, mode, end, *, require_hand=False, require_elite=False, require_gear=False, require_cascade=False):
     """Pair each paid submission with one ordered proof in the same session."""
     from desktop_shop_elite import valid_receipt
+    from desktop_phase_watch import is_break
     require_gear = require_gear or require_cascade
     require_elite = require_elite or require_gear
     picks,plan = [],None
@@ -292,6 +312,8 @@ def audit(rows, mode, end, *, require_hand=False, require_elite=False, require_g
     for row in rows:
         kind, t = row.get("decision"), row.get("t")
         result, cmd = _obj(row.get("result")), _obj(row.get("command"))
+        if is_break(row) and (pending or scan or kind=="prep" and cmd.get("name") in ("buy","g.buy")):
+            return False
         if scan is not None:
             if (not _time(t) or t<previous or not _time(end) or t>end or row.get("error")
                     or not _same(row,dict(round=scan["round"])) or "command" in row or "commandId" in row):

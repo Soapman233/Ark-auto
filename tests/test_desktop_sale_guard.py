@@ -338,7 +338,7 @@ class ReassignedSaleTests(unittest.TestCase):
     def delivery(self,uid,**changes):
         hand = NS(operator="A",uid=uid,slot=9,track=self.track,uids=set(),cascade=None,
                   route="bench",empty=True)
-        ticket = NS(hand=hand,turn=(0,6),reward=False,picks=[])
+        ticket = NS(hand=hand,turn=(0,6),reward=False,picks=[],epoch=0,invalidated=False)
         self.live._pending_debit = ticket
         proof = dict(route="bench",id="A",slot=9,uid=uid,confidence=.98,emptyBefore=True,upgraded=False)
         for name,value in changes.items():
@@ -347,6 +347,13 @@ class ReassignedSaleTests(unittest.TestCase):
             else:
                 proof[name] = value
         sale.confirmed_delivery(self.live,ticket,proof)
+
+    def test_interrupted_delivery_cannot_clear_a_new_identity(self):
+        self.sell()
+        self.track.hand[9] = self.card(2)
+        self.live._desktop_ready_epoch = 1
+        self.delivery(2)
+        self.blocked(2)
 
     def test_same_address_unverified_new_number_at_both_gates(self):
         self.sell()

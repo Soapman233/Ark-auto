@@ -259,7 +259,7 @@ class DebitTests(unittest.TestCase):
             self.assertFalse(debit.audit(a.logs,MODE,START+10))
 
     def test_stop_or_identity_change(self):
-        for name in ("stop","clock","round","game","stage","sequence","time","focus","command","reuse"):
+        for name in ("stop","clock","round","game","stage","sequence","time","focus","command","reuse","epoch"):
             a = Session().buy()
             def change():
                 if name=="stop": a.stop_event=NS(is_set=lambda:True)
@@ -268,6 +268,7 @@ class DebitTests(unittest.TestCase):
                 if name=="game": a.state.game=1
                 if name=="stage": a.observed["match"]["stageId"]="other"
                 if name=="sequence": a.state.actions += 1
+                if name=="epoch": a._desktop_ready_epoch = 1
                 if name=="time": a.deadline += 3
                 if name=="focus": raise RuntimeError("foreground")
                 if name=="command": a.row["commandId"]="other"
@@ -276,6 +277,40 @@ class DebitTests(unittest.TestCase):
             with self.subTest(case=name), self.assertRaises(RuntimeError):
                 a.io_read(PREP)
             self.assertEqual((a.inputs,a.reads,a.saves),(1,1,1))
+
+    def test_recovering_before_capture_is_safe_but_never_revives_an_order(self):
+        a = Session()
+        a._desktop_ready_epoch = 1
+        a.buy()
+        a.io_read(PREP)
+        self.assertTrue(debit.audit(a.logs,MODE,START+10))
+        interrupted = deepcopy(a.logs)
+        interrupted[-1]["result"]["screen"] = "disconnect"
+        self.assertFalse(debit.audit(interrupted,MODE,START+10))
+        for phase in ("before-read","after-failure"):
+            a = Session().buy()
+            if phase=="before-read":
+                a._desktop_ready_epoch = 1
+            else:
+                a.frames = [after(8),after(8)]
+            with self.assertRaises(RuntimeError):
+                a.io_read(PREP)
+            n = a.reads
+            a.frames = [after()]
+            with self.assertRaises(RuntimeError):
+                a.io_read(PREP)
+            self.assertEqual((a.reads,a.inputs,len(a.logs)),(n,1,1))
+
+    def test_interrupted_sale_timing_does_not_include_reconnect(self):
+        from desktop_clock import PrepClock
+        for event in (dict(decision="reconnect"),dict(decision="manual takeover"),
+                      dict(result=dict(screen="disconnect")),dict(error="lost"),dict(decision="prep recovery")):
+            for kind in ("sell","sell.hand","level","move"):
+                clock = PrepClock()
+                clock.reserve(dict(name=kind),41,rnd=10,boss=False)
+                clock.observe(event)
+                clock.reserve(dict(name=kind),25,rnd=10,boss=False)
+                self.assertFalse(any(clock._samples.values()))
 
     def test_low_budget(self):
         a = Session().buy()

@@ -239,7 +239,7 @@ class PrepClock:
         kind = row.get("decision")
         if kind in _BOUNDARIES:
             self.clear_pending()
-        elif self._deferred_buy or self._verified_style or self._buy_slot is not None:
+        elif self._pending or self._deferred_buy:
             from desktop_phase_watch import is_break
             if (is_break(row) or row.get("error") or kind in ("match start", "prep recovery")
                     or (self._deferred_buy or self._verified_style) and kind in (
