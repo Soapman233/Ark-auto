@@ -22,6 +22,28 @@ def row(text, score=.999, box=(313, 671, 41, 25)):
 
 
 class ShopTests(unittest.TestCase):
+    def test_paid_confirmation_conflict_is_a_selected_only_stop(self):
+        mode = self.reader.mode_id_hint = "mode_multi_normal"
+        selected = self.order._joint_selection = (mode, {}, self.position)
+        self.shop.Frame = Mock()
+        argv = Obj(custom_recognition_param=json.dumps(desktop_shop._POPUP),
+                   image=Obj(shape=(720, 1280, 3)))
+        with patch("desktop_shop._capacity_veto", return_value=False), \
+             patch("desktop_shop._prompt_clear", return_value=False) as check, \
+             patch("desktop_shop._popup") as submit:
+            self.assertIsNone(self.order.analyze(None, argv))
+            check.assert_called_once_with(self.shop, self.order, None, argv.image, self.position)
+            submit.assert_not_called()
+        self.assertIs(self.order._joint_selection, selected)
+        self.assertFalse(getattr(self.order, "_prompt_conflict", False))
+        self.assertTrue(self.order._shop_blocked)
+        # Even a later clean frame cannot authorize another confirmation.
+        with patch("desktop_shop._capacity_veto", return_value=False), \
+             patch("desktop_shop._prompt_clear", return_value=True):
+            self.assertIsNone(self.order.analyze(None, argv))
+        argv.custom_recognition_param = json.dumps(desktop_shop._BLOCKED)
+        self.assertEqual(self.order.analyze(None, argv), (0, 0, 1, 1))
+
     def test_joint_prompt_is_exclusive_across_levels_and_devices(self):
         image = MagicMock(shape=(720, 1280, 3))
         image.__getitem__.return_value.__ge__.return_value = Obj(sum=lambda: 300)

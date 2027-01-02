@@ -99,8 +99,9 @@ The library has **15 entries**. With the full local runtime, **13** can help bre
 > [!WARNING]
 > **Avoid public matchmaking.** Automation can put your account at risk and affect teammates. Supply picks still require manual input.
 
-| Check | Status for the 0.13.0 test build |
+| Check | Status for the 0.13.1 test build |
 | --- | --- |
+| [Purchase confirmation and delivery](docs/购买确认和到账核对-v0.13.1.md) | The client withheld confirmation when two columns showed a prompt. Pending delivery checks took precedence over early Ready in all 24 offline scenarios. [Training results](docs/第十回合两步决策-147.md) kept AlphaArk 0.4.0 as the default. |
 | [Keeping deployed summons](docs/保阵与召唤物-v0.13.0.md) | In six offline cases the client kept every deployed summon when the model abandoned a layout. The other 18 cases were unchanged. All 65 inconsistent session logs failed review. Live multiplayer acceptance remains at 0 of 3 games. |
 | [Hand sales and missing teammates](docs/手牌出售与缺席预演-v0.12.9.md) | The client checks six recognition scores before selling a card. Across the PC and emulator replays, it blocked all 32 injected faults and kept the six expected sales. The tests used no device input. The [4,100-pair trial](docs/四人终极模拟独立复赛-135.md) evaluates one positioning decision offline. |
 | [Boss positioning and shop verification](docs/隐藏战预演与购卡复核-v0.12.8.md) | Across 300 development games, AlphaArk cleared 284 hidden battles. The learned policy cleared 285, and picking the most wins in six previews cleared 286. Both experiments remain offline. The desktop app now checks the operator’s full name before selecting a paid card. It rejected all five operators in one frozen shop image. |

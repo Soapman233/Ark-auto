@@ -295,10 +295,26 @@ class JointBudgetTests(unittest.TestCase):
         c.state.prep_round, c.state.dirty_areas = 9, ["hand"]
         self.assertEqual(joint.check(c)["reserveSec"], 12 + 35)
 
+    def test_ready_shortcut_waits_for_payment_and_inventory(self):
+        for name in ("_pending_debit", "_debit_scan"):
+            with self.subTest(ticket=name):
+                c = Client()
+                c.state.prep_round, c.state.dirty_areas = c.state.round, ["hand", "temp"]
+                c.seconds = 20
+                self.assertIsNotNone(joint.check(c))
+                setattr(c, name, {})
+                c.io_ledger()
+                self.assertFalse(c.facts["readyBeforeScan"])
+                self.assertIsNone(c._scan_check)
+                setattr(c, name, None)
+                self.assertIsNotNone(joint.check(c))
+
     def test_guard_time_and_identity_rechecked_before_ready(self):
         for change in (lambda c: c.observed["self"].update(funds=0), lambda c: setattr(c, "seconds", 2.8),
                        lambda c: setattr(c.state, "game", 1), lambda c: setattr(c.state, "band_id", "other"),
                        lambda c: c.facts.update(readyBeforeScan=False),
+                       lambda c: setattr(c, "_pending_debit", {}),
+                       lambda c: setattr(c, "_debit_scan", {}),
                        lambda c: setattr(c.state, "pending_action", {"action": "buy"}),
                        lambda c: setattr(c.guard.check, "side_effect", RuntimeError("stop"))):
             c = Client()

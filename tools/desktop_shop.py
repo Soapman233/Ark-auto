@@ -318,10 +318,14 @@ def _install(shop):
                 if kind == "target" and not _prompt_clear(shop, self, context, argv.image):
                     self._prior_popup = self._shop_blocked = True
                     return None
-                if kind == _POPUP and self.reward_kind is not None:
+                if kind == _POPUP:
                     selected = getattr(self, "_joint_selection", None)
                     if not selected or not _prompt_clear(shop, self, context, argv.image, selected[2]):
-                        self._prompt_conflict = self._shop_blocked = True
+                        # Preserve the paid selection for the native ShopBlocked
+                        # trace. It already sent one click and cannot be retried.
+                        self._shop_blocked = True
+                        if self.reward_kind is not None:
+                            self._prompt_conflict = True
                         return None
             if kind == _POPUP:
                 if argv.image.shape != (720, 1280, 3):

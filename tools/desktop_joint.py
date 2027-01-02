@@ -48,6 +48,10 @@ def check(live):
     if (not live.clock or not live.a.multi or facts.get("screen") != "preparation"
             or not isinstance(obs, dict) or not all(isinstance(obs.get(k), dict) for k in ("match", "self", "config"))):
         return None
+    # A full field cannot prove the last purchase arrived. Keep the normal
+    # debit/holdings route and its own deadline guard until both receipts clear.
+    if getattr(live, "_pending_debit", None) is not None or getattr(live, "_debit_scan", None) is not None:
+        return None
     if (not s.band_id or not s.stage_id or s.mode_id not in live.multi_modes
             or type(s.round) is not int or s.round <= 0 or type(s.clock_round) is not int
             or s.round != s.clock_round or s.end_round == s.round

@@ -21,6 +21,8 @@
 
 **[运营知识库](training/skills/KNOWLEDGE.md)**　[教程与分集索引](training/skills/SOURCES.md) · 高难训练与蒸馏结果<sup>本机</sup><!-- runs/desktop/assessment056/tutorial-training/README.md --> · [离线复核](复核高难训练.cmd)。本地知识库可按流派、干员和局面查询。高难训练默认 N20，候选权重尚未发布到桌面客户端。
 
+[第 147–148 批 · 两步决策](docs/第十回合两步决策-147.md) · [购买确认和到账核对](docs/购买确认和到账核对-v0.13.1.md) · [完整策略计分](tools/ark_course_experiment.py)<!-- runs/desktop/assessment147/README.md -->
+
 [第 145–146 批 · 同价替购与回购](docs/第十回合同价替购与回购-145.md) · [收益与风险](tools/ark_equal_policy.py) · [留队检验](tools/ark_equal_experiment.py) · [第 144 批满手转向](docs/满手转向与同价选点-144.md)<!-- runs/desktop/assessment145/README.md -->
 
 [第 143 批 · 末轮单移与就绪凭据](docs/末轮单移与就绪凭据-143.md) · [视觉落点](tools/ark_shift_receipt.py) · [截止时间](tools/ark_shift_budget.py) · [动作与结果绑定](tools/ark_shift_review.py)<!-- runs/desktop/assessment143/README.md -->
